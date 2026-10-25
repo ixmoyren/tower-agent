@@ -22,12 +22,13 @@ use serde_json::{Value, json};
 use tower_agent_core::{
     AgentTool, AgentToolResult, Panel, PanelAnchor, StatusSegment, ToolRenderer, UiState,
 };
+use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
 use tower_agent_plugin_sdk::codemode::{
     Capability, CapabilityError, CapabilitySurface, CodemodeRequest, CodemodeResult, ExecOptions,
     ScriptHookEvent, ScriptHookHandler, ScriptHookRegistry, ScriptLanguage, ScriptPermissions,
     ScriptRuntimeError,
 };
-use tower_agent_plugin_sdk::storage::{ConfigScope, ScriptRecord, ScriptStore};
+use tower_agent_plugin_sdk::storage::{ConfigScope, Storage};
 use tower_agent_plugin_sdk::{
     CapabilityId, HostApi, Permission, PermissionPolicy, PluginContext, PluginError, PluginId,
     PluginKind, PluginManifest, PluginRegistry, PluginShutdownFailure, ShadowedPlugin,
@@ -146,7 +147,7 @@ pub struct ScriptSummary {
 
 #[derive(Clone)]
 struct ScriptStorage {
-    store: Arc<dyn ScriptStore>,
+    store: Arc<dyn Storage>,
     project: ConfigScope,
 }
 
@@ -447,7 +448,7 @@ impl ModManager {
     }
 
     /// 接入持久脚本存储及当前项目作用域。
-    pub fn set_script_store(&self, store: Arc<dyn ScriptStore>, project: ConfigScope) {
+    pub fn set_script_store(&self, store: Arc<dyn Storage>, project: ConfigScope) {
         *self.script_storage.lock().expect("script storage poisoned") =
             Some(ScriptStorage { store, project });
     }

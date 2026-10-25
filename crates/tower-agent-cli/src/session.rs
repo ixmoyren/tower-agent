@@ -1409,6 +1409,8 @@ mod tests {
         ContentBlock, DoneReason, PiError, StopReason, StreamRequest, TextContent, Usage,
     };
 
+    use tower_agent_plugin_sdk::codemode::storage::ScriptStore;
+
     use super::{
         ConfigScope, DynamicPluginLoad, ScriptLanguage, Session, parse_thinking_level, run_print,
         thinking_level_name,

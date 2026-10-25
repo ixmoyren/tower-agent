@@ -59,7 +59,7 @@ SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿�
 - `session`：发消息、追加条目、会话控制
 - `host`：`HostApi` / 能力调用（ **已有**，保留）
 - `packaging`：manifest 宏、stabby 动态入口、动态工具描述与 ABI 类型（ **已有**，保留）
-- `storage`（feature）：配置、凭据、会话、历史、记忆与 codemode 脚本的持久化契约；默认关闭，由存储插件和需要持久化能力的宿主启用。
+- `storage`（feature）：通用命名空间键值存储（`Namespace` + `Storage`：单值 / 批量读写、前缀查询、Merge Patch 更新、关键词检索、删除、快照与迁移）；配置、凭据、会话、历史、记忆是建立在它之上的领域适配器。codemode / JIT 的 `ScriptRecord` / `ScriptStore` 属于 `codemode::storage`，不在通用契约里。默认关闭，由存储插件和需要持久化能力的宿主启用。
 - `codemode`（feature）：脚本权限、CapabilitySurface、Hook、Prompt、解释器描述与 codemode 执行路由；同时启用 `wasmtime`。
 - `jit`（feature）：JIT 插件 load / reload / unload 契约和解释器路由；依赖 `codemode` 与 `storage`。
 - `wasmtime`（feature）：组件沙箱、WASI、资源限制、JIT 缓存与实例池；默认关闭，由 codemode、monty 或其他 wasm 解释器插件启用。它是编译期基础设施，不是插件能力。

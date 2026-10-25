@@ -131,7 +131,7 @@ Codemode: 写一段 <Python | JavaScript> 脚本完成任务，脚本在沙箱�
 | P1   | **统一能力层**：把 `CapabilitySurface`（exec / fs / tool_call / tool_register / state / log / ui）与 codemode/JIT 契约放进 `tower-agent-plugin-sdk` 对应 feature；具体解释器只实现 `CodemodeExecutor` / `JitRuntime` | 两个解释器各有一组同样的能力测试                                                               |
 | P2   | **统一提示词 + 引擎选择**：`PromptBuilder` 由 `CapabilitySurface` 生成；引擎**全局默认 + 脚本可覆盖**（Q1）：`--codemode-engine monty\|js` 定进程默认，脚本头声明语言时覆盖它                                        | 同一任务在两种引擎下都能跑通；提示词随能力/引擎变化                                            |
 | P3   | **合并 feature / CLI**：feature 已收敛为 `codemode`（共享层）+ `monty` / `rquickjs`（Q2）；CLI 开关与 `mod_*` 作者工具改名仍待后续任务                                                                               | 无默认只留内置工具；Python / JS 可分别启用，也可同时启用                                       |
-| P4   | **统一会话与存储**：`ScriptStore` 已落 storage/Turso；作者工具读写 storage；CLI 支持显式导出/导入，默认项目目录为 `.tower-agent/codemode/`                                                                           | 会话可列出 / 复用 / 清理；换引擎不换心智模型                                                   |
+| P4   | **统一会话与存储**：`ScriptStore` 已落 `codemode.scripts.*` 命名空间；作者工具读写通用 storage；CLI 支持显式导出/导入，默认项目目录为 `.tower-agent/codemode/`                                                                           | 会话可列出 / 复用 / 清理；换引擎不换心智模型                                                   |
 | P5   | **接扩展点 v0**：`tower-agent-plugin-sdk` 的扩展点 = **工具注册 + `tool_call` / `tool_result` 钩子**（Q4）；codemode 把 host function 映射过去                                                                       | 一个脚本能注册工具并在下一轮生效（与现在 monty 等价）+ 能在工具执行前改写/拦截、执行后改写结果 |
 
 兼容性：
@@ -183,11 +183,11 @@ Codemode: 写一段 <Python | JavaScript> 脚本完成任务，脚本在沙箱�
 - monty JIT 插件已迁到 `ScriptStore`：`jit_write` 默认写当前项目作用域，`scope=user` 可写用户级；启动时项目同名记录覆盖用户记录。
 - 无论哪条， **脚本元数据（语言、权限、启用状态、源码哈希、最近运行）都应该进 storage**——它是权限矩阵与热重载校验的依据，JSON 侧车文件只会制造两处真相。
 
-**结论 (c)**：storage 是真源（与"配置走 storage"一致、多前端零成本、LLM 写入路径天然），文件用于 **显式导出 / 导入**（满足"人类要读、要 git、要 review"）。`ScriptStore` 已实现 `(scope_kind, scope_id, name)` 主键与 project/user 隔离；确实需要进仓库时，导出到 `.tower-agent/codemode/` 再纳入 git。
+**结论 (c)**：storage 是真源（与"配置走 storage"一致、多前端零成本、LLM 写入路径天然），文件用于 **显式导出 / 导入**（满足"人类要读、要 git、要 review"）。`ScriptStore` 建在通用命名空间存储之上，以 `(scope, name)` 为键、`codemode.scripts.user` / `codemode.scripts.project.<id>` 为命名空间，实现 project/user 隔离；确实需要进仓库时，导出到 `.tower-agent/codemode/` 再纳入 git。
 
 落地形状：
 
-1. `tower-agent-plugin-sdk` 的 `storage` feature 提供 `ScriptStore` 子接口（与 `ConfigStore` / `HistoryStore` 并列）：脚本 id、名字、语言（`monty` / `js`）、作用域（user / project）、源码、启用状态、权限、元数据、时间戳。
+1. `tower-agent-plugin-sdk` 的 `codemode::storage` 声明脚本命名空间与 `ScriptStore` 适配器（`ScriptRecord` 也在这里，不在 `storage.rs`）：脚本 id、名字、语言（`monty` / `js`）、作用域（user / project）、源码、启用状态、权限、元数据、时间戳。JIT 通过 `jit::storage` 复用同一套类型。
 2. `jit_write` / `jit_reload` / `jit_list` / `jit_remove` 直接读写 `ScriptStore`；`jit_persist` / `jit_discard` 作为启用保存与删除的兼容入口。
 3. `codemode export <dir>` / `codemode import <dir>`：每个脚本一个文件（源码 + 元数据头）；项目级默认导出到 `.tower-agent/codemode/`。
 4. 脚本的 **元数据永远在 storage**（权限、源码哈希、最近运行），文件只是投影——避免两处真相。

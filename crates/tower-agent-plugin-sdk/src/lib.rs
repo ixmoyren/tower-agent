@@ -8,6 +8,9 @@
 //!   插件，通过通用 [`PluginContext`] registration slot 注册 `ProviderPlugin`。
 //! - `wasmtime` feature 提供与具体解释器无关的 Wasmtime 组件沙箱、资源限制、
 //!   JIT 缓存和实例池。
+//! - `storage` feature 提供通用命名空间键值存储；配置 / 凭据 / 会话 / 历史 / 记忆
+//!   是建立在它之上的适配器，codemode / JIT 脚本在 `codemode::storage` 声明自己的
+//!   命名空间与记录类型。
 //!
 //! 依赖方向：`plugin-sdk → plugin`（共享类型与宿主句柄），插件 crate 依赖本 SDK。
 //! 动态插件的 stabby 入口（`declare_plugin!` 的动态形态）随 `plugin` 的 `dynamic`
@@ -48,11 +51,11 @@ pub use tower_agent_runtime::{ToolAnnotations, ToolExposure, ToolNamespace, Tool
 
 #[cfg(feature = "storage")]
 pub use storage::{
-    ConfigRecord, ConfigScope, ConfigStore, HistoryStore, MemoryRecord, MemoryStore,
-    ProviderCredential, ProviderStore, ScriptRecord, ScriptStore, SessionRecord, SessionSnapshot,
-    SessionStore, Storage, StorageBackendRegistration, StorageError, StorageFuture,
-    StorageMaintenance, StorageManager, StoragePlugin, StorageResult, StorageSnapshot,
-    effective_config, resolve_config,
+    ConfigScope, ConfigStore, HistoryStore, MEMORY_NAMESPACE, MemoryRecord, MemoryStore, Namespace,
+    ProviderCredential, ProviderStore, SessionRecord, SessionStore, Storage,
+    StorageBackendRegistration, StorageEntry, StorageError, StorageFuture, StorageManager,
+    StoragePlugin, StorageRecord, StorageResult, StorageSnapshot, effective_config,
+    memory_namespace, resolve_config,
 };
 
 /// 插件作者需要与宿主同一版本的 `rkyv`（归档格式与之绑定）。

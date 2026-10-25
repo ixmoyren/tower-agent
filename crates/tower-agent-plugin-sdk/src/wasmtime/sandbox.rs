@@ -7,7 +7,7 @@ use super::{HostState, SandboxEngine, SandboxError};
 /// 一个沙箱实例：`Store<HostState>` + 组件实例 `I`。
 ///
 /// `I` 是调用方用 `bindgen!` 生成的 world 类型。这样「拥有 `Store`、按共享引擎实例化、
-/// 与 [`crate::SandboxPool`] 池化」这些通用部分只实现一次；具体解释器（如 monty）
+/// 与 [`super::SandboxPool`] 池化」这些通用部分只实现一次；具体解释器（如 monty）
 /// 只需要包一层薄 newtype 暴露自己的协议方法。
 pub struct Sandbox<I> {
     store: Store<HostState>,

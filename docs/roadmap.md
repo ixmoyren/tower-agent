@@ -17,7 +17,7 @@
 - ◐ **统一能力层**（`CapabilitySurface`）：`tower-agent-plugin-sdk` 已落语言 / 权限 / 能力面 / 结构化错误；两个引擎已通过 exec / fs / tool_call / tool_register / state / log / ui 能力矩阵；待钩子与其余能力补齐。 **P0**
 - ◐ **统一提示词 + 引擎选择**：`PromptBuilder`、CLI / 配置 / 脚本三级优先级均已落地；待统一的 feature/host 分发把选择结果接到实际引擎。 **P0**
 - ◐ **合并 feature / CLI**：feature 已收敛为 `codemode` + `monty` + `rquickjs`；待 CLI 开关与作者工具词汇收敛。 **P0**
-- ✅ **脚本仓库**（Q6 = c）：`ScriptStore`、Turso `script` 表、作者工具 storage 真源与显式导出/导入已落地。 **P0**
+- ✅ **脚本仓库**（Q6 = c）：`ScriptStore`（`codemode.scripts.*` 命名空间）、作者工具 storage 真源与显式导出/导入已落地。 **P0**
 - ◐ **统一会话与存储**：脚本存储、作用域、权限、语言元数据已统一；旧 scripts 文件写入已移除，JS 持久记录的启动执行待统一 host 分发。 **P1**
 - ✅ **扩展点 v0**（落 `tower-agent-plugin-sdk`）：Rust 工具元数据、async hooks 与 monty / JS 脚本 `on(...)` 已落地，并已接入真实 agent 工具调用路径。 **P0**
 - ✅ 脚本权限已扩展为 `ScriptPermissions`；storage 预授权与 `plugins.md` §12 的 `PermissionPolicy` 已在 monty / JS 两引擎打通，无人值守默认拒绝。 **P1**
@@ -58,7 +58,7 @@
 
 ## 5. 存储
 
-✅ 已完成：`ConfigStore`（user / project 作用域 + 解析优先级）、`ProviderStore`、`SessionStore`、`HistoryStore`、`MemoryStore`；Turso 默认后端（中文 FTS、写队列、`flush`）；存储 backend 已进入 `HostPlugins` 组装结果。
+✅ 已完成：通用命名空间键值存储（单值/批量读写、前缀查询、Merge Patch 更新、快照迁移）；`ConfigStore`（user / project 作用域 + 解析优先级）、`ProviderStore`、`SessionStore`、`HistoryStore`、`MemoryStore` 适配器；Turso 默认后端（写队列、`flush`、`memory` 中文分词 FTS）；存储 backend 已进入 `HostPlugins` 组装结果。
 
 - ❌ 配置的导出 / 导入（JSON）：便于人工编辑 / 提交 / 迁移。 **P2**
 - ◐ 迁移：明确"不做向后兼容"，schema 改动直接重建库（见 `design.md` 相关结论）。 **——**

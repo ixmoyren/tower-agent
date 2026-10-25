@@ -14,6 +14,13 @@ use crate::codemode::{
     ScriptRuntimeError,
 };
 
+/// JIT 脚本持久化沿用 codemode 的 `codemode.scripts.*` 命名空间。
+pub mod storage {
+    pub use crate::codemode::storage::*;
+}
+
+pub use crate::codemode::storage::{SCRIPT_NAMESPACE, ScriptRecord, ScriptStore, script_namespace};
+
 /// 将生成源码安装为 JIT 插件的请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JitRequest {

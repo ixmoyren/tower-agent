@@ -81,7 +81,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |
 | `tower-agent-plugin-sdk`       | **Plugin capability SDK**: depends on the plugin host and re-exports its APIs; every `plugin-*` implementation depends only on the SDK            |
-| `tower-agent-plugin-turso`     | **Default storage plugin**: embedded Turso backend implementing the SDK storage contract                                                          |
+| `tower-agent-plugin-turso`     | **Default storage plugin**: embedded Turso backend implementing the SDK namespaced storage capability                                            |
 | `tower-agent-plugin-ui`        | **Frontend-neutral UI backend**: event reduction, session view, slash commands, static UI plugins                                                 |
 | `tower-agent-plugin-rquickjs`  | **rquickjs interpreter plugin**: JavaScript implementations of codemode and JIT                                                                   |
 | `tower-agent-plugin-monty`     | **monty interpreter plugin**: Python-subset implementations of codemode and JIT                                                                   |

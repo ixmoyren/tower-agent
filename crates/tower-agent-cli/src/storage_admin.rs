@@ -191,7 +191,9 @@ fn render_status(names: &BTreeSet<String>, control: &StorageControl) -> String {
 mod tests {
     use semver::Version;
     use tempfile::TempDir;
-    use tower_agent_plugin_sdk::storage::{ConfigScope, StoragePlugin, StorageSnapshot};
+    use tower_agent_plugin_sdk::storage::{
+        ConfigScope, ConfigStore, StoragePlugin, StorageSnapshot,
+    };
 
     use super::*;
 

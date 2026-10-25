@@ -14,6 +14,7 @@ mod hook;
 mod prompt;
 mod runtime;
 mod session;
+pub mod storage;
 
 pub use engine::{EngineSelection, ScriptMetadata};
 pub use hook::{
@@ -28,6 +29,7 @@ pub use session::{
     Mount, SessionRoot, clear_session_in, default_session_dir, list_sessions_in,
     session_name_is_valid, sessions_root, sessions_root_in,
 };
+pub use storage::{SCRIPT_NAMESPACE, ScriptRecord, ScriptStore, script_namespace};
 
 /// 装箱的能力操作。
 pub type CapabilityFuture<'a, T> = BoxFuture<'a, Result<T, CapabilityError>>;

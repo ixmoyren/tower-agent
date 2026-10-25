@@ -31,8 +31,9 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 use tower_agent_core::AgentMessage;
 use tower_agent_plugin_sdk::storage::{
-    ConfigScope, ConfigStore, ProviderCredential, ScriptRecord, ScriptStore, SessionRecord,
-    Storage, StorageBackendRegistration, StorageError, StorageFuture, StorageManager,
+    ConfigScope, ConfigStore, HistoryStore, Namespace, ProviderCredential, ProviderStore,
+    SessionRecord, SessionStore, Storage, StorageBackendRegistration, StorageEntry, StorageError,
+    StorageFuture, StorageManager,
 };
 use tower_agent_plugin_turso::TursoStorage;
 use tower_agent_provider::{Message, UserContent};
@@ -295,12 +296,13 @@ impl CliStore {
             .unwrap_or_default()
     }
 
-    /// 暴露脚本仓库接口给 codemode 宿主；写入完成后等待 Turso 队列排空。
+    /// 暴露通用存储给 codemode / JIT 宿主。
+    ///
+    /// 脚本适配器在写入后会 `flush`；这里返回 `CliStore` 自身，使 flush 也等待
+    /// CLI 的 fire-and-forget 写任务，保证作者工具紧接着的 `jit_list` 读到新状态。
     #[must_use]
-    pub fn script_store(self: &Arc<Self>) -> Arc<dyn ScriptStore> {
-        Arc::new(CliScriptStore {
-            store: Arc::clone(self),
-        })
+    pub fn script_store(self: &Arc<Self>) -> Arc<dyn Storage> {
+        Arc::clone(self) as Arc<dyn Storage>
     }
 
     /// 写 / 覆盖一个会话的元数据。
@@ -395,6 +397,10 @@ impl CliStore {
 
     /// 等待写队列落盘（进程退出前调用）。
     pub async fn flush(&self) -> Result<(), StorageError> {
+        self.flush_storage().await
+    }
+
+    async fn flush_storage(&self) -> Result<(), StorageError> {
         // 先等所有 fire-and-forget 写入把语句推入后端队列，再 flush；否则 flush 可能
         // 早于它们入队，导致「刚写的配置没落盘」。
         let pending = {
@@ -418,77 +424,52 @@ impl CliStore {
     }
 }
 
-impl ConfigStore for CliStore {
-    fn get_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, Option<Value>> {
-        let scope = scope.clone();
+impl Storage for CliStore {
+    fn get(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, Option<StorageEntry>> {
+        let namespace = namespace.clone();
         let key = key.to_owned();
-        Box::pin(async move { self.storage.get_config(&scope, &key).await })
+        Box::pin(async move { self.storage.get(&namespace, &key).await })
     }
 
-    fn set_config(&self, scope: &ConfigScope, key: &str, value: Value) -> StorageFuture<'_, ()> {
-        let scope = scope.clone();
+    fn put(&self, namespace: &Namespace, key: &str, value: Value) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
         let key = key.to_owned();
-        Box::pin(async move { self.storage.set_config(&scope, &key, value).await })
+        Box::pin(async move { self.storage.put(&namespace, &key, value).await })
     }
 
-    fn delete_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, ()> {
-        let scope = scope.clone();
+    fn delete(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
         let key = key.to_owned();
-        Box::pin(async move { self.storage.delete_config(&scope, &key).await })
+        Box::pin(async move { self.storage.delete(&namespace, &key).await })
     }
 
-    fn list_config(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<String>> {
-        let scope = scope.clone();
-        Box::pin(async move { self.storage.list_config(&scope).await })
-    }
-
-    fn list_config_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>> {
-        Box::pin(async move { self.storage.list_config_scopes().await })
-    }
-}
-
-/// `ScriptStore` 适配器：把 CLI 的写队列语义暴露给 codemode。
-///
-/// Turso 的普通写入是 fire-and-forget；作者工具必须在返回前让 upsert/delete 可见，
-/// 否则紧接着的 `jit_list` 会读到旧状态，后台错误也会被吞掉。
-struct CliScriptStore {
-    store: Arc<CliStore>,
-}
-
-impl ScriptStore for CliScriptStore {
-    fn upsert_script(&self, script: ScriptRecord) -> StorageFuture<'_, ()> {
-        Box::pin(async move {
-            self.store.storage.upsert_script(script).await?;
-            self.store.storage.flush().await
-        })
-    }
-
-    fn get_script(
+    fn list(
         &self,
-        scope: &ConfigScope,
-        name: &str,
-    ) -> StorageFuture<'_, Option<ScriptRecord>> {
-        let scope = scope.clone();
-        let name = name.to_owned();
-        Box::pin(async move { self.store.storage.get_script(&scope, &name).await })
+        namespace: &Namespace,
+        prefix: Option<&str>,
+    ) -> StorageFuture<'_, Vec<StorageEntry>> {
+        let namespace = namespace.clone();
+        let prefix = prefix.map(str::to_owned);
+        Box::pin(async move { self.storage.list(&namespace, prefix.as_deref()).await })
     }
 
-    fn list_scripts(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<ScriptRecord>> {
-        let scope = scope.clone();
-        Box::pin(async move { self.store.storage.list_scripts(&scope).await })
+    fn list_namespaces(&self) -> StorageFuture<'_, Vec<Namespace>> {
+        Box::pin(async move { self.storage.list_namespaces().await })
     }
 
-    fn delete_script(&self, scope: &ConfigScope, name: &str) -> StorageFuture<'_, ()> {
-        let scope = scope.clone();
-        let name = name.to_owned();
-        Box::pin(async move {
-            self.store.storage.delete_script(&scope, &name).await?;
-            self.store.storage.flush().await
-        })
+    fn search(
+        &self,
+        namespace: &Namespace,
+        query: &str,
+        limit: usize,
+    ) -> StorageFuture<'_, Vec<StorageEntry>> {
+        let namespace = namespace.clone();
+        let query = query.to_owned();
+        Box::pin(async move { self.storage.search(&namespace, &query, limit).await })
     }
 
-    fn list_script_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>> {
-        Box::pin(async move { self.store.storage.list_script_scopes().await })
+    fn flush(&self) -> StorageFuture<'_, ()> {
+        Box::pin(async move { self.flush_storage().await })
     }
 }
 

@@ -65,7 +65,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-plugin-mcp`       | **MCP client 静态插件**：管理多个 MCP server，发现并调用远端工具                                                   |
 | `tower-agent-plugin`           | **通用插件宿主**：注册表、解析、生命周期、HostApi、权限和 extension slot；只由 SDK 直接依赖                        |
 | `tower-agent-plugin-sdk`       | **插件能力 SDK**：依赖 plugin 并再导出宿主 API；所有 `plugin-*` 实现只依赖 SDK                                     |
-| `tower-agent-plugin-turso`     | **默认存储插件**：实现 SDK storage 契约的嵌入式 Turso 后端                                                         |
+| `tower-agent-plugin-turso`     | **默认存储插件**：实现 SDK 通用命名空间 storage 能力的嵌入式 Turso 后端                                            |
 | `tower-agent-plugin-ui`        | **前端无关 UI 后端**：事件归约、会话视图、斜杠命令、静态 UI 插件；可被 GUI / axum 直接消费                         |
 | `tower-agent-plugin-rquickjs`  | **rquickjs 解释器插件**：JavaScript 的 codemode 与 JIT 实现                                                        |
 | `tower-agent-plugin-monty`     | **monty 解释器插件**：Python 子集的 codemode 与 JIT 实现                                                           |

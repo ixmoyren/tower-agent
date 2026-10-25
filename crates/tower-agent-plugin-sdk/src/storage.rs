@@ -1,37 +1,49 @@
-//! 插件 SDK 的可选 `storage` feature 对外提供的存储契约。
+//! 插件 SDK 的可选 `storage` feature 对外提供的**通用持久化能力**。
 //!
-//! 把「配置 / provider 凭据 / 会话 / 历史 / 记忆 / 脚本」抽成宿主无关的接口。
+//! 这里只定义与业务无关的「命名空间键值存储」：插件用 [`Namespace`] 声明自己的
+//! 命名空间，然后在该命名空间里做单值 / 批量读写、查询、更新与删除。具体业务
+//! （配置、凭据、会话、历史、记忆、脚本）都以各自的命名空间适配器的形式建立在
+//! 这套通用能力之上：
 //!
-//! 这是存储插件的**公共基础**：`tower-agent-plugin-turso` 这类静态插件实现这些 trait；
-//! 未来同名动态插件 / JIT 插件只要实现同一套接口就能顶替它——覆盖走插件注册表的同名规则，
-//! 因此 [`StoragePlugin`] **刻意不标 `protected`**：默认实现必须可被替换。
+//! - `config`：`config.user` / `config.project.<项目 id>`；
+//! - `provider`：`provider`；
+//! - `session`：`session`；
+//! - `history`：`history`；
+//! - `memory`：`memory`；
+//! - codemode / JIT 脚本：`codemode.scripts.*`（见 `codemode::storage`）。
 //!
-//! 接口全部用 [`BoxFuture`] 表达 async（对象安全），宿主拿 `Arc<dyn Storage>` 即可使用；
-//! 具体后端（Turso / 未来别的）只负责实现这六个子接口。
+//! [`Storage::search`] 提供命名空间内的关键词检索；默认实现是子串匹配，Turso 对
+//! `memory` 命名空间用中文分词 + FTS 覆盖它，保证中文记忆召回效率。
 //!
-//! 各接口的边界：
+//! 后端（如 `tower-agent-plugin-turso`）只需要实现 [`Storage`] 的六个基础操作
+//! （`get` / `put` / `delete` / `list` / `list_namespaces` / `flush`）；批量、
+//! 更新、快照与迁移都基于这些操作提供默认实现。
 //!
-//! - [`ConfigStore`]：按作用域（[`ConfigScope::User`] / [`ConfigScope::Project`]）存的
-//!   key → JSON 配置项；读取用 [`resolve_config`]，项目级覆盖用户级；
-//! - [`ProviderStore`]：登录过的 provider 凭据（API key / base URL / 默认模型）；
-//! - [`SessionStore`]：会话**元数据**（标题、模型、时间戳），不含消息体；
-//! - [`HistoryStore`]：会话的**原始对话历史**（逐条 [`AgentMessage`]，按序可重放）；
-//! - [`MemoryStore`]：跨会话的长期记忆条目。
+//! 接口全部用 [`BoxFuture`] 表达 async（对象安全），宿主拿 `Arc<dyn Storage>` 即可使用。
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, fmt, ops::Deref, str::FromStr, sync::Arc};
 
 use futures_util::future::BoxFuture;
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use tower_agent_core::AgentMessage;
 use tower_agent_plugin::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
 };
+
+mod config;
+mod history;
+mod memory;
+mod provider;
+mod scope;
+mod session;
+
+pub use config::{ConfigStore, effective_config, resolve_config};
+pub use history::HistoryStore;
+pub use memory::{MEMORY_NAMESPACE, MemoryRecord, MemoryStore, memory_namespace};
+pub use provider::{ProviderCredential, ProviderStore};
+pub use scope::ConfigScope;
+pub use session::{SessionRecord, SessionStore};
 
 /// 存储操作的结果。
 pub type StorageResult<T> = Result<T, StorageError>;
@@ -60,6 +72,9 @@ pub enum StorageError {
     /// 宿主需要用户选择一个 backend。
     #[error("storage backend selection required: {0}")]
     Selection(String),
+    /// 命名空间不合法。
+    #[error("invalid storage namespace `{0}`")]
+    InvalidNamespace(String),
 }
 
 impl StorageError {
@@ -69,405 +84,347 @@ impl StorageError {
     }
 }
 
-/// 配置作用域：同一批配置按作用域隔离存储，读取时**项目级覆盖用户级**。
+/// 插件声明的存储命名空间。
 ///
-/// 作用域是接口的一部分（不是某个后端的私事）：CLI、axum、webui 等任何消费端都通过
-/// [`ConfigStore`] + [`resolve_config`] 读写同一套语义，后端只决定「一个库还是多个库」。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ConfigScope {
-    /// 用户级：跨项目共享（对应 pi 的 agent 目录设置）。
-    User,
-    /// 项目级：按项目 id（通常是规范化后的工作目录）隔离。
-    Project(String),
-}
+/// 命名空间是插件数据的隔离边界：同一个 key 在不同命名空间里互不影响。名称由
+/// 点分隔的稳定标识组成（`[a-z0-9._~%-]`，通常使用 `插件名.数据域`），一旦写入
+/// 持久化后就不应再改，否则旧数据会留在原命名空间里。
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Namespace(String);
 
-impl ConfigScope {
-    /// 用项目 id 构造项目级作用域。
-    #[must_use]
-    pub fn project(id: impl Into<String>) -> Self {
-        Self::Project(id.into())
-    }
-
-    /// 从工作目录构造项目作用域；能 `canonicalize` 就规范化，否则退回去掉尾分隔符的字面路径。
-    #[must_use]
-    pub fn from_working_dir(dir: impl AsRef<Path>) -> Self {
-        let dir = dir.as_ref();
-        let resolved = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        Self::Project(normalize_project_id(&resolved))
-    }
-
-    /// 是否是用户级作用域。
-    #[must_use]
-    pub fn is_user(&self) -> bool {
-        matches!(self, Self::User)
-    }
-
-    /// 项目 id（用户级返回 `None`）。
-    #[must_use]
-    pub fn project_id(&self) -> Option<&str> {
-        match self {
-            Self::User => None,
-            Self::Project(id) => Some(id),
+impl Namespace {
+    /// 声明 / 解析一个命名空间；名称非法时返回 [`StorageError::InvalidNamespace`]。
+    pub fn new(name: impl Into<String>) -> StorageResult<Self> {
+        let name = name.into();
+        if is_valid_namespace(&name) {
+            Ok(Self(name))
+        } else {
+            Err(StorageError::InvalidNamespace(name))
         }
     }
 
-    /// 落库用的两部分：`(scope_kind, scope_id)`。实现层用它拼主键，消费端不关心。
+    /// 由适配器内部构造一个已经过合法性校验的名称。
+    pub(crate) fn trusted(name: impl Into<String>) -> Self {
+        let name = name.into();
+        debug_assert!(is_valid_namespace(&name), "invalid namespace `{name}`");
+        Self(name)
+    }
+
+    /// 命名空间名称。
     #[must_use]
-    pub fn storage_parts(&self) -> (&'static str, &str) {
-        match self {
-            Self::User => ("user", ""),
-            Self::Project(id) => ("project", id.as_str()),
-        }
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-/// 项目 id 规范化：去掉尾部的路径分隔符（`/a/b/` → `/a/b`）。
-fn normalize_project_id(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let trimmed = text.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        text.into_owned()
-    } else {
-        trimmed.to_owned()
+impl fmt::Debug for Namespace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("Namespace").field(&self.0).finish()
     }
 }
 
-/// 配置存储：按「作用域 + key」存取 JSON 值（默认模型、UI 偏好、上次会话等）。
-pub trait ConfigStore: Send + Sync + 'static {
-    /// 读取一项配置；不存在返回 `None`。
-    fn get_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, Option<Value>>;
-
-    /// 写入一项配置（覆盖旧值）。
-    fn set_config(&self, scope: &ConfigScope, key: &str, value: Value) -> StorageFuture<'_, ()>;
-
-    /// 删除一项配置。
-    fn delete_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, ()>;
-
-    /// 列出某个作用域下的所有配置 key。
-    fn list_config(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<String>>;
-
-    /// 列出包含配置记录的全部作用域。
-    fn list_config_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>>;
-}
-
-/// 读取某个 key 的**有效值**：项目级覆盖用户级，都没有则返回 `None`。
-///
-/// 消费端（CLI / axum / webui）都走这个函数，保证作用域优先级只有一处实现。
-pub async fn resolve_config(
-    store: &dyn ConfigStore,
-    project: Option<&str>,
-    key: &str,
-) -> StorageResult<Option<Value>> {
-    if let Some(project) = project
-        && let Some(value) = store
-            .get_config(&ConfigScope::Project(project.to_owned()), key)
-            .await?
-    {
-        return Ok(Some(value));
+impl fmt::Display for Namespace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
     }
-    store.get_config(&ConfigScope::User, key).await
 }
 
-/// 列出**合并后**的有效配置：用户级打底，项目级覆盖，按 key 排序。
-pub async fn effective_config(
-    store: &dyn ConfigStore,
-    project: Option<&str>,
-) -> StorageResult<Vec<(String, Value)>> {
-    let mut merged: BTreeMap<String, Value> = BTreeMap::new();
-    for key in store.list_config(&ConfigScope::User).await? {
-        if let Some(value) = store.get_config(&ConfigScope::User, &key).await? {
-            merged.insert(key, value);
-        }
+impl Deref for Namespace {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
-    if let Some(project) = project {
-        let scope = ConfigScope::Project(project.to_owned());
-        for key in store.list_config(&scope).await? {
-            if let Some(value) = store.get_config(&scope, &key).await? {
-                merged.insert(key, value);
-            }
-        }
+}
+
+impl AsRef<str> for Namespace {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
-    Ok(merged.into_iter().collect())
 }
 
-/// 一个登录过的 provider 的凭据。
+impl FromStr for Namespace {
+    type Err = StorageError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::new(name)
+    }
+}
+
+/// 命名空间是否合法：非空、长度受限，由点分隔的非空段组成。
+fn is_valid_namespace(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && name.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'~' | b'%')
+                })
+        })
+}
+
+/// 命名空间中的一条键值记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderCredential {
-    /// provider 标识（`anthropic` / `openai` / `deepseek` / `google` …）。
-    pub provider: String,
-    /// API key。
-    pub api_key: String,
-    /// 该 provider 下次默认使用的模型 id。
-    pub model: Option<String>,
-    /// 自定义端点（兼容端点 / 代理）。
-    pub base_url: Option<String>,
-    /// 最后更新时间（Unix 毫秒）。
-    pub updated_at: i64,
-}
-
-/// 凭据存储：登录过的 provider。
-pub trait ProviderStore: Send + Sync + 'static {
-    /// 写入 / 覆盖一个 provider 凭据。
-    fn put_provider(&self, credential: ProviderCredential) -> StorageFuture<'_, ()>;
-
-    /// 取一个 provider 凭据。
-    fn get_provider(&self, provider: &str) -> StorageFuture<'_, Option<ProviderCredential>>;
-
-    /// 列出全部 provider 凭据（按 provider 名排序）。
-    fn list_providers(&self) -> StorageFuture<'_, Vec<ProviderCredential>>;
-
-    /// 删除一个 provider 凭据。
-    fn remove_provider(&self, provider: &str) -> StorageFuture<'_, ()>;
-}
-
-/// 会话元数据（不含消息体；消息体在 [`HistoryStore`]）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionRecord {
-    /// 会话 id。
-    pub id: String,
-    /// 人类可读标题（首条用户消息或模型生成）。
-    pub title: Option<String>,
-    /// 该会话使用的模型 id。
-    pub model: Option<String>,
-    /// 创建时间（Unix 毫秒）。
-    pub created_at: i64,
-    /// 最后更新时间（Unix 毫秒）。
-    pub updated_at: i64,
-    /// 应用自定义元数据。
-    #[serde(default)]
-    pub metadata: Value,
-}
-
-/// 会话存储：会话元数据的增删查。
-pub trait SessionStore: Send + Sync + 'static {
-    /// 新建 / 覆盖一个会话记录。
-    fn upsert_session(&self, session: SessionRecord) -> StorageFuture<'_, ()>;
-
-    /// 取一个会话记录。
-    fn get_session(&self, id: &str) -> StorageFuture<'_, Option<SessionRecord>>;
-
-    /// 列出全部会话（按 `updated_at` 倒序）。
-    fn list_sessions(&self) -> StorageFuture<'_, Vec<SessionRecord>>;
-
-    /// 删除一个会话（连它的历史一起删，由实现负责）。
-    fn delete_session(&self, id: &str) -> StorageFuture<'_, ()>;
-}
-
-///一个持久化的代码脚本。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScriptRecord {
-    /// 脚本id。
-    pub id: String,
-    /// 脚本名称，在其作用域中唯一。
-    pub name: String,
-    /// 解释器标识符（例如‘ monty ’或‘ javascript ’）。
-    pub language: String,
-    /// 脚本范围。
-    pub scope: ConfigScope,
-    /// 脚本源码。
-    pub source: String,
-    /// 是否应该在启动时加载脚本。
-    pub enabled: bool,
-    /// 应用程序定义的功能权限与脚本保持一致。
-    pub permissions: Value,
-    /// 应用程序特定的元数据。
-    #[serde(default)]
-    pub metadata: Value,
-    /// 创建时间（Unix 毫秒）。
-    pub created_at: i64,
-    /// 上次更新时间（Unix 毫秒）。
-    pub updated_at: i64,
-    /// 用于变更检测的源的散列。
-    pub source_hash: String,
-}
-
-/// 脚本存储：codemode脚本键值为`(scope, name)`。
-pub trait ScriptStore: Send + Sync + 'static {
-    /// 在其作用域中插入或替换脚本。
-    fn upsert_script(&self, script: ScriptRecord) -> StorageFuture<'_, ()>;
-
-    /// 根据作用域和名称读取脚本。
-    fn get_script(
-        &self,
-        scope: &ConfigScope,
-        name: &str,
-    ) -> StorageFuture<'_, Option<ScriptRecord>>;
-
-    /// 列出一个作用域内的脚本，首先列出最新的‘ updated_at ’。
-    fn list_scripts(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<ScriptRecord>>;
-
-    /// 通过范围和名称删除脚本。
-    fn delete_script(&self, scope: &ConfigScope, name: &str) -> StorageFuture<'_, ()>;
-
-    /// 列出包含脚本记录的全部作用域。
-    fn list_script_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>>;
-}
-
-/// 原始对话历史：会话 transcript 的追加 / 读回 / 替换 / 清空。
-pub trait HistoryStore: Send + Sync + 'static {
-    /// 追加一条消息。
-    fn append_message(&self, session_id: &str, message: AgentMessage) -> StorageFuture<'_, ()>;
-
-    /// 读回某会话的完整 transcript（按写入顺序）。
-    fn load_messages(&self, session_id: &str) -> StorageFuture<'_, Vec<AgentMessage>>;
-
-    /// 用给定 transcript 覆盖某会话的历史（compaction 用）。
-    fn replace_messages(
-        &self,
-        session_id: &str,
-        messages: Vec<AgentMessage>,
-    ) -> StorageFuture<'_, ()>;
-
-    /// 清空某会话的历史。
-    fn clear_messages(&self, session_id: &str) -> StorageFuture<'_, ()>;
-}
-
-/// 一条长期记忆。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemoryRecord {
-    /// 记忆 id。
-    pub id: String,
-    /// 记忆正文。
-    pub content: String,
-    /// 标签（便于过滤 / 召回）。
-    #[serde(default)]
-    pub tags: Vec<String>,
-    /// 作用域（`global` / 项目路径 / 会话 id …）。
-    pub scope: Option<String>,
-    /// 创建时间（Unix 毫秒）。
-    pub created_at: i64,
-}
-
-/// 记忆存储：跨会话的长期事实。
-pub trait MemoryStore: Send + Sync + 'static {
-    /// 写入 / 覆盖一条记忆。
-    fn remember(&self, record: MemoryRecord) -> StorageFuture<'_, ()>;
-
-    /// 按关键词召回记忆（实现可做子串 / 全文匹配），最多 `limit` 条。
-    fn recall(&self, query: &str, limit: usize) -> StorageFuture<'_, Vec<MemoryRecord>>;
-
-    /// 列出最近 `limit` 条记忆。
-    fn list_memories(&self, limit: usize) -> StorageFuture<'_, Vec<MemoryRecord>>;
-
-    /// 删除一条记忆。
-    fn forget(&self, id: &str) -> StorageFuture<'_, ()>;
-}
-
-/// 存储快照中的一个带作用域配置值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConfigRecord {
-    /// 配置作用域。
-    pub scope: ConfigScope,
-    /// 配置键。
+pub struct StorageEntry {
+    /// 命名空间内唯一的 key。
     pub key: String,
     /// JSON 值。
     pub value: Value,
 }
 
-/// 一个会话及其完整 transcript。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionSnapshot {
-    /// 会话元数据。
-    pub record: SessionRecord,
-    /// 有序 transcript。
-    pub messages: Vec<AgentMessage>,
+impl StorageEntry {
+    /// 构造一条记录。
+    #[must_use]
+    pub fn new(key: impl Into<String>, value: Value) -> Self {
+        Self {
+            key: key.into(),
+            value,
+        }
+    }
 }
 
-/// 用于后端迁移的完整存储快照，与解释器无关。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// 带命名空间的记录（快照 / 导入导出用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageRecord {
+    /// 记录所在命名空间。
+    pub namespace: Namespace,
+    /// 命名空间内唯一的 key。
+    pub key: String,
+    /// JSON 值。
+    pub value: Value,
+}
+
+/// 后端迁移用的完整存储快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageSnapshot {
-    /// 格式版本，当前为 `1`。
-    #[serde(default = "snapshot_format_version")]
+    /// 格式版本，当前为 `2`（格式 1 是旧的六域快照，已不兼容）。
+    /// 缺失版本时反序列化为 `0`，由 [`Storage::import_snapshot`] 拒绝，避免静默丢数据。
+    #[serde(default)]
     pub format_version: u32,
-    /// 配置值。
+    /// 全部命名空间条目。
     #[serde(default)]
-    pub config: Vec<ConfigRecord>,
-    /// Provider 凭据。
-    #[serde(default)]
-    pub credentials: Vec<ProviderCredential>,
-    /// 带 transcript 的会话。
-    #[serde(default)]
-    pub sessions: Vec<SessionSnapshot>,
-    /// 长期记忆。
-    #[serde(default)]
-    pub memories: Vec<MemoryRecord>,
-    /// codemode 脚本。
-    #[serde(default)]
-    pub scripts: Vec<ScriptRecord>,
+    pub entries: Vec<StorageRecord>,
 }
 
 const fn snapshot_format_version() -> u32 {
-    1
+    2
+}
+
+impl Default for StorageSnapshot {
+    fn default() -> Self {
+        Self {
+            format_version: snapshot_format_version(),
+            entries: Vec::new(),
+        }
+    }
 }
 
 impl StorageSnapshot {
-    /// 所有数据域是否都为空。
+    /// 快照是否为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.config.is_empty()
-            && self.credentials.is_empty()
-            && self.sessions.is_empty()
-            && self.memories.is_empty()
-            && self.scripts.is_empty()
+        self.entries.is_empty()
     }
 
-    /// 将全部集合排序为稳定顺序，以便进行相等性比较。
+    /// 把条目排序为稳定顺序，以便进行相等性比较。
     pub fn normalize(&mut self) {
-        self.format_version = snapshot_format_version();
-        self.config
-            .sort_by(|left, right| (&left.scope, &left.key).cmp(&(&right.scope, &right.key)));
-        self.credentials
-            .sort_by(|left, right| left.provider.cmp(&right.provider));
-        self.sessions
-            .sort_by(|left, right| left.record.id.cmp(&right.record.id));
-        self.memories.sort_by(|left, right| left.id.cmp(&right.id));
-        self.scripts.sort_by(|left, right| {
-            (&left.scope, &left.name, &left.id).cmp(&(&right.scope, &right.name, &right.id))
+        self.entries.sort_by(|left, right| {
+            (&left.namespace, &left.key).cmp(&(&right.namespace, &right.key))
         });
     }
 }
 
-/// 可切换存储后端需要提供的维护操作。
-pub trait StorageMaintenance:
-    ConfigStore + ProviderStore + SessionStore + HistoryStore + MemoryStore + ScriptStore
-{
+/// 通用命名空间键值存储。
+///
+/// 插件先声明自己的 [`Namespace`]，然后通过 `get` / `put` / `list` 等操作读写。
+/// 后端只需实现以下六个基础方法，其余操作（批量、更新、快照、清理）都有默认实现：
+/// `get`、`put`、`delete`、`list`、`list_namespaces`、`flush`。
+pub trait Storage: Send + Sync + 'static {
+    /// 读取一个值；不存在返回 `None`。
+    fn get(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, Option<StorageEntry>>;
+
+    /// 写入一个值（不存在则创建，存在则覆盖）。
+    fn put(&self, namespace: &Namespace, key: &str, value: Value) -> StorageFuture<'_, ()>;
+
+    /// 删除一个值（不存在也视为成功）。
+    fn delete(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, ()>;
+
+    /// 列出一个命名空间下的值；`prefix` 为可选的 key 前缀过滤，结果按 key 排序。
+    fn list(
+        &self,
+        namespace: &Namespace,
+        prefix: Option<&str>,
+    ) -> StorageFuture<'_, Vec<StorageEntry>>;
+
+    /// 列出至少包含一条记录的全部命名空间（按名称排序）。
+    fn list_namespaces(&self) -> StorageFuture<'_, Vec<Namespace>>;
+
     /// 等待当前已接受的写入全部持久化。
     fn flush(&self) -> StorageFuture<'_, ()>;
+
+    /// 批量读取；返回顺序与 `keys` 一致，缺失项为 `None`。
+    fn get_many(
+        &self,
+        namespace: &Namespace,
+        keys: &[String],
+    ) -> StorageFuture<'_, Vec<Option<StorageEntry>>> {
+        let namespace = namespace.clone();
+        let keys = keys.to_vec();
+        Box::pin(async move {
+            let mut entries = Vec::with_capacity(keys.len());
+            for key in keys {
+                entries.push(self.get(&namespace, &key).await?);
+            }
+            Ok(entries)
+        })
+    }
+
+    /// 批量写入；要么由后端实现为原子批，要么按顺序逐条写入。
+    fn put_many(&self, namespace: &Namespace, entries: Vec<StorageEntry>) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
+        Box::pin(async move {
+            for entry in entries {
+                self.put(&namespace, &entry.key, entry.value).await?;
+            }
+            Ok(())
+        })
+    }
+
+    /// 批量删除。
+    fn delete_many(&self, namespace: &Namespace, keys: &[String]) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
+        let keys = keys.to_vec();
+        Box::pin(async move {
+            for key in keys {
+                self.delete(&namespace, &key).await?;
+            }
+            Ok(())
+        })
+    }
+
+    /// 更新一个已存在的值：把 `patch` 作为 JSON Merge Patch 合并到旧值上。
+    ///
+    /// key 不存在时返回 [`StorageError::NotFound`]。默认实现是读-合并-写，
+    /// 后端可以覆盖为原子实现。
+    fn update(
+        &self,
+        namespace: &Namespace,
+        key: &str,
+        patch: Value,
+    ) -> StorageFuture<'_, StorageEntry> {
+        let namespace = namespace.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let current = self
+                .get(&namespace, &key)
+                .await?
+                .ok_or_else(|| StorageError::NotFound(format!("{namespace}/{key}")))?;
+            let value = merge_patch(current.value, patch);
+            self.put(&namespace, &key, value.clone()).await?;
+            Ok(StorageEntry { key, value })
+        })
+    }
+
+    /// 批量更新；对每个 key 应用 JSON Merge Patch。
+    fn update_many(
+        &self,
+        namespace: &Namespace,
+        updates: Vec<(String, Value)>,
+    ) -> StorageFuture<'_, Vec<StorageEntry>> {
+        let namespace = namespace.clone();
+        Box::pin(async move {
+            let mut entries = Vec::with_capacity(updates.len());
+            for (key, patch) in updates {
+                entries.push(self.update(&namespace, &key, patch).await?);
+            }
+            Ok(entries)
+        })
+    }
+
+    /// 列出一个命名空间下的全部 key（按 key 排序）。
+    fn list_keys(&self, namespace: &Namespace) -> StorageFuture<'_, Vec<String>> {
+        let namespace = namespace.clone();
+        Box::pin(async move {
+            Ok(self
+                .list(&namespace, None)
+                .await?
+                .into_iter()
+                .map(|entry| entry.key)
+                .collect())
+        })
+    }
+
+    /// 在命名空间内做全文 / 关键词检索，最多返回 `limit` 条。
+    ///
+    /// 默认实现是 `list` + 大小写不敏感的子串匹配（对中文按字面匹配），后端可以
+    /// 覆盖为真正的全文索引（Turso 对 `memory` 命名空间就使用中文分词 + FTS）。
+    fn search(
+        &self,
+        namespace: &Namespace,
+        query: &str,
+        limit: usize,
+    ) -> StorageFuture<'_, Vec<StorageEntry>> {
+        let namespace = namespace.clone();
+        let query = query.trim().to_lowercase();
+        Box::pin(async move {
+            if limit == 0 {
+                return Ok(Vec::new());
+            }
+            let entries = self.list(&namespace, None).await?;
+            if query.is_empty() {
+                return Ok(entries.into_iter().take(limit).collect());
+            }
+            Ok(entries
+                .into_iter()
+                .filter(|entry| json_contains(&entry.value, &query))
+                .take(limit)
+                .collect())
+        })
+    }
+
+    /// key 是否存在。
+    fn contains(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, bool> {
+        let namespace = namespace.clone();
+        let key = key.to_owned();
+        Box::pin(async move { Ok(self.get(&namespace, &key).await?.is_some()) })
+    }
+
+    /// 清空一个命名空间。
+    fn clear_namespace(&self, namespace: &Namespace) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
+        Box::pin(async move {
+            let keys = self.list_keys(&namespace).await?;
+            self.delete_many(&namespace, &keys).await
+        })
+    }
+
+    /// 清空全部命名空间。
+    fn clear_all(&self) -> StorageFuture<'_, ()> {
+        Box::pin(async move {
+            for namespace in self.list_namespaces().await? {
+                self.clear_namespace(&namespace).await?;
+            }
+            self.flush().await
+        })
+    }
 
     /// 导出一份完整且一致的快照。
     fn export_snapshot(&self) -> StorageFuture<'_, StorageSnapshot> {
         Box::pin(async move {
-            let mut config = Vec::new();
-            for scope in self.list_config_scopes().await? {
-                for key in self.list_config(&scope).await? {
-                    if let Some(value) = self.get_config(&scope, &key).await? {
-                        config.push(ConfigRecord {
-                            scope: scope.clone(),
-                            key,
-                            value,
-                        });
-                    }
+            let mut entries = Vec::new();
+            for namespace in self.list_namespaces().await? {
+                for entry in self.list(&namespace, None).await? {
+                    entries.push(StorageRecord {
+                        namespace: namespace.clone(),
+                        key: entry.key,
+                        value: entry.value,
+                    });
                 }
             }
-
-            let mut sessions = Vec::new();
-            for record in self.list_sessions().await? {
-                let messages = self.load_messages(&record.id).await?;
-                sessions.push(SessionSnapshot { record, messages });
-            }
-
-            let mut scripts = Vec::new();
-            for scope in self.list_script_scopes().await? {
-                scripts.extend(self.list_scripts(&scope).await?);
-            }
-
             let mut snapshot = StorageSnapshot {
                 format_version: snapshot_format_version(),
-                config,
-                credentials: self.list_providers().await?,
-                sessions,
-                memories: self.list_memories(i64::MAX as usize).await?,
-                scripts,
+                entries,
             };
             snapshot.normalize();
             Ok(snapshot)
@@ -483,59 +440,71 @@ pub trait StorageMaintenance:
                     snapshot.format_version
                 )));
             }
-            for record in snapshot.config {
-                self.set_config(&record.scope, &record.key, record.value)
-                    .await?;
+            let mut by_namespace: BTreeMap<Namespace, Vec<StorageEntry>> = BTreeMap::new();
+            for record in snapshot.entries {
+                by_namespace
+                    .entry(record.namespace)
+                    .or_default()
+                    .push(StorageEntry {
+                        key: record.key,
+                        value: record.value,
+                    });
             }
-            for credential in snapshot.credentials {
-                self.put_provider(credential).await?;
-            }
-            for session in snapshot.sessions {
-                let id = session.record.id.clone();
-                self.upsert_session(session.record).await?;
-                self.replace_messages(&id, session.messages).await?;
-            }
-            for memory in snapshot.memories {
-                self.remember(memory).await?;
-            }
-            for script in snapshot.scripts {
-                self.upsert_script(script).await?;
-            }
-            self.flush().await
-        })
-    }
-
-    /// 删除该后端的全部记录。
-    fn clear_all(&self) -> StorageFuture<'_, ()> {
-        Box::pin(async move {
-            for scope in self.list_config_scopes().await? {
-                for key in self.list_config(&scope).await? {
-                    self.delete_config(&scope, &key).await?;
-                }
-            }
-            for credential in self.list_providers().await? {
-                self.remove_provider(&credential.provider).await?;
-            }
-            for session in self.list_sessions().await? {
-                self.delete_session(&session.id).await?;
-            }
-            for memory in self.list_memories(i64::MAX as usize).await? {
-                self.forget(&memory.id).await?;
-            }
-            for scope in self.list_script_scopes().await? {
-                for script in self.list_scripts(&scope).await? {
-                    self.delete_script(&scope, &script.name).await?;
-                }
+            for (namespace, entries) in by_namespace {
+                self.put_many(&namespace, entries).await?;
             }
             self.flush().await
         })
     }
 }
 
-/// 一个完整、可切换的存储后端。
-pub trait Storage: StorageMaintenance {}
+/// 把任意可序列化值编码成通用存储使用的 JSON。
+pub(crate) fn encode<T>(value: &T) -> StorageResult<Value>
+where
+    T: Serialize + ?Sized,
+{
+    serde_json::to_value(value).map_err(|error| StorageError::Serialization(error.to_string()))
+}
 
-impl<T> Storage for T where T: StorageMaintenance {}
+/// 把通用存储里的 JSON 解码成领域记录。
+pub(crate) fn decode<T>(value: Value) -> StorageResult<T>
+where
+    T: DeserializeOwned,
+{
+    serde_json::from_value(value).map_err(|error| StorageError::Serialization(error.to_string()))
+}
+
+/// 递归判断 JSON 里的某个字符串值是否包含 `needle`（已小写）。
+fn json_contains(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(text) => text.to_lowercase().contains(needle),
+        Value::Array(items) => items.iter().any(|item| json_contains(item, needle)),
+        Value::Object(fields) => fields.values().any(|value| json_contains(value, needle)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// 对 JSON 值应用 RFC 7386 JSON Merge Patch。
+fn merge_patch(target: Value, patch: Value) -> Value {
+    match patch {
+        Value::Object(patch) => {
+            let mut target = match target {
+                Value::Object(target) => target,
+                _ => serde_json::Map::new(),
+            };
+            for (key, patch) in patch {
+                if patch.is_null() {
+                    target.remove(&key);
+                } else {
+                    let previous = target.remove(&key).unwrap_or(Value::Null);
+                    target.insert(key, merge_patch(previous, patch));
+                }
+            }
+            Value::Object(target)
+        }
+        other => other,
+    }
+}
 
 /// 把任意 [`Storage`] 后端包装成**静态存储插件**。
 ///
@@ -544,7 +513,7 @@ impl<T> Storage for T where T: StorageMaintenance {}
 /// 这正是「Turso 只是默认实现、可被替换」的机制保证。
 ///
 /// `install` 不做任何事——存储能力靠 [`StoragePlugin::storage`] 交给宿主，
-/// 不通过工具注册表分发（未来动态插件走宿主 ABI 时再补跨形态取值）。
+/// 不通过工具注册表分发。
 pub struct StoragePlugin {
     name: String,
     version: Version,
@@ -614,7 +583,7 @@ pub struct StorageBackendRegistration {
 struct StorageManagerState {
     active: String,
     switching: Option<String>,
-    enabled: BTreeSet<String>,
+    enabled: std::collections::BTreeSet<String>,
 }
 
 /// 多个已注册存储后端的运行时管理者。
@@ -779,224 +748,378 @@ macro_rules! manager_read {
     }};
 }
 
-impl ConfigStore for StorageManager {
-    fn get_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, Option<Value>> {
-        let scope = scope.clone();
+impl Storage for StorageManager {
+    fn get(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, Option<StorageEntry>> {
+        let namespace = namespace.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            manager_read!(self, state, |backend| backend.get(&namespace, &key).await)
+        })
+    }
+
+    fn put(&self, namespace: &Namespace, key: &str, value: Value) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
         let key = key.to_owned();
         Box::pin(async move {
             manager_read!(self, state, |backend| backend
-                .get_config(&scope, &key)
+                .put(&namespace, &key, value)
                 .await)
         })
     }
 
-    fn set_config(&self, scope: &ConfigScope, key: &str, value: Value) -> StorageFuture<'_, ()> {
-        let scope = scope.clone();
+    fn delete(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
         let key = key.to_owned();
         Box::pin(async move {
             manager_read!(self, state, |backend| backend
-                .set_config(&scope, &key, value)
+                .delete(&namespace, &key)
                 .await)
         })
     }
 
-    fn delete_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, ()> {
-        let scope = scope.clone();
-        let key = key.to_owned();
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend
-                .delete_config(&scope, &key)
-                .await)
-        })
-    }
-
-    fn list_config(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<String>> {
-        let scope = scope.clone();
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.list_config(&scope).await) },
-        )
-    }
-
-    fn list_config_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>> {
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.list_config_scopes().await) },
-        )
-    }
-}
-
-impl ProviderStore for StorageManager {
-    fn put_provider(&self, credential: ProviderCredential) -> StorageFuture<'_, ()> {
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend
-                .put_provider(credential)
-                .await)
-        })
-    }
-
-    fn get_provider(&self, provider: &str) -> StorageFuture<'_, Option<ProviderCredential>> {
-        let provider = provider.to_owned();
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend.get_provider(&provider).await)
-        })
-    }
-
-    fn list_providers(&self) -> StorageFuture<'_, Vec<ProviderCredential>> {
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.list_providers().await) },
-        )
-    }
-
-    fn remove_provider(&self, provider: &str) -> StorageFuture<'_, ()> {
-        let provider = provider.to_owned();
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend
-                .remove_provider(&provider)
-                .await)
-        })
-    }
-}
-
-impl SessionStore for StorageManager {
-    fn upsert_session(&self, session: SessionRecord) -> StorageFuture<'_, ()> {
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend.upsert_session(session).await)
-        })
-    }
-
-    fn get_session(&self, id: &str) -> StorageFuture<'_, Option<SessionRecord>> {
-        let id = id.to_owned();
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.get_session(&id).await) },
-        )
-    }
-
-    fn list_sessions(&self) -> StorageFuture<'_, Vec<SessionRecord>> {
-        Box::pin(async move { manager_read!(self, state, |backend| backend.list_sessions().await) })
-    }
-
-    fn delete_session(&self, id: &str) -> StorageFuture<'_, ()> {
-        let id = id.to_owned();
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.delete_session(&id).await) },
-        )
-    }
-}
-
-impl HistoryStore for StorageManager {
-    fn append_message(&self, session_id: &str, message: AgentMessage) -> StorageFuture<'_, ()> {
-        let session_id = session_id.to_owned();
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend
-                .append_message(&session_id, message)
-                .await)
-        })
-    }
-
-    fn load_messages(&self, session_id: &str) -> StorageFuture<'_, Vec<AgentMessage>> {
-        let session_id = session_id.to_owned();
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend
-                .load_messages(&session_id)
-                .await)
-        })
-    }
-
-    fn replace_messages(
+    fn list(
         &self,
-        session_id: &str,
-        messages: Vec<AgentMessage>,
-    ) -> StorageFuture<'_, ()> {
-        let session_id = session_id.to_owned();
+        namespace: &Namespace,
+        prefix: Option<&str>,
+    ) -> StorageFuture<'_, Vec<StorageEntry>> {
+        let namespace = namespace.clone();
+        let prefix = prefix.map(str::to_owned);
         Box::pin(async move {
             manager_read!(self, state, |backend| backend
-                .replace_messages(&session_id, messages)
+                .list(&namespace, prefix.as_deref())
                 .await)
         })
     }
 
-    fn clear_messages(&self, session_id: &str) -> StorageFuture<'_, ()> {
-        let session_id = session_id.to_owned();
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend
-                .clear_messages(&session_id)
-                .await)
-        })
-    }
-}
-
-impl MemoryStore for StorageManager {
-    fn remember(&self, record: MemoryRecord) -> StorageFuture<'_, ()> {
+    fn list_namespaces(&self) -> StorageFuture<'_, Vec<Namespace>> {
         Box::pin(
-            async move { manager_read!(self, state, |backend| backend.remember(record).await) },
+            async move { manager_read!(self, state, |backend| backend.list_namespaces().await) },
         )
     }
 
-    fn recall(&self, query: &str, limit: usize) -> StorageFuture<'_, Vec<MemoryRecord>> {
+    fn get_many(
+        &self,
+        namespace: &Namespace,
+        keys: &[String],
+    ) -> StorageFuture<'_, Vec<Option<StorageEntry>>> {
+        let namespace = namespace.clone();
+        let keys = keys.to_vec();
+        Box::pin(async move {
+            manager_read!(self, state, |backend| backend
+                .get_many(&namespace, &keys)
+                .await)
+        })
+    }
+
+    fn put_many(&self, namespace: &Namespace, entries: Vec<StorageEntry>) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
+        Box::pin(async move {
+            manager_read!(self, state, |backend| backend
+                .put_many(&namespace, entries)
+                .await)
+        })
+    }
+
+    fn delete_many(&self, namespace: &Namespace, keys: &[String]) -> StorageFuture<'_, ()> {
+        let namespace = namespace.clone();
+        let keys = keys.to_vec();
+        Box::pin(async move {
+            manager_read!(self, state, |backend| backend
+                .delete_many(&namespace, &keys)
+                .await)
+        })
+    }
+
+    fn update(
+        &self,
+        namespace: &Namespace,
+        key: &str,
+        patch: Value,
+    ) -> StorageFuture<'_, StorageEntry> {
+        let namespace = namespace.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            manager_read!(self, state, |backend| backend
+                .update(&namespace, &key, patch)
+                .await)
+        })
+    }
+
+    fn update_many(
+        &self,
+        namespace: &Namespace,
+        updates: Vec<(String, Value)>,
+    ) -> StorageFuture<'_, Vec<StorageEntry>> {
+        let namespace = namespace.clone();
+        Box::pin(async move {
+            manager_read!(self, state, |backend| backend
+                .update_many(&namespace, updates)
+                .await)
+        })
+    }
+
+    fn search(
+        &self,
+        namespace: &Namespace,
+        query: &str,
+        limit: usize,
+    ) -> StorageFuture<'_, Vec<StorageEntry>> {
+        let namespace = namespace.clone();
         let query = query.to_owned();
         Box::pin(async move {
-            manager_read!(self, state, |backend| backend.recall(&query, limit).await)
-        })
-    }
-
-    fn list_memories(&self, limit: usize) -> StorageFuture<'_, Vec<MemoryRecord>> {
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.list_memories(limit).await) },
-        )
-    }
-
-    fn forget(&self, id: &str) -> StorageFuture<'_, ()> {
-        let id = id.to_owned();
-        Box::pin(async move { manager_read!(self, state, |backend| backend.forget(&id).await) })
-    }
-}
-
-impl ScriptStore for StorageManager {
-    fn upsert_script(&self, script: ScriptRecord) -> StorageFuture<'_, ()> {
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend.upsert_script(script).await)
-        })
-    }
-
-    fn get_script(
-        &self,
-        scope: &ConfigScope,
-        name: &str,
-    ) -> StorageFuture<'_, Option<ScriptRecord>> {
-        let scope = scope.clone();
-        let name = name.to_owned();
-        Box::pin(async move {
             manager_read!(self, state, |backend| backend
-                .get_script(&scope, &name)
+                .search(&namespace, &query, limit)
                 .await)
         })
     }
 
-    fn list_scripts(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<ScriptRecord>> {
-        let scope = scope.clone();
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.list_scripts(&scope).await) },
-        )
-    }
-
-    fn delete_script(&self, scope: &ConfigScope, name: &str) -> StorageFuture<'_, ()> {
-        let scope = scope.clone();
-        let name = name.to_owned();
-        Box::pin(async move {
-            manager_read!(self, state, |backend| backend
-                .delete_script(&scope, &name)
-                .await)
-        })
-    }
-
-    fn list_script_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>> {
-        Box::pin(
-            async move { manager_read!(self, state, |backend| backend.list_script_scopes().await) },
-        )
-    }
-}
-
-impl StorageMaintenance for StorageManager {
     fn flush(&self) -> StorageFuture<'_, ()> {
         Box::pin(async move { manager_read!(self, state, |backend| backend.flush().await) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct MemoryStorage {
+        entries: Mutex<BTreeMap<(Namespace, String), Value>>,
+    }
+
+    impl Storage for MemoryStorage {
+        fn get(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, Option<StorageEntry>> {
+            let namespace = namespace.clone();
+            let key = key.to_owned();
+            Box::pin(async move {
+                Ok(self
+                    .entries
+                    .lock()
+                    .expect("memory storage poisoned")
+                    .get(&(namespace, key.clone()))
+                    .cloned()
+                    .map(|value| StorageEntry { key, value }))
+            })
+        }
+
+        fn put(&self, namespace: &Namespace, key: &str, value: Value) -> StorageFuture<'_, ()> {
+            let namespace = namespace.clone();
+            let key = key.to_owned();
+            Box::pin(async move {
+                self.entries
+                    .lock()
+                    .expect("memory storage poisoned")
+                    .insert((namespace, key), value);
+                Ok(())
+            })
+        }
+
+        fn delete(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, ()> {
+            let namespace = namespace.clone();
+            let key = key.to_owned();
+            Box::pin(async move {
+                self.entries
+                    .lock()
+                    .expect("memory storage poisoned")
+                    .remove(&(namespace, key));
+                Ok(())
+            })
+        }
+
+        fn list(
+            &self,
+            namespace: &Namespace,
+            prefix: Option<&str>,
+        ) -> StorageFuture<'_, Vec<StorageEntry>> {
+            let namespace = namespace.clone();
+            let prefix = prefix.map(str::to_owned);
+            Box::pin(async move {
+                let mut entries = self
+                    .entries
+                    .lock()
+                    .expect("memory storage poisoned")
+                    .iter()
+                    .filter(|((candidate, key), _)| {
+                        candidate == &namespace
+                            && prefix
+                                .as_deref()
+                                .is_none_or(|prefix| key.starts_with(prefix))
+                    })
+                    .map(|((_, key), value)| StorageEntry {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                entries.sort_by(|left, right| left.key.cmp(&right.key));
+                Ok(entries)
+            })
+        }
+
+        fn list_namespaces(&self) -> StorageFuture<'_, Vec<Namespace>> {
+            Box::pin(async move {
+                let mut namespaces = self
+                    .entries
+                    .lock()
+                    .expect("memory storage poisoned")
+                    .keys()
+                    .map(|(namespace, _)| namespace.clone())
+                    .collect::<Vec<_>>();
+                namespaces.sort();
+                namespaces.dedup();
+                Ok(namespaces)
+            })
+        }
+
+        fn flush(&self) -> StorageFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn namespace(name: &str) -> Namespace {
+        Namespace::new(name).expect("valid namespace")
+    }
+
+    #[tokio::test]
+    async fn batch_reads_writes_and_updates_use_the_namespace() {
+        let storage = MemoryStorage::default();
+        let first = namespace("plugin.first");
+        let second = namespace("plugin.second");
+
+        storage
+            .put_many(
+                &first,
+                vec![
+                    StorageEntry::new("a", json!({ "n": 1 })),
+                    StorageEntry::new("b", json!({ "n": 2 })),
+                ],
+            )
+            .await
+            .expect("batch put");
+        assert_eq!(
+            storage
+                .get_many(&first, &["a".to_owned(), "b".to_owned(), "c".to_owned()])
+                .await
+                .expect("batch get")
+                .into_iter()
+                .map(|entry| entry.map(|entry| entry.value))
+                .collect::<Vec<_>>(),
+            vec![Some(json!({ "n": 1 })), Some(json!({ "n": 2 })), None]
+        );
+        assert!(
+            storage.list(&second, None).await.expect("list").is_empty(),
+            "namespaces must be isolated"
+        );
+
+        let updated = storage
+            .update(&first, "a", json!({ "n": 3, "tag": "x" }))
+            .await
+            .expect("merge patch");
+        assert_eq!(updated.value, json!({ "n": 3, "tag": "x" }));
+        assert_eq!(
+            storage
+                .update(&first, "missing", json!({}))
+                .await
+                .expect_err("missing key"),
+            StorageError::NotFound(format!("{first}/missing"))
+        );
+
+        assert_eq!(
+            storage.list_keys(&first).await.expect("list keys"),
+            ["a".to_owned(), "b".to_owned()]
+        );
+        storage
+            .delete_many(&first, &["a".to_owned()])
+            .await
+            .expect("batch delete");
+        assert_eq!(
+            storage
+                .list(&first, Some("b"))
+                .await
+                .expect("prefix list")
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshots_round_trip_through_a_second_backend() {
+        let source = MemoryStorage::default();
+        let target = MemoryStorage::default();
+        let first = namespace("plugin.first");
+        let second = namespace("plugin.second");
+        source.put(&first, "a", json!(1)).await.expect("put first");
+        source
+            .put(&second, "b", json!(2))
+            .await
+            .expect("put second");
+
+        let mut expected = source.export_snapshot().await.expect("export");
+        expected.normalize();
+        target
+            .import_snapshot(expected.clone())
+            .await
+            .expect("import");
+        let mut actual = target.export_snapshot().await.expect("export target");
+        actual.normalize();
+        assert_eq!(actual, expected);
+
+        target.clear_all().await.expect("clear");
+        assert!(target.export_snapshot().await.expect("empty").is_empty());
+    }
+
+    #[tokio::test]
+    async fn default_search_falls_back_to_string_matching() {
+        let storage = MemoryStorage::default();
+        storage
+            .remember(MemoryRecord {
+                id: "m1".to_owned(),
+                content: "记得这次中文检索的结论".to_owned(),
+                tags: vec!["检索".to_owned()],
+                scope: Some("global".to_owned()),
+                created_at: 1,
+            })
+            .await
+            .expect("remember");
+        assert_eq!(
+            storage
+                .recall("中文检索", 10)
+                .await
+                .expect("recall")
+                .iter()
+                .map(|record| record.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshots_without_a_supported_version_are_rejected() {
+        let target = MemoryStorage::default();
+        for source in [
+            json!({ "entries": [] }),
+            json!({ "format_version": 1, "entries": [] }),
+        ] {
+            let snapshot = serde_json::from_value::<StorageSnapshot>(source).expect("snapshot");
+            assert!(matches!(
+                target
+                    .import_snapshot(snapshot)
+                    .await
+                    .expect_err("unsupported snapshot"),
+                StorageError::Migration(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn namespace_names_are_validated() {
+        assert!(Namespace::new("plugin.data").is_ok());
+        assert!(Namespace::new("plugin.project.%2Fwork%2Fa").is_ok());
+        assert!(Namespace::new("").is_err());
+        assert!(Namespace::new("plugin..data").is_err());
+        assert!(Namespace::new("plugin/data").is_err());
     }
 }

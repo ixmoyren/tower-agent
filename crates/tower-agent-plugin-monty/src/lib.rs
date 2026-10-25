@@ -42,10 +42,11 @@ pub use manager::{
 pub use plugin::MontyPlugin;
 pub use runtime::MontyRuntime;
 pub use tool::{ModTool, ToolSpec};
+pub use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
 pub use tower_agent_plugin_sdk::codemode::{
     Capability, CapabilityError, CapabilitySurface, ScriptLanguage, ScriptPermissions,
 };
-pub use tower_agent_plugin_sdk::storage::{ConfigScope, ScriptRecord, ScriptStore};
+pub use tower_agent_plugin_sdk::storage::ConfigScope;
 
 #[cfg(test)]
 mod tests {
@@ -57,8 +58,9 @@ mod tests {
     use futures_util::future::BoxFuture;
     use serde_json::{Value, json};
     use tower_agent_core::UiState;
+    use tower_agent_plugin_sdk::codemode::storage::ScriptStore;
     use tower_agent_plugin_sdk::jit::JitRuntime as _;
-    use tower_agent_plugin_sdk::storage::{ScriptRecord, ScriptStore, StorageFuture};
+    use tower_agent_plugin_sdk::storage::{Namespace, Storage, StorageEntry, StorageFuture};
     use tower_agent_plugin_sdk::{
         CapabilityId, Permission, PermissionDecision, PermissionPolicy, PermissionPrompter,
         PluginRegistry,
@@ -78,91 +80,97 @@ mod tests {
         ModManager::new(UiState::new(), PluginRegistry::new()).expect("mod manager")
     }
 
+    /// 测试用的最小通用存储：脚本域适配器直接跑在它上面。
     #[derive(Default)]
-    struct MemoryScriptStore {
-        records: Mutex<BTreeMap<(String, String, String), ScriptRecord>>,
+    struct MemoryStorage {
+        entries: Mutex<BTreeMap<(Namespace, String), Value>>,
     }
 
-    impl MemoryScriptStore {
-        fn key(scope: &ConfigScope, name: &str) -> (String, String, String) {
-            let (kind, id) = scope.storage_parts();
-            (kind.to_owned(), id.to_owned(), name.to_owned())
-        }
-    }
-
-    impl ScriptStore for MemoryScriptStore {
-        fn upsert_script(&self, script: ScriptRecord) -> StorageFuture<'_, ()> {
-            let key = Self::key(&script.scope, &script.name);
-            Box::pin(async move {
-                self.records
-                    .lock()
-                    .expect("script records poisoned")
-                    .insert(key, script);
-                Ok(())
-            })
-        }
-
-        fn get_script(
-            &self,
-            scope: &ConfigScope,
-            name: &str,
-        ) -> StorageFuture<'_, Option<ScriptRecord>> {
-            let key = Self::key(scope, name);
+    impl Storage for MemoryStorage {
+        fn get(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, Option<StorageEntry>> {
+            let namespace = namespace.clone();
+            let key = key.to_owned();
             Box::pin(async move {
                 Ok(self
-                    .records
+                    .entries
                     .lock()
-                    .expect("script records poisoned")
-                    .get(&key)
-                    .cloned())
-            })
-        }
-
-        fn list_scripts(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<ScriptRecord>> {
-            let scope = scope.clone();
-            Box::pin(async move {
-                let mut records = self
-                    .records
-                    .lock()
-                    .expect("script records poisoned")
-                    .values()
-                    .filter(|record| record.scope == scope)
+                    .expect("memory storage poisoned")
+                    .get(&(namespace, key.clone()))
                     .cloned()
-                    .collect::<Vec<_>>();
-                records.sort_by(|left, right| {
-                    right
-                        .updated_at
-                        .cmp(&left.updated_at)
-                        .then_with(|| left.name.cmp(&right.name))
-                });
-                Ok(records)
+                    .map(|value| StorageEntry { key, value }))
             })
         }
 
-        fn delete_script(&self, scope: &ConfigScope, name: &str) -> StorageFuture<'_, ()> {
-            let key = Self::key(scope, name);
+        fn put(&self, namespace: &Namespace, key: &str, value: Value) -> StorageFuture<'_, ()> {
+            let namespace = namespace.clone();
+            let key = key.to_owned();
             Box::pin(async move {
-                self.records
+                self.entries
                     .lock()
-                    .expect("script records poisoned")
-                    .remove(&key);
+                    .expect("memory storage poisoned")
+                    .insert((namespace, key), value);
                 Ok(())
             })
         }
 
-        fn list_script_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>> {
+        fn delete(&self, namespace: &Namespace, key: &str) -> StorageFuture<'_, ()> {
+            let namespace = namespace.clone();
+            let key = key.to_owned();
             Box::pin(async move {
-                let mut scopes = self
-                    .records
+                self.entries
                     .lock()
-                    .expect("script records poisoned")
-                    .values()
-                    .map(|record| record.scope.clone())
-                    .collect::<Vec<_>>();
-                scopes.sort();
-                scopes.dedup();
-                Ok(scopes)
+                    .expect("memory storage poisoned")
+                    .remove(&(namespace, key));
+                Ok(())
             })
+        }
+
+        fn list(
+            &self,
+            namespace: &Namespace,
+            prefix: Option<&str>,
+        ) -> StorageFuture<'_, Vec<StorageEntry>> {
+            let namespace = namespace.clone();
+            let prefix = prefix.map(str::to_owned);
+            Box::pin(async move {
+                let mut entries = self
+                    .entries
+                    .lock()
+                    .expect("memory storage poisoned")
+                    .iter()
+                    .filter(|((candidate, key), _)| {
+                        candidate == &namespace
+                            && prefix
+                                .as_deref()
+                                .is_none_or(|prefix| key.starts_with(prefix))
+                    })
+                    .map(|((_, key), value)| StorageEntry {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                entries.sort_by(|left, right| left.key.cmp(&right.key));
+                Ok(entries)
+            })
+        }
+
+        fn list_namespaces(&self) -> StorageFuture<'_, Vec<Namespace>> {
+            Box::pin(async move {
+                let mut namespaces = self
+                    .entries
+                    .lock()
+                    .expect("memory storage poisoned")
+                    .keys()
+                    .map(|(namespace, _)| namespace.clone())
+                    .collect::<Vec<_>>();
+                namespaces.sort();
+                namespaces.dedup();
+                Ok(namespaces)
+            })
+        }
+
+        fn flush(&self) -> StorageFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
         }
     }
 
@@ -660,7 +668,7 @@ on("tool_call", "guard")
 
     #[tokio::test]
     async fn persisted_scripts_survive_across_sessions() {
-        let storage = Arc::new(MemoryScriptStore::default());
+        let storage = Arc::new(MemoryStorage::default());
         let project = ConfigScope::project("/work/a");
         let first = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
         first.set_script_store(storage.clone(), project.clone());
@@ -721,7 +729,7 @@ def shout(args):
 
     #[tokio::test]
     async fn project_script_overrides_user_on_startup() {
-        let storage = Arc::new(MemoryScriptStore::default());
+        let storage = Arc::new(MemoryStorage::default());
         let project = ConfigScope::project("/work/a");
         let first = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
         first.set_script_store(storage.clone(), project.clone());

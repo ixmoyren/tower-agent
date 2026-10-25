@@ -1,13 +1,16 @@
 //! 两个独立 Turso 后端之间的存储管理器迁移测试。
+//!
+//! 迁移不再按业务域分表，而是复制全部 `(namespace, key, value)` 记录，因此这里
+//! 同时覆盖配置、凭据、会话、历史、记忆与 codemode 脚本命名空间。
 
 use std::sync::Arc;
 
 use serde_json::json;
 use tower_agent_core::AgentMessage;
 use tower_agent_plugin_sdk::storage::{
-    ConfigScope, ConfigStore, HistoryStore, MemoryRecord, MemoryStore, ProviderCredential,
-    ProviderStore, ScriptRecord, ScriptStore, SessionRecord, SessionStore,
-    StorageBackendRegistration, StorageError, StorageMaintenance, StorageManager,
+    ConfigScope, ConfigStore, HistoryStore, MemoryRecord, MemoryStore, Namespace,
+    ProviderCredential, ProviderStore, SessionRecord, SessionStore, Storage,
+    StorageBackendRegistration, StorageError, StorageManager,
 };
 use tower_agent_plugin_turso::TursoStorage;
 use tower_agent_provider::{Message, UserContent, UserMessage};
@@ -16,7 +19,7 @@ fn backend(name: &str, storage: &Arc<TursoStorage>) -> StorageBackendRegistratio
     StorageBackendRegistration {
         name: name.to_owned(),
         version: semver::Version::new(1, 0, 0),
-        storage: Arc::clone(storage) as Arc<dyn tower_agent_plugin_sdk::storage::Storage>,
+        storage: Arc::clone(storage) as Arc<dyn Storage>,
     }
 }
 
@@ -64,7 +67,7 @@ async fn populate(storage: &TursoStorage) {
     storage
         .remember(MemoryRecord {
             id: "memory-1".to_owned(),
-            content: "remember this".to_owned(),
+            content: "记得这次中文检索的结论".to_owned(),
             tags: vec!["test".to_owned()],
             scope: Some("global".to_owned()),
             created_at: 1,
@@ -72,26 +75,30 @@ async fn populate(storage: &TursoStorage) {
         .await
         .unwrap();
     storage
-        .upsert_script(ScriptRecord {
-            id: "script-1".to_owned(),
-            name: "script".to_owned(),
-            language: "monty".to_owned(),
-            scope: project,
-            source: "value = 1\n".to_owned(),
-            enabled: true,
-            permissions: json!({ "state": true }),
-            metadata: json!({}),
-            created_at: 1,
-            updated_at: 2,
-            source_hash: "hash".to_owned(),
-        })
+        .put(
+            &Namespace::new("codemode.scripts.project.%2Fwork%2Fa").expect("namespace"),
+            "script",
+            json!({
+                "id": "script-1",
+                "name": "script",
+                "language": "monty",
+                "scope": { "Project": "/work/a" },
+                "source": "value = 1\n",
+                "enabled": true,
+                "permissions": { "state": true },
+                "metadata": {},
+                "created_at": 1,
+                "updated_at": 2,
+                "source_hash": "hash"
+            }),
+        )
         .await
         .unwrap();
     storage.flush().await.unwrap();
 }
 
 #[tokio::test]
-async fn switches_all_domains_and_verifies_target() {
+async fn switches_all_namespaces_and_verifies_target() {
     let source = Arc::new(TursoStorage::in_memory().await.unwrap());
     let target = Arc::new(TursoStorage::in_memory().await.unwrap());
     populate(&source).await;
@@ -110,6 +117,33 @@ async fn switches_all_domains_and_verifies_target() {
     assert_eq!(manager.active_backend().await, "target");
     let actual = target.export_snapshot().await.expect("export target");
     assert_eq!(actual, expected);
+    // 领域适配器在迁移后仍然可读。
+    assert_eq!(
+        target
+            .get_config(&ConfigScope::User, "theme")
+            .await
+            .expect("config"),
+        Some(json!("dark"))
+    );
+    assert_eq!(
+        target
+            .load_messages("session-1")
+            .await
+            .expect("history")
+            .len(),
+        1
+    );
+    assert_eq!(
+        target
+            .recall("中文检索", 10)
+            .await
+            .expect("memory")
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        ["memory-1"],
+        "migrated memory entries must be indexed for search"
+    );
 }
 
 #[tokio::test]

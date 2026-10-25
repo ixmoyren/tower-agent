@@ -101,8 +101,9 @@ fn storage_management_commands_list_the_default_backend() {
 
 #[tokio::test]
 async fn codemode_export_import_commands_round_trip_through_the_database() {
+    use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
     use tower_agent_plugin_sdk::codemode::{ScriptLanguage, ScriptPermissions};
-    use tower_agent_plugin_sdk::storage::{ConfigScope, ScriptRecord, ScriptStore as _};
+    use tower_agent_plugin_sdk::storage::{ConfigScope, Storage};
     use tower_agent_plugin_turso::TursoStorage;
 
     let home = tempfile::tempdir().expect("home");

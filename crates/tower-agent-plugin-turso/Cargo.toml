@@ -1,6 +1,6 @@
 [package]
 name = "tower-agent-plugin-turso"
-description = "tower-agent default storage plugin: embedded Turso (SQLite-compatible) implementing the plugin-sdk storage contracts."
+description = "tower-agent default storage plugin: embedded Turso (SQLite-compatible) implementing the plugin-sdk namespaced storage capability."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,11 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-tower-agent-core = { workspace = true }
 tower-agent-plugin-sdk = { workspace = true, features = ["storage"] }
 dirs = { workspace = true }
 semver = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 
@@ -26,6 +24,7 @@ waken_snowball = "0.1"
 whichlang = "0.1"
 
 [dev-dependencies]
+tower-agent-core = { workspace = true }
 tower-agent-provider = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

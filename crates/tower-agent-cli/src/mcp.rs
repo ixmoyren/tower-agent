@@ -39,6 +39,7 @@ mod tests {
                 )
                 .await
                 .expect("write config");
+            store.flush().await.expect("flush config");
 
             let plugin = load_plugin(Some(&store as &dyn ConfigStore), "/work/demo")
                 .await

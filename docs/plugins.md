@@ -118,7 +118,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 >
 > **`protected` 标记与遮蔽规则**：`PluginManifest.protected` 的实现 **永不被遮蔽**——JIT 运行时（agent-monty）以一张 protected 插件清单注册（提供 `tool.jit_*` 与 `jit.run`），任何试图用同名插件/同名工具遮蔽它的插件会被 `ModManager` **阻断**并回滚。除它之外：JIT 可以遮蔽静态与动态插件， **JIT 之间也允许**，规则是「后写覆盖先写」，工具目录按名去重并登记 `ModManager::shadowed_tools()`。
 >
-> **持久化（`ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 storage（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 monty JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件仍从 `dirs::config_dir()/tower-agent/plugins` 加载。
+> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 monty JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件仍从 `dirs::config_dir()/tower-agent/plugins` 加载。
 
 ## 5. 插件模型
 
@@ -447,7 +447,7 @@ SDK 的 `wasmtime` 模块提供 `SandboxEngine`、`HostState`、`Sandbox`、
 
 feature 依赖关系：
 
-- `codemode`：启用 SDK codemode 契约，并启用 `wasmtime`；
+- `codemode`：启用 SDK codemode 契约、`wasmtime` 与 `storage`（脚本记录住在后者的命名空间里）；
 - `jit`：启用 SDK JIT 契约，并依赖 `codemode` 与 `storage`；
 - `monty`：引入 monty 的 codemode + JIT 实现；
 - `rquickjs`：引入 rquickjs 的 codemode + JIT 实现。

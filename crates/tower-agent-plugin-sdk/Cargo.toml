@@ -45,6 +45,7 @@ storage = [
 ]
 codemode = [
     "wasmtime",
+    "storage",
     "dep:dirs",
     "dep:futures-util",
     "dep:thiserror",

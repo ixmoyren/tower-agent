@@ -11,8 +11,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
 use tower_agent_plugin_sdk::codemode::{ScriptLanguage, ScriptPermissions};
-use tower_agent_plugin_sdk::storage::{ConfigScope, ScriptRecord, ScriptStore};
+use tower_agent_plugin_sdk::storage::{ConfigScope, Storage};
 
 const FORMAT_VERSION: u32 = 1;
 const MAGIC_LINE: &str = "--- tower-agent-plugin-rquickjs v1";
@@ -38,7 +39,7 @@ struct ScriptFileHeader {
 ///
 /// 此处不触发冲突策略：每条存储记录都会根据脚本名得到确定性的文件名。
 pub async fn export_scripts(
-    store: &dyn ScriptStore,
+    store: &dyn Storage,
     scope: &ConfigScope,
     dir: &Path,
 ) -> Result<usize, String> {
@@ -66,7 +67,7 @@ pub async fn export_scripts(
 /// 设置 `scope_override` 时，全部文件恢复到该作用域；否则每个文件恢复到元数据头中
 /// 保存的作用域。
 pub async fn import_scripts(
-    store: &dyn ScriptStore,
+    store: &dyn Storage,
     dir: &Path,
     scope_override: Option<&ConfigScope>,
 ) -> Result<usize, String> {

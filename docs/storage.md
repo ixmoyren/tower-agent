@@ -1,8 +1,84 @@
-# 存储插件与切换
+# 存储能力与切换
 
-`tower-agent` 通过 `tower-agent-plugin-sdk` 的 `storage` feature 注册可用的存储实现。
-运行时同一时间只能有一个活动后端；所有配置、凭据、会话、历史、记忆和脚本都从该后端
-读取并写入该后端。
+`tower-agent` 通过 `tower-agent-plugin-sdk` 的 `storage` feature 提供一套**通用
+命名空间键值存储**。后端（默认 `tower-agent-plugin-turso`）只保存
+`(namespace, key) -> JSON value`，除 `memory` 的中文检索索引外不感知配置、会话、
+脚本等具体业务；业务域由 SDK 在各自声明的命名空间之上适配。
+
+运行时同一时间只能有一个活动后端；所有数据都从该后端读取并写入该后端。
+
+## 通用能力
+
+插件先声明自己的命名空间，再做单值 / 批量读写、查询、更新与删除：
+
+```rust
+use tower_agent_plugin_sdk::storage::{Namespace, Storage, StorageEntry};
+use serde_json::json;
+
+let namespace = Namespace::new("my-plugin.state")?;
+storage.put(&namespace, "counter", json!(1)).await?;
+let entry = storage.get(&namespace, "counter").await?;
+
+storage.put_many(
+    &namespace,
+    vec![
+        StorageEntry::new("a", json!({ "enabled": true })),
+        StorageEntry::new("b", json!([1, 2, 3])),
+    ],
+).await?;
+let rows = storage.list(&namespace, Some("a")).await?; // 按前缀查询
+storage.update(&namespace, "a", json!({ "note": "hi" })).await?; // JSON Merge Patch
+storage.delete(&namespace, "a").await?;
+```
+
+命名空间是隔离边界：同一个 key 在不同命名空间里互不影响。名称由点分隔的稳定标识
+组成（`[a-z0-9._~%-]`），写入持久化后不应再改。插件的典型命名空间是自己名字下的
+一个数据域，例如 `my-plugin.state`。
+
+`Storage` 的全部操作：
+
+| 操作 | 说明 |
+|------|------|
+| `get` / `get_many` | 读取单值 / 批量读取（顺序与 keys 一致） |
+| `put` / `put_many` | 写入或覆盖单值 / 一批值 |
+| `update` / `update_many` | 对已存在的值应用 JSON Merge Patch；缺失返回 `NotFound` |
+| `delete` / `delete_many` | 删除单值 / 批量删除（不存在视为成功） |
+| `list` / `list_keys` | 按 key 排序列出值 / key，可带前缀过滤 |
+| `search` | 在命名空间内做关键词 / 全文检索；默认子串匹配，后端可覆盖为 FTS |
+| `list_namespaces` | 列出当前非空的命名空间 |
+| `contains` | key 是否存在 |
+| `clear_namespace` / `clear_all` | 清空一个命名空间 / 全部数据 |
+| `export_snapshot` / `import_snapshot` | 完整快照导出 / 导入 |
+| `flush` | 等待后端已接受的写入全部落盘 |
+
+后端只需实现六个基础方法：`get`、`put`、`delete`、`list`、`list_namespaces`、
+`flush`。批量、更新、检索、快照与清理都有默认实现，后端可按需覆盖（例如把
+`put_many` 实现为事务，或让 `search` 走全文索引）。
+
+默认 `search` 是子串匹配；Turso 对 `memory` 命名空间额外维护中文分词 FTS 索引
+（`entry_search.tokens`），因此记忆召回不会退化成全表扫描。其他命名空间不建
+索引，避免把凭据等敏感值写进检索表。
+
+## 业务域命名空间
+
+SDK 的业务适配器都建立在通用能力之上，任何 `Storage` 自动获得这些方法：
+
+| 适配器 | 命名空间 | key |
+|--------|----------|-----|
+| `ConfigStore` | `config.user` / `config.project.<百分号编码的项目 id>` | 配置 key |
+| `ProviderStore` | `provider` | provider 名 |
+| `SessionStore` | `session` | 会话 id |
+| `HistoryStore` | `history` | 会话 id（值为消息数组） |
+| `MemoryStore` | `memory` | 记忆 id（Turso 维护中文分词 FTS） |
+| codemode / JIT `ScriptStore` | `codemode.scripts.user` / `codemode.scripts.project.<id>` | 脚本名 |
+
+脚本域不在 `storage.rs` 中：`ScriptRecord` 与 `ScriptStore` 由
+`tower_agent_plugin_sdk::codemode::storage` 声明（JIT 通过 `jit::storage` 复用），
+因为它只属于 codemode / JIT 这两个模式。脚本写入后会 `flush`，保证紧接着的
+`jit_list` 能读到新状态。
+
+`ConfigScope` 同时用于配置和脚本作用域；项目级覆盖用户级的规则只在
+`resolve_config` / `effective_config` 一处实现。
 
 ## 选择
 
@@ -55,7 +131,7 @@ tower-agent storage enable <name>
 1. 获取管理器的独占锁，新的存储读写开始等待。
 2. 等待所有在途存储操作完成，并刷新源后端。
 3. 要求目标后端为空。
-4. 导出一份包含会话 transcript 的完整快照。
+4. 导出一份包含全部命名空间条目的完整快照。
 5. 将快照导入目标后端并刷新。
 6. 再次导出目标后端，并比较标准化后的快照。
 7. 持久化新的后端选择。
@@ -67,13 +143,17 @@ tower-agent storage enable <name>
 切换成功后，源后端仍然保留。之后可以通过
 `StorageManager::set_backend_enabled(name, false)` 禁用它；禁用活动后端会被拒绝。
 
-## 后端要求
+## 快照格式
 
-`StorageMaintenance` 提供切换流程所需的操作：
+`StorageSnapshot` 的当前格式版本是 `2`：
 
-- `flush`
-- 完整快照导出与导入
-- 清理暂存数据
+```rust
+pub struct StorageSnapshot {
+    pub format_version: u32,        // 2
+    pub entries: Vec<StorageRecord> // namespace + key + value
+}
+```
 
-默认快照实现会遍历全部六个存储域。后端只需为 config/scripts 提供作用域枚举，并实现
-其常规存储方法。
+旧版六域快照（格式 `1`）不兼容，`import_snapshot` 会以迁移错误拒绝。Turso 后端的
+`entry` 表也是新表；旧版本的 `config` / `provider` / `session` / `message` /
+`script` / `memory` 表不再读写。

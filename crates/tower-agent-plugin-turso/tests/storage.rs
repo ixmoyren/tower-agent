@@ -1,12 +1,12 @@
-//! Turso 存储后端的端到端测试：六种子接口 + 中文全文检索 + 重开库持久化。
+//! Turso 存储后端的端到端测试：通用命名空间 + 领域适配器 + 重开库持久化。
 //!
 //! 写入走后台队列、不阻塞调用方，因此「写后读」前要 `flush()`。
 
 use serde_json::json;
 use tower_agent_core::AgentMessage;
 use tower_agent_plugin_sdk::storage::{
-    ConfigScope, ConfigStore, HistoryStore, MemoryRecord, MemoryStore, ProviderCredential,
-    ProviderStore, ScriptRecord, ScriptStore, SessionRecord, SessionStore, effective_config,
+    ConfigScope, ConfigStore, HistoryStore, MemoryRecord, MemoryStore, Namespace,
+    ProviderCredential, ProviderStore, SessionRecord, SessionStore, Storage, effective_config,
     resolve_config,
 };
 use tower_agent_plugin_turso::TursoStorage;
@@ -22,36 +22,42 @@ fn memory(id: &str, content: &str) -> MemoryRecord {
     }
 }
 
-fn script(id: &str, name: &str, scope: ConfigScope, source: &str, updated_at: i64) -> ScriptRecord {
-    ScriptRecord {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        language: "monty".to_owned(),
-        scope,
-        source: source.to_owned(),
-        enabled: true,
-        permissions: json!({
-            "exec": true,
-            "fs": true,
-            "tools": true,
-            "register_tools": true,
-            "hooks": true,
-            "commands": true,
-            "ui": true,
-            "state": true,
-        }),
-        metadata: json!({ "origin": "test" }),
-        created_at: 1,
-        updated_at,
-        source_hash: format!("hash-{id}"),
-    }
-}
-
 fn user_message(text: &str, timestamp: i64) -> AgentMessage {
     AgentMessage::message(Message::User(UserMessage {
         content: UserContent::Text(text.to_owned()),
         timestamp,
     }))
+}
+
+#[tokio::test]
+async fn generic_namespaces_round_trip_json() {
+    let storage = TursoStorage::in_memory().await.expect("open in-memory");
+    let namespace = Namespace::new("plugin.demo").expect("namespace");
+
+    assert!(storage.get(&namespace, "state").await.unwrap().is_none());
+    storage
+        .put(&namespace, "state", json!({ "count": 1 }))
+        .await
+        .unwrap();
+    storage.flush().await.unwrap();
+    assert_eq!(
+        storage
+            .get(&namespace, "state")
+            .await
+            .unwrap()
+            .map(|entry| entry.value),
+        Some(json!({ "count": 1 }))
+    );
+
+    let updated = storage
+        .update(&namespace, "state", json!({ "label": "demo" }))
+        .await
+        .unwrap();
+    assert_eq!(updated.value, json!({ "count": 1, "label": "demo" }));
+
+    storage.delete(&namespace, "state").await.unwrap();
+    storage.flush().await.unwrap();
+    assert!(storage.get(&namespace, "state").await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -83,110 +89,6 @@ async fn config_round_trips_json() {
     storage.delete_config(&user, "model").await.unwrap();
     storage.flush().await.unwrap();
     assert_eq!(storage.get_config(&user, "model").await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn scripts_round_trip_update_and_delete() {
-    let storage = TursoStorage::in_memory().await.expect("open in-memory");
-    let scope = ConfigScope::User;
-    let original = script("s1", "reader", scope.clone(), "value = 1\n", 10);
-
-    storage.upsert_script(original.clone()).await.unwrap();
-    storage.flush().await.unwrap();
-    assert_eq!(
-        storage.get_script(&scope, "reader").await.unwrap(),
-        Some(original.clone())
-    );
-    assert_eq!(
-        storage.list_scripts(&scope).await.unwrap(),
-        vec![original.clone()]
-    );
-
-    let updated = script("s1", "reader", scope.clone(), "value = 2\n", 20);
-    storage.upsert_script(updated.clone()).await.unwrap();
-    storage.flush().await.unwrap();
-    assert_eq!(
-        storage.get_script(&scope, "reader").await.unwrap(),
-        Some(updated)
-    );
-
-    storage.delete_script(&scope, "reader").await.unwrap();
-    storage.flush().await.unwrap();
-    assert_eq!(storage.get_script(&scope, "reader").await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn scripts_are_project_isolated_and_sorted_by_updated_at() {
-    let storage = TursoStorage::in_memory().await.expect("open in-memory");
-    let user = ConfigScope::User;
-    let project_a = ConfigScope::project("/work/a");
-    let project_b = ConfigScope::project("/work/b");
-
-    storage
-        .upsert_script(script("u", "shared", user.clone(), "user source\n", 30))
-        .await
-        .unwrap();
-    storage
-        .upsert_script(script(
-            "pa-old",
-            "alpha",
-            project_a.clone(),
-            "alpha source\n",
-            10,
-        ))
-        .await
-        .unwrap();
-    storage
-        .upsert_script(script(
-            "pa-new",
-            "zeta",
-            project_a.clone(),
-            "zeta source\n",
-            40,
-        ))
-        .await
-        .unwrap();
-    storage
-        .upsert_script(script(
-            "pa-shared",
-            "shared",
-            project_a.clone(),
-            "project source\n",
-            20,
-        ))
-        .await
-        .unwrap();
-    storage.flush().await.unwrap();
-
-    assert_eq!(
-        storage
-            .get_script(&user, "shared")
-            .await
-            .unwrap()
-            .expect("user script")
-            .source,
-        "user source\n"
-    );
-    assert_eq!(
-        storage
-            .get_script(&project_a, "shared")
-            .await
-            .unwrap()
-            .expect("project script")
-            .source,
-        "project source\n"
-    );
-    assert_eq!(
-        storage
-            .list_scripts(&project_a)
-            .await
-            .unwrap()
-            .iter()
-            .map(|record| record.name.as_str())
-            .collect::<Vec<_>>(),
-        ["zeta", "shared", "alpha"]
-    );
-    assert!(storage.list_scripts(&project_b).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -326,10 +228,10 @@ async fn sessions_and_history_round_trip() {
 }
 
 #[tokio::test]
-async fn memory_recall_is_chinese_aware() {
+async fn memory_recall_matches_content_and_tags() {
     let storage = TursoStorage::in_memory().await.expect("open in-memory");
     storage
-        .remember(memory("a", "我们用 turso 做中文全文检索"))
+        .remember(memory("a", "我们用 turso 做中文检索"))
         .await
         .unwrap();
     storage
@@ -342,14 +244,13 @@ async fn memory_recall_is_chinese_aware() {
         .unwrap();
     storage.flush().await.unwrap();
 
-    // 中文查询词按「词」而不是「字」命中：检索 → a。
-    let hits = storage.recall("全文检索", 10).await.unwrap();
+    // 中文按字面匹配：检索 → a。
+    let hits = storage.recall("中文检索", 10).await.unwrap();
     assert_eq!(
         hits.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["a"]
     );
-    // 原文保留。
-    assert_eq!(hits[0].content, "我们用 turso 做中文全文检索");
+    assert_eq!(hits[0].content, "我们用 turso 做中文检索");
 
     let hits = storage.recall("天气", 10).await.unwrap();
     assert_eq!(
@@ -357,20 +258,25 @@ async fn memory_recall_is_chinese_aware() {
         ["b"]
     );
 
-    // 英文查询走同一套分词（词干化后可命中）。
-    let hits = storage.recall("fox", 10).await.unwrap();
+    // 英文查询不区分大小写。
+    let hits = storage.recall("FOX", 10).await.unwrap();
     assert_eq!(
         hits.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["c"]
     );
 
-    // 全是停用词的查询退化成「最近记忆」，不 panic、不空手而归。
-    assert_eq!(storage.recall("the and of", 10).await.unwrap().len(), 3);
+    // 没有命中的查询返回空，而不是退回全部记忆。
+    assert!(storage.recall("the and of", 10).await.unwrap().is_empty());
+    assert_eq!(storage.recall("", 10).await.unwrap().len(), 3);
 
     assert_eq!(storage.list_memories(10).await.unwrap().len(), 3);
     storage.forget("b").await.unwrap();
     storage.flush().await.unwrap();
     assert_eq!(storage.list_memories(10).await.unwrap().len(), 2);
+    assert!(
+        storage.recall("天气", 10).await.unwrap().is_empty(),
+        "deleting a memory must remove its FTS row"
+    );
 }
 
 #[tokio::test]
@@ -397,6 +303,7 @@ async fn writes_apply_in_order_after_flush() {
 async fn storage_persists_across_reopen() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("tower-agent.db");
+    let namespace = Namespace::new("plugin.persisted").expect("namespace");
 
     {
         let storage = TursoStorage::open(&path).await.expect("open file db");
@@ -409,13 +316,7 @@ async fn storage_persists_across_reopen() {
             .await
             .unwrap();
         storage
-            .upsert_script(script(
-                "persisted",
-                "saved",
-                ConfigScope::User,
-                "value = 3\n",
-                50,
-            ))
+            .put(&namespace, "state", json!({ "version": 3 }))
             .await
             .unwrap();
         // 退出前排空队列，确保落盘。
@@ -430,17 +331,50 @@ async fn storage_persists_across_reopen() {
             .unwrap(),
         Some(json!("zh"))
     );
-    let hits = storage.recall("检索", 10).await.unwrap();
+    let hits = storage.recall("中文检索", 10).await.unwrap();
     assert_eq!(
         hits.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["m1"]
     );
-    let saved = storage
-        .get_script(&ConfigScope::User, "saved")
+    assert_eq!(
+        storage
+            .get(&namespace, "state")
+            .await
+            .unwrap()
+            .map(|entry| entry.value),
+        Some(json!({ "version": 3 }))
+    );
+}
+
+#[tokio::test]
+async fn memory_put_many_is_indexed() {
+    let storage = TursoStorage::in_memory().await.expect("open in-memory");
+    let namespace = Namespace::new("memory").expect("memory namespace");
+    storage
+        .put_many(
+            &namespace,
+            vec![tower_agent_plugin_sdk::storage::StorageEntry::new(
+                "m1",
+                json!({
+                    "id": "m1",
+                    "content": "记得这次中文检索的结论",
+                    "tags": ["test"],
+                    "scope": "global",
+                    "created_at": 1,
+                }),
+            )],
+        )
         .await
-        .unwrap()
-        .expect("persisted script");
-    assert_eq!(saved.source, "value = 3\n");
-    assert_eq!(saved.language, "monty");
-    assert!(saved.enabled);
+        .unwrap();
+    storage.flush().await.unwrap();
+    assert_eq!(
+        storage
+            .recall("中文检索", 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        ["m1"]
+    );
 }
