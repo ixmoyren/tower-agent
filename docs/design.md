@@ -84,7 +84,7 @@ pi 是 TypeScript monorepo，与本次重写相关的是 `packages/` 下这些�
 | `ai`                                                                         | 统一多 provider LLM API：`Models` 注册表、`Provider`、`StreamFn`、`AssistantMessageEventStream`、认证、模型目录、token/cost | 第一阶段重点          |
 | `agent`（`pi-agent-core`）                                                   | `Agent` 编排循环、工具执行、状态与事件（`AgentEvent`）                                                                      | 第二阶段重点          |
 | `tui`                                                                        | 差分渲染的终端 UI 库                                                                                                        | 需要，但与 tower 无关 |
-| `coding-agent`                                                               | CLI、会话、内置工具（bash/read/write/edit…）、扩展、MCP、compaction                                                         | 后续                  |
+| `coding-agent`                                                               | CLI、会话、内置工具（bash/read/write/edit…）、扩展、MCP client、compaction                                                  | 部分已落地            |
 | `durable` / `codemode` / `mcp` / `telemetry` / `chord` / `server` / `client` | 持久化、代码模式、MCP、遥测、应用组合运行时、服务端/客户端                                                                  | 按需                  |
 
 需要精确对齐的三个核心契约：
@@ -196,6 +196,7 @@ tower-agent-plugin/               通用插件注册表、解析、生命周期�
 tower-agent-plugin-sdk/           插件作者 API 与可选能力 feature
 tower-agent-plugin-tools/         六个静态工具插件
 tower-agent-plugin-shell/         动态 shell 插件
+tower-agent-plugin-mcp/           MCP client 静态插件
 tower-agent-plugin-providers/     具体 Provider 插件
 tower-agent-plugin-ui/            前端无关 UI 后端
 tower-agent-plugin-rquickjs/      JavaScript codemode/JIT 实现
@@ -292,7 +293,8 @@ Provider 协议层（`tower-agent-provider`）与具体实现层（`tower-agent-
 - 二进制 `tower-agent-cli`： **不带参数且 stdin/stdout 都是终端时直接进 TUI**（提示词可选，TUI 里用 `/` 命令驱动）；`--print` 或任一路被重定向时走一次性纯文本模式（提示词来自位置参数或 stdin），`--list-tools` 打印八个工具后退屏；`--provider` / `--model` / `--thinking` / `-t` 系列选择 provider、模型与工具。这与 pi「终端交互默认进 TUI、重定向默认 print」一致。
 - 斜杠命令：`tower-agent-plugin-ui` 的表逐条对齐 pi `BUILTIN_SLASH_COMMANDS`（24 条，名称与说明一致），TUI 编辑器里 `/` 打开菜单（前缀优先过滤、`Tab` 补全、`↑/↓` 选择、`Enter` 执行、`Esc` 关闭）。已实现 `/model`、`/thinking`、`/session`（含会话 id）、`/hotkeys`、`/new`（开新会话记录）、`/quit`、`/login`（凭据与默认项写回 `store`）、`/compact`（请求压缩，排到下一个模型请求前）；其余命令（`/export`、`/resume`…）依赖尚未移植的导出 / 会话选择器能力，执行时给出明确的“尚未移植”提示。
 - **上下文压缩**：核心实现（见上，`tower_agent_runtime::Compactor`）由 agent 循环自动执行；CLI 只是从 storage 读 `compaction.enabled` / `compaction.reserveTokens` / `compaction.keepRecentTokens`（user ⊕ project 有效值）构造压缩器。压缩状态随会话落进 `session.metadata.compaction`，`--continue` / `--session` 续接时用 `Compactor::restore` 装回去，不会重新摘要。原始 transcript 不改写，导出 / 续接仍能看到完整历史。
-- 尚未移植：扩展（extensions/MCP）。TUI 模式下输入区即 vim 编辑器，提交的文本经 `Session::submit` 进入 agent。
+- MCP client 已由独立静态插件实现；尚未实现 tower-agent MCP server 与 pi 的全量 extension
+  API。TUI 模式下输入区即 vim 编辑器，提交的文本经 `Session::submit` 进入 agent。
 - 不使用 tower：TUI 订阅事件流，不是"请求 → 响应"边界（第 4.1 节）。
 
 ---
@@ -367,4 +369,4 @@ Provider 协议层（`tower-agent-provider`）与具体实现层（`tower-agent-
         - `tower-agent-cli` 收敛为 **二进制 crate**：crate 根是 `crates/tower-agent-cli/src/main.rs`，`args` / `session` / `provider` 是它下面的模块（不再有 `lib.rs`，`faux` 也不在这里）；provider 组装与会话入口的测试改成模块内的 `#[cfg(test)] mod tests`。
         - `faux` 不再编进二进制：实现落在 `tower_agent_plugin_providers::provider::faux`（plugin-providers 的 `test-util` feature），`tower-agent-cli` 只在 `[dev-dependencies]` 里带 feature 引入。
         - 测试：`args` 单元测试、`faux` 单元测试（plugin-providers 的 `test-util` 下）、Provider 协议单元测试、二进制测试和会话端到端测试。
-        - 待办：见 [`roadmap.md`](./roadmap.md)（扩展 / MCP、会话树与分支摘要、codemode 与 SDK 统一、更多 provider 等）。
+        - 待办：见 [`roadmap.md`](./roadmap.md)（MCP server、会话树与分支摘要、codemode 与 SDK 统一、更多 provider 等）。

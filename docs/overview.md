@@ -1,6 +1,6 @@
 # tower-agent 文档索引
 
-本文档面向使用者、宿主集成者和插件作者。根目录 [`overview.md`](../README.md) 提供项目概览
+本文档面向使用者、宿主集成者和插件作者。根目录 [`README.md`](../README.md) 提供项目概览
 与快速开始；本目录保存架构、扩展协议、存储和运行期的详细说明。
 
 ## 当前指南
@@ -11,6 +11,7 @@
 | [`tower-agent-architecture.md`](./tower-agent-architecture.md) | 当前 crate 分层、装配方式和演进方向 |
 | [`plugins.md`](./plugins.md) | 静态、动态与 JIT 插件的注册、解析、生命周期和 SDK 边界 |
 | [`providers.md`](./providers.md) | 内置 Provider、配置发现、Sidecar 与动态 Provider |
+| [`mcp.md`](./mcp.md) | MCP client 静态插件、storage 配置和远端工具适配 |
 | [`sdk.md`](./sdk.md) | `tower-agent-plugin-sdk` 的 feature、扩展点和脚本能力 |
 | [`storage.md`](./storage.md) | Storage 插件选择、单活动后端和停机迁移 |
 | [`graceful-shutdown.md`](./graceful-shutdown.md) | Axum、CLI、TUI 与插件的优雅停机 |

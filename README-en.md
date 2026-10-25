@@ -51,6 +51,8 @@ used directly as a library.
   `find` / `ls` are composable tower `Layer` plugins. The separate
   `tower-agent-plugin-shell` dynamic plugin embeds
   [brush](https://github.com/reubeno/brush) and exposes `tool.shell`.
+- **MCP client**: the built-in static `tower-agent-plugin-mcp` plugin uses `tower-mcp` to
+  connect to stdio or Streamable HTTP MCP servers and adapts remote tools as `AgentTool`s.
 - **Frontend separation**: `tower-agent-plugin-ui` owns rendering-independent state reduction,
   commands, and host interfaces; `tower-agent-tui` handles only ratatui and terminal
   integration. GUIs and axum services can consume the UI backend directly.
@@ -76,6 +78,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK                      |
 | `tower-agent-plugin-tools`     | **Static tool plugin collection**: read / edit / write / grep / find / ls                                                                         |
 | `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent brush session exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
+| `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |
 | `tower-agent-plugin-sdk`       | **Plugin capability SDK**: depends on the plugin host and re-exports its APIs; every `plugin-*` implementation depends only on the SDK            |
 | `tower-agent-plugin-turso`     | **Default storage plugin**: embedded Turso backend implementing the SDK storage contract                                                          |
@@ -160,6 +163,7 @@ provider with credentials in the environment is used.
 | `--codemode-engine <monty\|js>`     | Set the default codemode engine (script metadata can override it)       |
 | `--codemode-session <name>`         | Use a persistent codemode session                                       |
 | `--codemode-mount <spec>`           | Add a codemode mount (repeatable)                                       |
+| `--no-mcp`                           | Disable the MCP client for this run                                     |
 | `-h`, `--help` · `-v`, `--version`  | Help / version                                                          |
 
 Multiple storage backends can be inspected, switched, and disabled:
@@ -207,6 +211,7 @@ See [`docs/overview.md`](docs/overview.md) for the complete index. Frequently us
 - [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md): current crate layout and evolution.
 - [`docs/plugins.md`](docs/plugins.md): static, dynamic, and JIT plugins.
 - [`docs/providers.md`](docs/providers.md): provider plugins, configuration, sidecars, and native libraries.
+- [`docs/mcp.md`](docs/mcp.md): MCP client static plugin, storage configuration, tool mapping, and shutdown.
 - [`docs/sdk.md`](docs/sdk.md): plugin SDK features, extension points, and script capabilities.
 - [`docs/storage.md`](docs/storage.md): storage plugins, the single active backend, and migration.
 - [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md): draining, forced cancellation, and resource shutdown.

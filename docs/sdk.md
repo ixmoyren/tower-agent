@@ -54,7 +54,7 @@ SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿�
 - `tool`：工具注册（含 pi 的 `exposure` / `namespace` / `annotations` / `outputSchema`）
 - `command`：斜杠命令、快捷键、CLI flag
 - `hook`：事件 / 钩子（工具调用前后、消息、回合、压缩…）
-- `provider`：Provider 注册、JSONL wire、动态 Provider 适配；virtual model / MCP 后续扩展
+- `provider`：Provider 注册、JSONL wire、动态 Provider 适配；virtual model 与 MCP server 后续扩展
 - `ui`：UI 贡献（状态栏 / 面板 / 渲染器）
 - `session`：发消息、追加条目、会话控制
 - `host`：`HostApi` / 能力调用（ **已有**，保留）
@@ -82,13 +82,13 @@ SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿�
 | `pi.on(...)` 41 个事件（多数可 transform / block / continue）                  | ◐ Rust 与 codemode 脚本均支持 `tool_call` / `tool_result` hook；其余事件仍为通知面            | 其余事件                                      | `plugin_sdk::hook::on(Event, handler)`             | ✅ v0 工具前后事件               |
 | `registerCommand` / `registerShortcut` / `registerFlag`                        | ❌ 斜杠命令是硬编码表                                                                         | 命令/快捷键/flag 注册表 + 前端接线            | `plugin_sdk::command::*`                           | ❌                               |
 | `registerProvider` / `registerVirtualModel`                                    | ◐ Provider 作为普通 Static / Dynamic 插件注册 `Arc<dyn ProviderPlugin>`；virtual model 未实现 | virtual model 目录与动态替换                  | `plugin_sdk::provider::ProviderPluginRegistration` | ❌                               |
-| `registerMcpServer`                                                            | ❌ MCP 未实现                                                                                 | MCP 客户端                                    | `plugin_sdk::provider::register_mcp(...)`          | ❌                               |
+| MCP client                                                                     | ✅ 由静态内置插件 `tower-agent-plugin-mcp` 提供，不属于 SDK feature                           | MCP server 适配                               | `tower_agent::mcp::McpPlugin`                      | ❌                               |
 | `sendMessage` / `sendUserMessage` / `appendEntry`                              | ❌                                                                                            | 会话注入入口                                  | `plugin_sdk::session::*`                           | ❌                               |
 | `ctx.ui.*`（对话框 / 状态 / widget / footer / 自定义组件）                     | ◐ `ui_status` / `ui_panel` / `ui_tool_render` 写进前端无关的 `UiState`                        | 交互式 UI（确认框、输入框）与渲染器注册       | `plugin_sdk::ui::*`                                | ◐（monty 已有 `ui_*`）           |
 | `pi.events`（扩展间总线）                                                      | ◐ `HostApi` 中介调用（能力级）                                                                | 事件总线式订阅                                | `plugin_sdk::host::events()`                       | ❌                               |
 | 会话控制（`setModel` / `setThinkingLevel` / `setActiveTools` / `compact`）     | ◐ `/model` `/thinking` `/compact` 有宿主实现                                                  | 暴露成扩展点                                  | `plugin_sdk::session::control()`                   | ❌                               |
 | 工具结果渲染器 / Markdown transformer                                          | ◐ `ui_tool_render`（模板）                                                                    | 渲染器注册                                    | `plugin_sdk::ui::renderer(...)`                    | ◐                                |
-| 资源发现（skills / prompts / themes / mcp.json）                               | ❌                                                                                            | ——                                            | `plugin_sdk::resources::*`                         | ❌                               |
+| 资源发现（skills / prompts / themes / MCP resources）                           | ❌                                                                                            | MCP 工具发现已由独立插件实现                  | `plugin_sdk::resources::*`                         | ❌                               |
 
 **结论：现在能支撑"脚本注册一个工具 + 改 UI 片段"，不能支撑"脚本改变 agent 的决策路径"。** v0 的目标就是把第 3 行的 **工具前后**两条做实（Q4 已定），其余留到 S4。
 
@@ -239,7 +239,7 @@ JSON 回传脚本（未授权 / 未知能力 / 引擎错误 / 超时 / 取消 / 
 | S2 ✅ | 脚本侧 host function（v0 范围）：`tool_call` / `tool_register` / `on(tool_call)` / `on(tool_result)`；权限矩阵；prompt 同步；两引擎已改变真实 agent 行为 |
 | S3    | `command` / `ui` 扩展点；Rust 与脚本都能注册斜杠命令                                                                                                     |
 | S4    | runtime 事件面补齐（§3.1 的第 3–5 条），脚本可真的“改行为”                                                                                               |
-| S5    | Provider 注册能力 ✅；`mcp` / `resources` 后续补齐                                                                                                       |
+| S5    | Provider 注册能力 ✅；MCP client 插件 ✅；MCP server 与 `resources` 后续补齐                                                                                |
 
 ## 8. 尚未落地的问题
 

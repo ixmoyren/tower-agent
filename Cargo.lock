@@ -4004,6 +4004,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -4428,6 +4429,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -4442,6 +4445,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "serde_urlencoded"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+dependencies = [
+ "form_urlencoded",
+ "itoa",
+ "ryu",
+ "serde",
 ]
 
 [[package]]
@@ -5117,6 +5132,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
@@ -5232,13 +5248,16 @@ name = "tower-agent"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "schemars",
  "semver",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tower",
  "tower-agent-core",
  "tower-agent-plugin",
+ "tower-agent-plugin-mcp",
  "tower-agent-plugin-monty",
  "tower-agent-plugin-providers",
  "tower-agent-plugin-rquickjs",
@@ -5249,6 +5268,7 @@ dependencies = [
  "tower-agent-protocol",
  "tower-agent-provider",
  "tower-agent-runtime",
+ "tower-mcp",
 ]
 
 [[package]]
@@ -5309,6 +5329,24 @@ dependencies = [
  "tower",
  "tower-agent-provider",
  "tower-agent-runtime",
+]
+
+[[package]]
+name = "tower-agent-plugin-mcp"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "schemars",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tower-agent-plugin-sdk",
+ "tower-agent-provider",
+ "tower-agent-runtime",
+ "tower-mcp",
 ]
 
 [[package]]
@@ -5549,6 +5587,45 @@ name = "tower-layer"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
+
+[[package]]
+name = "tower-mcp"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae0b761c37bed78c90c08b41a6391d1ad59d6f2ab701afd245b25b49b4ef6652"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "futures",
+ "getrandom 0.4.3",
+ "libc",
+ "pin-project-lite",
+ "regex",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-mcp-types",
+ "tower-service",
+ "tracing",
+]
+
+[[package]]
+name = "tower-mcp-types"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "570288c925fadad4cb70231cc4dab68daf3d3323c570fcee23ba67f1b75cead5"
+dependencies = [
+ "base64 0.23.1",
+ "indexmap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "tower-service"

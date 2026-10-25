@@ -39,6 +39,8 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 - **六个内置工具**：`read` / `edit` / `write` / `grep` / `find` / `ls`，以及独立的动态
   `shell` 插件；六个静态工具本身都是可组合的 tower `Layer`。`shell` 插件内嵌
   [brush](https://github.com/reubeno/brush)，通过动态插件 ABI 提供 `tool.shell`。
+- **MCP client**：静态内置插件 `tower-agent-plugin-mcp` 基于 `tower-mcp` 连接 stdio 或
+  Streamable HTTP MCP server，把远端工具适配成标准 `AgentTool`。
 - **前后端解耦**：`tower-agent-plugin-ui` 提供与渲染无关的状态归约、命令和宿主接口；
   `tower-agent-tui` 只负责 ratatui/终端，GUI 与 axum 服务可以直接消费 UI 后端。
 - **可嵌入的优雅停机**：`ShutdownCoordinator` 统一处理停止接收新请求、在途请求排空、
@@ -60,6 +62,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-plugin-providers` | **具体 Provider 实现与插件集合**：Anthropic/OpenAI/Google、兼容配置与 sidecar，通过 SDK 注册 Provider 能力         |
 | `tower-agent-plugin-tools`     | **内置工具与插件合集**：六个静态工具实现及独立的插件声明                                                           |
 | `tower-agent-plugin-shell`     | **动态 shell 插件**：brush 持久会话，通过 stabby `cdylib` ABI 提供 `tool.shell`                                    |
+| `tower-agent-plugin-mcp`       | **MCP client 静态插件**：管理多个 MCP server，发现并调用远端工具                                                   |
 | `tower-agent-plugin`           | **通用插件宿主**：注册表、解析、生命周期、HostApi、权限和 extension slot；只由 SDK 直接依赖                        |
 | `tower-agent-plugin-sdk`       | **插件能力 SDK**：依赖 plugin 并再导出宿主 API；所有 `plugin-*` 实现只依赖 SDK                                     |
 | `tower-agent-plugin-turso`     | **默认存储插件**：实现 SDK storage 契约的嵌入式 Turso 后端                                                         |
@@ -141,6 +144,7 @@ echo "解释一下 crates/tower-agent-runtime 的编排循环" \
 | `--codemode-engine <monty\|js>`     | 设置 codemode 默认引擎（脚本 language 可覆盖）              |
 | `--codemode-session <name>`         | 使用持久化 codemode 会话                                    |
 | `--codemode-mount <spec>`           | 额外 codemode 挂载（可重复）                                |
+| `--no-mcp`                          | 本次运行禁用 MCP client                                     |
 | `--storage <name>`                  | 首次有多个 storage backend 时选择默认项                     |
 | `-h`, `--help` · `-v`, `--version`  | 帮助 / 版本                                                 |
 
@@ -188,6 +192,7 @@ tower-agent/
 - [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md)：当前 crate 分层与演进方向。
 - [`docs/plugins.md`](docs/plugins.md)：静态、动态和 JIT 插件体系。
 - [`docs/providers.md`](docs/providers.md)：Provider 插件、配置、Sidecar 与动态库。
+- [`docs/mcp.md`](docs/mcp.md)：MCP client 静态插件、storage 配置、工具映射与停机。
 - [`docs/sdk.md`](docs/sdk.md)：插件 SDK feature、扩展点和脚本能力。
 - [`docs/storage.md`](docs/storage.md)：Storage 插件、单活跃后端和迁移。
 - [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md)：请求排空、强制取消与资源关闭。

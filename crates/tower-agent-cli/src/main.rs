@@ -17,11 +17,13 @@
 //! 六个内置工具（`read` / `edit` / `write` / `grep` / `find` / `ls`）在独立的
 //! `tools` crate 中；`shell` 由动态插件 `tower-agent-plugin-shell` 提供。
 //!
-//! 扩展（`coding-agent` 的 extensions/MCP）尚未移植；上下文压缩是核心能力
+//! MCP client 由静态内置插件 `tower-agent-plugin-mcp` 提供；上下文压缩是核心能力
 //! （`tower_agent_runtime::Compactor`），由 agent 循环自动执行。
 
 pub mod args;
 pub mod codemode_transfer;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod provider;
 pub mod session;
 pub mod stack;
@@ -140,6 +142,27 @@ fn main() -> ExitCode {
         }
     };
     let project = store::project_id(&cwd);
+    #[cfg(feature = "mcp")]
+    let mcp_plugin = match load_mcp_plugin(&runtime, &args, store.as_deref(), &project) {
+        Ok(plugin) => plugin,
+        Err(error) => {
+            eprintln!("MCP 配置加载失败：{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    #[cfg(feature = "mcp")]
+    let mcp_notice = mcp_plugin.as_ref().and_then(|plugin| {
+        (!plugin.failures().is_empty()).then(|| {
+            plugin
+                .failures()
+                .iter()
+                .map(|failure| format!("MCP 服务器 {} 不可用：{}", failure.server, failure.message))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    });
+    #[cfg(not(feature = "mcp"))]
+    let mcp_notice: Option<String> = None;
     let snapshot = match &store {
         Some(store) => runtime.block_on(store.snapshot(Some(&project))),
         None => store::StoreSnapshot::default(),
@@ -317,6 +340,19 @@ fn main() -> ExitCode {
     .with_shutdown(shutdown.clone())
     .with_provider_registry(Arc::new(provider_registry))
     .with_provider_credentials(runtime_credentials);
+    #[cfg(feature = "mcp")]
+    let session = match &mcp_plugin {
+        Some(plugin) => {
+            if let Err(error) = session.install_static_plugin(
+                Arc::clone(plugin) as Arc<dyn tower_agent_plugin::StaticPlugin>
+            ) {
+                eprintln!("MCP 插件安装失败：{error}");
+                return ExitCode::FAILURE;
+            }
+            session
+        }
+        None => session,
+    };
     let session = match &transcript {
         Some(transcript) => session.with_transcript(Arc::clone(transcript)),
         None => session,
@@ -328,6 +364,14 @@ fn main() -> ExitCode {
     if let Err(error) = shutdown.register_hook("cli-session", session.shutdown_hook()) {
         eprintln!("注册 CLI 停机 Hook 失败：{error}");
         return ExitCode::FAILURE;
+    }
+    #[cfg(feature = "mcp")]
+    if let Some(plugin) = &mcp_plugin {
+        let hook = Arc::clone(plugin) as Arc<dyn tower_agent_runtime::ShutdownHook>;
+        if let Err(error) = shutdown.register_hook("mcp", hook) {
+            eprintln!("注册 MCP 停机 Hook 失败：{error}");
+            return ExitCode::FAILURE;
+        }
     }
     session.set_codemode_engine(codemode_engine);
     if args.codemode {
@@ -343,9 +387,17 @@ fn main() -> ExitCode {
         eprintln!("codemode 未启用：本构建未包含 codemode（缺少 `codemode` feature）。");
     }
     // 还没有 provider 时在 TUI 里先给一句提示，告诉用户用 `/login` 配置。
-    let tui_notice = (setup.model.provider == "unconfigured").then(|| {
+    let provider_notice = (setup.model.provider == "unconfigured").then(|| {
         "No provider configured. Use /login <provider> <api-key> to set one up.".to_string()
     });
+    let tui_notice = match (provider_notice, mcp_notice.clone()) {
+        (Some(provider), Some(mcp)) => Some(format!("{provider}\n{mcp}")),
+        (Some(notice), None) | (None, Some(notice)) => Some(notice),
+        (None, None) => None,
+    };
+    if print_mode && let Some(notice) = &mcp_notice {
+        eprintln!("{notice}");
+    }
 
     // 思考级别：`--thinking` > 存储里的 `defaultThinkingLevel`。
     match args.thinking.as_deref() {
@@ -392,6 +444,26 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(feature = "mcp")]
+fn load_mcp_plugin(
+    runtime: &tokio::runtime::Runtime,
+    args: &CliArgs,
+    store: Option<&store::CliStore>,
+    project: &str,
+) -> Result<Option<Arc<tower_agent::mcp::McpPlugin>>, String> {
+    if args.no_mcp {
+        return Ok(None);
+    }
+    let plugin = runtime.block_on(mcp::load_plugin(
+        store.map(|store| store as &dyn tower_agent_plugin_sdk::storage::ConfigStore),
+        project,
+    ))?;
+    let Some(plugin) = plugin else {
+        return Ok(None);
+    };
+    Ok(Some(Arc::new(plugin)))
 }
 
 fn print_sessions() -> ExitCode {

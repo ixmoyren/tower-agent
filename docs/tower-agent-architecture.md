@@ -15,7 +15,8 @@
 7. **静态插件应当是 layer**。
 8. **以 tower-native 通用 agent 为主体**；pi-agent 只作为能力设计参考，保留对关键 agent 行为的回归测试。
 9. **所有 crate 都加 `tower-agent` 前缀**（可能发布 crates.io，全前缀是较好实践）。
-10. **本轮范围**：core / runtime / stateless（无状态 + 池化）/ cli； **mcp / tonic / web / axum 先不做**。
+10. **当前范围**：core / runtime / stateless / CLI / MCP client 静态插件；MCP server、tonic、
+    web 和 axum 适配仍作为后续宿主层工作。
 11. **响应形态两种都要**：非流式 `AgentResponse` 与流式 `AgentEventStream` 都提供（非流式 = 流式的 fold）。
 
 ## 2. 当前 crate 布局
@@ -27,6 +28,7 @@ tower-agent/                 （facade：re-export core + runtime + provider + t
   tower-agent-provider/      Provider 协议：消息/模型/请求/Service/Models/HTTP/SSE
   tower-agent-plugin-providers/ 具体 provider 实现与静态插件声明
   tower-agent-plugin-tools/         六个静态内置工具 + tower-agent-plugin-shell（动态 shell）
+  tower-agent-plugin-mcp/           MCP client 静态插件（多个远端 server）
   tower-agent-protocol/      帧 / CBOR / RPC（按需保留）
   tower-agent-plugin/        通用插件宿主：注册表 / 生命周期 / HostApi / 权限 / 三类加载器 / extension slot
   tower-agent-plugin-sdk/    插件能力 SDK：Host/ABI；可选 Provider、storage、codemode、jit、wasmtime
@@ -190,7 +192,7 @@ transcript（会话记录 / 上下文）是 **按顺序发给模型的全部消�
 - **P5 ✅ 静态插件 Layer 化**：`tower-agent-plugin::layer` 提供对象安全的 `AgentLayer` / `ToolLayer` / `EventHandler`（含闭包与 tower `Layer` 适配器 `tower_agent_layer` / `tower_tool_layer`）；`PluginContext` 增加登记 + `apply_agent_layers` / `apply_tool_layers` / `dispatch_event`；`StaticPlugin` 增加 `agent_layers()` / `tool_layers()` / `tools()` / `event_handlers()` 默认方法，`Resolution::install` 统一收集。
 - **P6 ✅ monty 替换 Roto**：删除旧 JIT 路径，新增 `tower-agent-plugin-monty`：monty 解释器编译为 wasm 组件并由 Wasmtime 执行，宿主函数经 `MontyHost` 回调，`reload` 原子替换源码、`reload_checked` 失败保留旧版本。
 - **P7 ✅ UI 后端与 TUI 拆分**：`tower-agent-plugin-ui` 提供前端无关的 `AgentUi`、事件归约、命令协议与静态插件；`tower-agent-tui` 仅保留 ratatui 页面和终端输入。门面 crate 不再依赖 `tower-agent-tui`。
-- **P8 入口适配器**：axum / tonic / mcp / web。
+- **P8 入口适配器**：axum / tonic / MCP server / web。
 
 ## 6. 待确认（仅剩 transcript / 无状态语义）
 

@@ -109,6 +109,13 @@ impl HostPlugins {
         self
     }
 
+    /// 接入已连接的静态内置 MCP client 插件。
+    #[cfg(feature = "mcp")]
+    #[must_use]
+    pub fn with_mcp(self, plugin: Arc<tower_agent_plugin_mcp::McpPlugin>) -> Self {
+        self.with_plugin(plugin)
+    }
+
     /// 通过通用插件宿主注册一个 Provider 插件。
     #[must_use]
     pub fn with_provider(self, plugin: Arc<dyn ProviderPlugin>) -> Self {

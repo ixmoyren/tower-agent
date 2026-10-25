@@ -12,6 +12,7 @@ workspace = true
 default = [
     "codemode",
     "jit",
+    "mcp",
     "monty",
     "rquickjs",
     "storage-turso",
@@ -26,6 +27,8 @@ storage-turso = ["dep:tower-agent-plugin-turso", "tower-agent-plugin-sdk/storage
 codemode = ["tower-agent-plugin-sdk/codemode"]
 # JIT 插件运行时契约。
 jit = ["tower-agent-plugin-sdk/jit"]
+# MCP client：把远端 MCP 工具适配为本地静态插件。
+mcp = ["dep:tower-agent-plugin-mcp"]
 # monty 解释器实现。
 monty = ["codemode", "jit", "dep:tower-agent-plugin-monty"]
 # rquickjs 解释器实现。
@@ -44,12 +47,16 @@ tower-agent-plugin-sdk = { workspace = true, features = ["provider"] }
 tower-agent-plugin-turso = { workspace = true, optional = true }
 tower-agent-plugin-ui = { workspace = true, optional = true }
 tower-agent-plugin-providers.workspace = true
+tower-agent-plugin-mcp = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures-util.workspace = true
+schemars.workspace = true
 semver.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tower-agent-plugin-sdk = { workspace = true, features = ["codemode"] }
+tower-mcp = { version = "0.25.0", default-features = false }

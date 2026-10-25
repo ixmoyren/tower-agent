@@ -723,10 +723,10 @@ pub struct FinalizedToolCall {
 /// 工具调用的准备结果（pi `PreparedToolCall | ImmediateToolCallOutcome`）。
 enum Preparation {
     Immediate {
-        result: AgentToolResult,
+        result: Box<AgentToolResult>,
         is_error: bool,
     },
-    Prepared(PreparedToolCall),
+    Prepared(Box<PreparedToolCall>),
 }
 
 #[derive(Clone)]
@@ -801,12 +801,12 @@ async fn execute_tool_calls_sequential<S: EventSink>(
         {
             Preparation::Immediate { result, is_error } => FinalizedToolCall {
                 tool_call: tool_call.clone(),
-                result,
+                result: *result,
                 is_error,
             },
             Preparation::Prepared(prepared) => {
                 let executed = execute_prepared(
-                    prepared.clone(),
+                    (*prepared).clone(),
                     signal,
                     update_emitter(tool_call.clone(), sink.clone()),
                 )
@@ -814,7 +814,7 @@ async fn execute_tool_calls_sequential<S: EventSink>(
                 finalize_executed_tool_call(
                     context.clone(),
                     assistant_message,
-                    prepared,
+                    *prepared,
                     executed,
                     config,
                     signal,
@@ -863,7 +863,7 @@ async fn execute_tool_calls_parallel<S: EventSink>(
             Preparation::Immediate { result, is_error } => {
                 let finalized = FinalizedToolCall {
                     tool_call: tool_call.clone(),
-                    result,
+                    result: *result,
                     is_error,
                 };
                 emit_tool_execution_end(&finalized, sink).await;
@@ -886,7 +886,7 @@ async fn execute_tool_calls_parallel<S: EventSink>(
                         return finalized;
                     }
                     let executed = execute_prepared(
-                        prepared.clone(),
+                        (*prepared).clone(),
                         &signal,
                         update_emitter(prepared.tool_call.clone(), sink.clone()),
                     )
@@ -894,7 +894,7 @@ async fn execute_tool_calls_parallel<S: EventSink>(
                     let finalized = finalize_executed_tool_call(
                         context.clone(),
                         &assistant_message,
-                        prepared,
+                        *prepared,
                         executed,
                         &config,
                         &signal,
@@ -934,14 +934,17 @@ async fn prepare_tool_call(
 ) -> Preparation {
     let Some(tool) = context.find_tool(&tool_call.name).cloned() else {
         return Preparation::Immediate {
-            result: error_tool_result(format!("Tool {} not found", tool_call.name)),
+            result: Box::new(error_tool_result(format!(
+                "Tool {} not found",
+                tool_call.name
+            ))),
             is_error: true,
         };
     };
 
     if signal.is_cancelled() {
         return Preparation::Immediate {
-            result: error_tool_result("Operation aborted"),
+            result: Box::new(error_tool_result("Operation aborted")),
             is_error: true,
         };
     }
@@ -959,7 +962,7 @@ async fn prepare_tool_call(
         .await;
         if signal.is_cancelled() {
             return Preparation::Immediate {
-                result: error_tool_result("Operation aborted"),
+                result: Box::new(error_tool_result("Operation aborted")),
                 is_error: true,
             };
         }
@@ -974,7 +977,7 @@ async fn prepare_tool_call(
                     blocked.terminate = Some(true);
                 }
                 return Preparation::Immediate {
-                    result: blocked,
+                    result: Box::new(blocked),
                     is_error: true,
                 };
             }
@@ -986,18 +989,18 @@ async fn prepare_tool_call(
 
     if signal.is_cancelled() {
         return Preparation::Immediate {
-            result: error_tool_result("Operation aborted"),
+            result: Box::new(error_tool_result("Operation aborted")),
             is_error: true,
         };
     }
 
     let mut effective_call = tool_call.clone();
     effective_call.arguments = args.clone().into();
-    Preparation::Prepared(PreparedToolCall {
+    Preparation::Prepared(Box::new(PreparedToolCall {
         tool_call: effective_call,
         tool,
         args,
-    })
+    }))
 }
 
 async fn execute_prepared<U>(

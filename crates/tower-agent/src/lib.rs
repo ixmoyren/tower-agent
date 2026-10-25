@@ -7,6 +7,7 @@
 //! - [`runtime`]：有状态运行时（`Agent`、编排循环、事件总线）；
 //! - [`provider`]：provider Services 与 Models 路由；
 //! - [`tools`]：六个内置工具插件；
+//! - [`mcp`]：静态内置 MCP client 插件（feature `mcp`）；
 //! - [`plugins`]：插件宿主（静态 / 动态 / 热重载）；`plugin-sdk` feature 打开作者 SDK；
 //!   `ui` feature 打开前端无关的 `tower-agent-plugin-ui` 会话插件。
 //!
@@ -22,6 +23,8 @@ pub use tower_agent_runtime as runtime;
 
 pub mod assembly;
 
+#[cfg(feature = "mcp")]
+pub use tower_agent_plugin_mcp as mcp;
 #[cfg(feature = "monty")]
 pub use tower_agent_plugin_monty as monty;
 #[cfg(feature = "rquickjs")]

@@ -13,9 +13,10 @@ path = "src/main.rs"
 workspace = true
 
 [features]
-default = ["codemode", "jit", "monty", "rquickjs"]
+default = ["codemode", "jit", "mcp", "monty", "rquickjs"]
 codemode = ["tower-agent/codemode"]
 jit = ["tower-agent/jit"]
+mcp = ["tower-agent/mcp"]
 monty = [
     "codemode",
     "jit",

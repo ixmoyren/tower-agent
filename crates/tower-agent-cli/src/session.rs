@@ -21,9 +21,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 use tower::ServiceExt as _;
 use tower_agent_core::UiState;
-use tower_agent_plugin::PermissionPolicy;
-#[cfg(feature = "rquickjs")]
-use tower_agent_plugin::StaticPlugin as _;
+use tower_agent_plugin::{PermissionPolicy, StaticPlugin};
 #[cfg(feature = "monty")]
 use tower_agent_plugin_monty::ModManager;
 use tower_agent_plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
@@ -213,16 +211,26 @@ impl Session {
             .with_mounts(parsed)
             .with_permission_policy(self.permission_policy.clone())
             .with_hook_registry(Arc::clone(&self.script_hooks));
+        self.install_static_plugin(Arc::new(plugin))?;
+        #[cfg(feature = "monty")]
+        if let Some(mods) = &self.mods
+            && let Some(surface) = exec_surface
+        {
+            mods.set_capability_surface(surface);
+        }
+        Ok(())
+    }
+
+    /// 安装一个静态插件，并立即刷新 agent 可见工具。
+    pub fn install_static_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), String> {
         #[cfg(feature = "monty")]
         if let Some(mods) = &self.mods {
-            mods.register_static_plugin(Arc::new(plugin))
+            mods.register_static_plugin(plugin)
                 .map_err(|error| error.to_string())?;
-            if let Some(surface) = exec_surface {
-                mods.set_capability_surface(surface);
-            }
             self.refresh_tools();
             return Ok(());
         }
+
         let mut context = tower_agent_plugin::PluginContext::new();
         plugin
             .install(&mut context)

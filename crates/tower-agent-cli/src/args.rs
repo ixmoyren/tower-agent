@@ -280,6 +280,10 @@ pub struct CliArgs {
     )]
     pub no_builtin_tools: bool,
 
+    /// 不加载任何 MCP 配置，也不启动 MCP client。
+    #[arg(long = "no-mcp", help = "Disable MCP client plugins for this run.")]
+    pub no_mcp: bool,
+
     /// 读取一项配置后退出：默认读「项目覆盖用户」的有效值，给了 `--config-scope` 则读该作用域。
     #[arg(
         long = "config-get",
@@ -427,6 +431,7 @@ mod tests {
         assert!(args.exclude_tools.is_empty());
         assert!(!args.no_tools);
         assert!(!args.no_builtin_tools);
+        assert!(!args.no_mcp);
     }
 
     #[test]
@@ -630,6 +635,9 @@ mod tests {
 
         let args = parse_ok(&["--no-session"]);
         assert!(args.no_session);
+
+        let args = parse_ok(&["--no-mcp"]);
+        assert!(args.no_mcp);
     }
 
     #[test]

@@ -31,8 +31,8 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 use tower_agent_core::AgentMessage;
 use tower_agent_plugin_sdk::storage::{
-    ConfigScope, ProviderCredential, ScriptRecord, ScriptStore, SessionRecord, Storage,
-    StorageBackendRegistration, StorageError, StorageFuture, StorageManager,
+    ConfigScope, ConfigStore, ProviderCredential, ScriptRecord, ScriptStore, SessionRecord,
+    Storage, StorageBackendRegistration, StorageError, StorageFuture, StorageManager,
 };
 use tower_agent_plugin_turso::TursoStorage;
 use tower_agent_provider::{Message, UserContent};
@@ -217,6 +217,12 @@ impl CliStore {
     #[must_use]
     pub fn manager(&self) -> Option<&Arc<StorageManager>> {
         self.manager.as_ref()
+    }
+
+    /// 当前活动 storage 后端的 trait object。
+    #[must_use]
+    pub fn storage(&self) -> &dyn Storage {
+        self.storage.as_ref()
     }
 
     /// 读一份启动配置快照：默认项取「项目覆盖用户」的有效值，凭据取全量。
@@ -409,6 +415,35 @@ impl CliStore {
         // 顺手清掉已完成的任务，避免长会话里无限增长。
         inflight.retain(|task| !task.is_finished());
         inflight.push(self.handle.spawn(future));
+    }
+}
+
+impl ConfigStore for CliStore {
+    fn get_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, Option<Value>> {
+        let scope = scope.clone();
+        let key = key.to_owned();
+        Box::pin(async move { self.storage.get_config(&scope, &key).await })
+    }
+
+    fn set_config(&self, scope: &ConfigScope, key: &str, value: Value) -> StorageFuture<'_, ()> {
+        let scope = scope.clone();
+        let key = key.to_owned();
+        Box::pin(async move { self.storage.set_config(&scope, &key, value).await })
+    }
+
+    fn delete_config(&self, scope: &ConfigScope, key: &str) -> StorageFuture<'_, ()> {
+        let scope = scope.clone();
+        let key = key.to_owned();
+        Box::pin(async move { self.storage.delete_config(&scope, &key).await })
+    }
+
+    fn list_config(&self, scope: &ConfigScope) -> StorageFuture<'_, Vec<String>> {
+        let scope = scope.clone();
+        Box::pin(async move { self.storage.list_config(&scope).await })
+    }
+
+    fn list_config_scopes(&self) -> StorageFuture<'_, Vec<ConfigScope>> {
+        Box::pin(async move { self.storage.list_config_scopes().await })
     }
 }
 

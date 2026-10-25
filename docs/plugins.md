@@ -306,6 +306,16 @@ stabby::export! {
 - `tower-agent-plugin-providers` 把 Anthropic、OpenAI Chat、OpenAI Responses、Google 和 DeepSeek 分别声明为静态插件；CLI 的 `--provider`、`/login`、`/model` 都从 `ProviderRegistry` 查询，不再维护硬编码 provider 枚举。
 - `ProviderDescriptor` 声明默认 API、默认模型、凭据环境变量和默认选择优先级；宿主统一执行凭据优先级 `CLI > 环境变量 > storage`。
 
+### 9.2 MCP client 插件
+
+- `tower-agent-plugin-mcp` 是静态内置插件，基于 `tower-mcp` 的 `McpClient` 连接外部 MCP
+  server；它不是 plugin SDK feature。
+- 一个 `mcp` 插件可以管理多个 server 连接，并把 `tools/list` 返回的远端工具注册为标准
+  `AgentTool`；工具名形如 `mcp__<server>__<tool>`。
+- server 配置通过 SDK 的 `storage` 契约读取，storage key 为 `mcp.servers`。
+- 支持 stdio 与 Streamable HTTP。tower-agent 作为 MCP server 尚未实现；将来应与 CLI 一样
+  属于宿主/门面适配层。
+
 ## 10. crate 划分
 
 ```text
@@ -315,6 +325,7 @@ crates/
   tower-agent-plugin-tools/         六个静态内置工具插件
   tower-agent-plugin-providers/     内置与可配置 Provider 插件
   tower-agent-plugin-shell/         动态 shell 插件
+  tower-agent-plugin-mcp/           MCP client 静态插件
   tower-agent-plugin-monty/         monty/Python codemode 与 JIT 实现
   tower-agent-plugin-rquickjs/      rquickjs/JavaScript codemode 与 JIT 实现
   tower-agent-plugin-turso/         默认 Turso 存储插件

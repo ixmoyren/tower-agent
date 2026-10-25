@@ -1,0 +1,25 @@
+[package]
+name = "tower-agent-plugin-mcp"
+description = "MCP client plugin that exposes remote MCP tools to tower-agent."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures-util.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-agent-plugin-sdk = { workspace = true, features = ["storage"] }
+tower-agent-provider.workspace = true
+tower-agent-runtime.workspace = true
+tower-mcp = { version = "0.25.0", default-features = false, features = ["http-client"] }
+
+[dev-dependencies]
+schemars.workspace = true

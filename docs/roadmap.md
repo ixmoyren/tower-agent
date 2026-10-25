@@ -49,9 +49,11 @@
 
 ✅ 已完成：静态 / 动态 / JIT 三种插件形态、能力注册表（依赖 / 版本 / 覆盖 / `protected`）、生命周期与热更、权限提示、`HostApi` 中介调用、内置工具插件化，以及插件与 CLI/TUI 优雅停机。
 
-- ◐ **扩展点补齐**：tool / hook / Provider 已落地；命令、快捷键、virtual model、MCP、会话控制、UI 交互和资源发现仍按 [`sdk.md`](./sdk.md) §3 的对照表推进。 **P1**
+- ◐ **扩展点补齐**：tool / hook / Provider 与 MCP client 已落地；命令、快捷键、virtual model、会话控制、UI 交互和资源发现仍按 [`sdk.md`](./sdk.md) §3 的对照表推进。 **P1**
 - ❌ **runtime 事件面**：现在 10 个 `AgentEvent`、纯通知；pi 41 个事件且多数可 transform / block / continue。 **P0（限制"脚本改行为"）**
-- ❌ **MCP**：客户端、`mcp.json`、`registerMcpServer` 扩展点。 **P2**
+- ✅ **MCP client**：静态内置插件 `tower-agent-plugin-mcp`、storage 配置发现、
+  stdio/Streamable HTTP、工具适配与优雅停机。
+- ❌ **MCP server**：仅作为后续宿主/门面适配层实现，不进入 agent runtime。 **P2**
 - ◐ **跨形态调用**：动态 / JIT 经 `HostApi` 走中介；存储这类"非工具能力"还没有跨形态取值路径（`StoragePlugin::storage()` 只在 Rust 侧）。 **P2**
 
 ## 5. 存储
