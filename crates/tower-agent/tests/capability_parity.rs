@@ -1,4 +1,4 @@
-//! Capability matrix shared by the Python/monty and JavaScript/rquickjs engines.
+//! Python/monty 与 JavaScript/rquickjs 解释器共用的能力矩阵。
 
 #![cfg(all(feature = "monty", feature = "rquickjs"))]
 

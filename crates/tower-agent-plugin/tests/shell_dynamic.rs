@@ -1,6 +1,6 @@
-//! End-to-end smoke test for the separately built shell plugin.
+//! 独立构建的 shell 插件端到端冒烟测试。
 //!
-//! Set `TPA_SHELL_PLUGIN` to the built dynamic library path:
+//! 将 `TPA_SHELL_PLUGIN` 设置为构建后的动态库路径：
 //!
 //! ```text
 //! cargo build -p tower-agent-plugin-shell
@@ -9,7 +9,7 @@
 //! ```
 
 #![cfg(feature = "dynamic")]
-#![allow(unsafe_code)] // Loading a native plugin requires dlopen.
+#![allow(unsafe_code)] // 加载原生插件必须使用 dlopen。
 
 use std::path::PathBuf;
 

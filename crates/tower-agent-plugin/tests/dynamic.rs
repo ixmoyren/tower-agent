@@ -5,7 +5,7 @@
 //! ```text
 //! cargo build --manifest-path examples/plugin-dyn/Cargo.toml
 //! TPA_PLUGIN_EXAMPLE=examples/plugin-dyn/target/debug/libtpa_plugin_example.so \
-//!   cargo test -p plugins --features dynamic --test dynamic
+//!   cargo test -p tower-agent-plugin --features dynamic --test dynamic
 //! ```
 //!
 //! 未设置 `TPA_PLUGIN_EXAMPLE` 时跳过（不做嵌套 cargo，避免与 `cargo test` 抢 target 锁）。

@@ -1,4 +1,4 @@
-//! End-to-end coverage for monty scripts using the shared exec capability.
+//! 使用共享 exec 能力运行 monty 脚本的端到端覆盖。
 
 #![cfg(all(feature = "monty", feature = "rquickjs"))]
 

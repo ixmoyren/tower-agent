@@ -1,9 +1,7 @@
-//! Provider plugin contract and registry.
+//! Provider 插件契约与注册表。
 //!
-//! A provider plugin converts host configuration into one or more provider
-//! services plus the model definitions those services support. The runtime
-//! never needs to know whether the plugin wraps an HTTP API, a local process,
-//! or an in-process mock.
+//! Provider 插件把宿主配置转换成一个或多个 Provider 服务，以及这些服务支持的模型定义。
+//! 运行时无需知道插件封装的是 HTTP API、本地进程还是进程内模拟实现。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,21 +11,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BoxProviderService, JsonValue, Model, Models, StreamServiceExt};
 
-/// How a provider expects the host to locate credentials.
+/// Provider 期望宿主查找凭据的方式。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialDescriptor {
-    /// The provider does not require credentials.
+    /// Provider 不需要凭据。
     None,
-    /// The host should resolve an API key, preferably from the named environment variable.
+    /// 宿主应解析 API key，优先使用指定的环境变量。
     ApiKey {
-        /// Conventional environment variable name.
+        /// 约定的环境变量名称。
         env: Option<String>,
     },
 }
 
 impl CredentialDescriptor {
-    /// Conventional environment variable, when one is known.
+    /// 已知时使用的约定环境变量。
     #[must_use]
     pub fn env(&self) -> Option<&str> {
         match self {
@@ -36,36 +34,36 @@ impl CredentialDescriptor {
         }
     }
 
-    /// Whether the provider requires a credential.
+    /// Provider 是否需要凭据。
     #[must_use]
     pub const fn required(&self) -> bool {
         matches!(self, Self::ApiKey { .. })
     }
 }
 
-/// Stable description of a user-selectable provider plugin.
+/// 用户可选择的 Provider 插件的稳定描述。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderDescriptor {
-    /// Stable provider identifier used by `--provider`, models, and config.
+    /// 供 `--provider`、模型和配置使用的稳定 Provider 标识。
     pub id: String,
-    /// Human-readable name.
+    /// 面向用户的可读名称。
     pub name: String,
-    /// Plugin/provider semantic version.
+    /// 插件与 Provider 的语义版本。
     pub version: Version,
-    /// API identifiers supported by this provider.
+    /// 该 Provider 支持的 API 标识。
     pub apis: Vec<String>,
-    /// API used when configuration does not select one.
+    /// 配置未指定 API 时使用的默认 API。
     pub default_api: Option<String>,
-    /// Model used when configuration does not select one.
+    /// 配置未指定模型时使用的默认模型。
     pub default_model: Option<String>,
-    /// Credential requirements.
+    /// 凭据要求。
     pub credentials: CredentialDescriptor,
-    /// Default-provider ordering hint; larger values are preferred.
+    /// 默认 Provider 的排序提示，数值越大优先级越高。
     pub priority: i32,
 }
 
 impl ProviderDescriptor {
-    /// Construct a descriptor with no APIs or models.
+    /// 构造不含 API 和模型的描述。
     #[must_use]
     pub fn new(id: impl Into<String>, name: impl Into<String>, version: Version) -> Self {
         Self {
@@ -80,7 +78,7 @@ impl ProviderDescriptor {
         }
     }
 
-    /// Add a supported API.
+    /// 添加支持的 API。
     #[must_use]
     pub fn api(mut self, api: impl Into<String>) -> Self {
         let api = api.into();
@@ -91,28 +89,28 @@ impl ProviderDescriptor {
         self
     }
 
-    /// Set the default API.
+    /// 设置默认 API。
     #[must_use]
     pub fn default_api(mut self, api: impl Into<String>) -> Self {
         self.default_api = Some(api.into());
         self
     }
 
-    /// Set the default model.
+    /// 设置默认模型。
     #[must_use]
     pub fn default_model(mut self, model: impl Into<String>) -> Self {
         self.default_model = Some(model.into());
         self
     }
 
-    /// Set credential requirements.
+    /// 设置凭据要求。
     #[must_use]
     pub fn credentials(mut self, credentials: CredentialDescriptor) -> Self {
         self.credentials = credentials;
         self
     }
 
-    /// Set the default-provider priority.
+    /// 设置默认 Provider 的优先级。
     #[must_use]
     pub fn priority(mut self, priority: i32) -> Self {
         self.priority = priority;
@@ -120,33 +118,33 @@ impl ProviderDescriptor {
     }
 }
 
-/// Host configuration passed to a provider plugin.
+/// 传给 Provider 插件的宿主配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProviderConfig {
-    /// Selected provider id.
+    /// 选定的 Provider id。
     pub provider: String,
-    /// Selected API; `None` uses the descriptor default.
+    /// 选定的 API；`None` 表示使用描述中的默认值。
     pub api: Option<String>,
-    /// Selected model; `None` uses the build/descriptor default.
+    /// 选定的模型；`None` 表示使用构建结果或描述中的默认值。
     pub model: Option<String>,
-    /// Optional API base URL.
+    /// 可选的 API 基础 URL。
     pub base_url: Option<String>,
-    /// Resolved secret. The host is responsible for precedence and storage.
+    /// 已解析的密钥；其优先级与存储由宿主负责。
     pub api_key: Option<String>,
-    /// Additional request headers.
+    /// 附加请求头。
     pub headers: BTreeMap<String, String>,
-    /// Request-establishment timeout.
+    /// 建立请求的超时时间。
     pub timeout_ms: Option<u64>,
-    /// Maximum provider retries.
+    /// Provider 最大重试次数。
     pub max_retries: Option<u32>,
-    /// Maximum accepted retry delay.
+    /// 允许的最大重试延迟。
     pub max_retry_delay_ms: Option<u64>,
-    /// Provider-specific configuration.
+    /// Provider 专用配置。
     pub metadata: JsonValue,
 }
 
 impl ProviderConfig {
-    /// Construct configuration for a provider.
+    /// 构造 Provider 配置。
     #[must_use]
     pub fn new(provider: impl Into<String>) -> Self {
         Self {
@@ -156,18 +154,18 @@ impl ProviderConfig {
     }
 }
 
-/// Result of building a provider plugin.
+/// 构建 Provider 插件的结果。
 pub struct ProviderBuild {
-    /// Provider services keyed by API id.
+    /// 按 API id 索引的 Provider 服务。
     pub services: BTreeMap<String, BoxProviderService>,
-    /// Models supported by this provider build.
+    /// 本次 Provider 构建支持的模型。
     pub models: Vec<Model>,
-    /// Default model for this build.
+    /// 本次构建的默认模型。
     pub default_model: Option<String>,
 }
 
 impl ProviderBuild {
-    /// Construct a provider build.
+    /// 构造 Provider 构建结果。
     #[must_use]
     pub fn new(services: BTreeMap<String, BoxProviderService>, models: Vec<Model>) -> Self {
         Self {
@@ -177,7 +175,7 @@ impl ProviderBuild {
         }
     }
 
-    /// Set the default model.
+    /// 设置默认模型。
     #[must_use]
     pub fn with_default_model(mut self, model: impl Into<String>) -> Self {
         self.default_model = Some(model.into());
@@ -185,44 +183,44 @@ impl ProviderBuild {
     }
 }
 
-/// Errors produced while registering or building provider plugins.
+/// 注册或构建 Provider 插件时产生的错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderPluginError {
-    /// The requested provider id is unknown.
+    /// 请求的 Provider id 未知。
     UnknownProvider(String),
-    /// The plugin rejected its host configuration.
+    /// 插件拒绝了宿主配置。
     InvalidConfig {
-        /// Provider id.
+        /// Provider id。
         provider: String,
-        /// Validation failure.
+        /// 校验失败信息。
         message: String,
     },
-    /// Required credentials were not supplied.
+    /// 未提供必需凭据。
     MissingCredentials {
-        /// Provider id.
+        /// Provider id。
         provider: String,
-        /// Conventional environment variable.
+        /// 约定的环境变量。
         env: Option<String>,
     },
-    /// The provider failed to build its services.
+    /// Provider 构建服务失败。
     Build {
-        /// Provider id.
+        /// Provider id。
         provider: String,
-        /// Failure detail.
+        /// 失败详情。
         message: String,
     },
-    /// The requested model is not provided.
+    /// 请求的模型不受支持。
     UnknownModel {
-        /// Provider id.
+        /// Provider id。
         provider: String,
-        /// Requested model.
+        /// 请求的模型。
         model: String,
     },
-    /// The selected API has no built service.
+    /// 选定的 API 没有对应的已构建服务。
     MissingApi {
-        /// Provider id.
+        /// Provider id。
         provider: String,
-        /// API id.
+        /// API id。
         api: String,
     },
 }
@@ -270,33 +268,33 @@ impl std::fmt::Display for ProviderPluginError {
 
 impl std::error::Error for ProviderPluginError {}
 
-/// A provider extension.
+/// Provider 扩展。
 pub trait ProviderPlugin: Send + Sync + 'static {
-    /// Stable metadata exposed to hosts and configuration UIs.
+    /// 暴露给宿主和配置界面的稳定元数据。
     fn descriptor(&self) -> ProviderDescriptor;
 
-    /// Build provider services and model definitions for one session.
+    /// 为一个会话构建 Provider 服务和模型定义。
     fn build(&self, config: &ProviderConfig) -> Result<ProviderBuild, ProviderPluginError>;
 }
 
-/// A provider build ready to be handed to a tower-agent session.
+/// 可直接交给 tower-agent 会话的 Provider 构建结果。
 pub struct ProviderSession {
-    /// Routes and model catalog for this build.
+    /// 本次构建的路由与模型目录。
     pub models: Models,
-    /// Selected model.
+    /// 选定的模型。
     pub model: Model,
     stream_fn: crate::BoxStreamService,
 }
 
 impl ProviderSession {
-    /// Clone the stream service for [`tower_agent_runtime::AgentOptions`].
+    /// 克隆供 [`tower_agent_runtime::AgentOptions`] 使用的流服务。
     #[must_use]
     pub fn stream_fn(&self) -> crate::BoxStreamService {
         self.stream_fn.clone()
     }
 }
 
-/// Registry of provider plugins.
+/// Provider 插件注册表。
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     plugins: BTreeMap<String, Arc<dyn ProviderPlugin>>,
@@ -312,13 +310,13 @@ impl std::fmt::Debug for ProviderRegistry {
 }
 
 impl ProviderRegistry {
-    /// Construct an empty provider registry.
+    /// 构造空的 Provider 注册表。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register a provider plugin.
+    /// 注册 Provider 插件。
     pub fn register(&mut self, plugin: Arc<dyn ProviderPlugin>) -> Result<(), ProviderPluginError> {
         let descriptor = plugin.descriptor();
         if descriptor.id.trim().is_empty() {
@@ -331,13 +329,13 @@ impl ProviderRegistry {
         Ok(())
     }
 
-    /// Provider ids in lexical order.
+    /// 按字典序排列的 Provider id。
     #[must_use]
     pub fn provider_ids(&self) -> Vec<&str> {
         self.plugins.keys().map(String::as_str).collect()
     }
 
-    /// Descriptors in default-provider priority order.
+    /// 按默认 Provider 优先级排列的描述。
     #[must_use]
     pub fn descriptors(&self) -> Vec<ProviderDescriptor> {
         let mut descriptors: Vec<_> = self
@@ -354,13 +352,13 @@ impl ProviderRegistry {
         descriptors
     }
 
-    /// Look up a provider descriptor.
+    /// 查找 Provider 描述。
     #[must_use]
     pub fn descriptor(&self, provider: &str) -> Option<ProviderDescriptor> {
         self.plugins.get(provider).map(|plugin| plugin.descriptor())
     }
 
-    /// Build one provider session.
+    /// 构建一个 Provider 会话。
     pub fn build_session(
         &self,
         provider: &str,

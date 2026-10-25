@@ -1,4 +1,4 @@
-//! OpenAI Responses provider end-to-end tests.
+//! OpenAI Responses Provider 端到端测试。
 
 #[path = "provider_support/mod.rs"]
 mod support;

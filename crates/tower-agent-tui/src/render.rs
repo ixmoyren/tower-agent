@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn wrap_line_counts_wide_characters_as_two_columns() {
-        // Each CJK char is 2 columns wide, so only two of them fit in 4 columns.
+        // 每个 CJK 字符占 2 列，因此 4 列中只能放下两个字符。
         let text = "\u{4f60}\u{597d}\u{4e16}\u{754c}";
         assert_eq!(
             wrap_line(text, 4),

@@ -1,4 +1,4 @@
-//! Storage manager migration tests across two independent Turso backends.
+//! 两个独立 Turso 后端之间的存储管理器迁移测试。
 
 use std::sync::Arc;
 

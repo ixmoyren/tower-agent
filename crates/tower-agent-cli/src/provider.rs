@@ -1,4 +1,4 @@
-//! Provider plugin selection and session setup for the CLI host.
+//! CLI 宿主的 Provider 插件选择与会话配置。
 
 use std::{
     collections::BTreeMap,
@@ -51,14 +51,14 @@ struct ConfiguredProvider {
     kind: tower_agent::plugin::PluginKind,
 }
 
-/// Provider stack defaults from the pi reference implementation.
+/// 参考 pi 实现设置的 Provider 栈默认值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderStackOptions {
-    /// Request-establishment timeout; `None` disables the timeout layer.
+    /// 请求建立超时；`None` 表示禁用超时层。
     pub timeout: Option<Duration>,
-    /// Maximum retry count.
+    /// 最大重试次数。
     pub max_retries: u32,
-    /// Maximum accepted server retry delay.
+    /// 允许的最大服务器重试延迟。
     pub max_retry_delay: Duration,
 }
 
@@ -72,25 +72,25 @@ impl Default for ProviderStackOptions {
     }
 }
 
-/// One provider build ready for a CLI session.
+/// 可供 CLI 会话使用的 Provider 构建结果。
 pub struct ProviderSetup {
-    /// Routes and model catalog for this build.
+    /// 本次构建的路由与模型目录。
     pub models: Models,
-    /// Selected model.
+    /// 选定的模型。
     pub model: Model,
-    /// Selected provider service.
+    /// 选定的 Provider 服务。
     pub provider: BoxStreamService,
 }
 
 impl ProviderSetup {
-    /// Clone the stream service for the session.
+    /// 为会话克隆流服务。
     #[must_use]
     pub fn stream_fn(&self) -> BoxStreamService {
         self.provider.clone()
     }
 }
 
-/// Built-in provider registry assembled through static provider plugins.
+/// 通过静态 Provider 插件装配的内置 Provider 注册表。
 #[must_use]
 pub fn builtin_provider_registry(cwd: impl AsRef<Path>) -> ProviderRegistry {
     tower_agent::assembly::HostPlugins::new(cwd.as_ref().to_path_buf())
@@ -98,7 +98,7 @@ pub fn builtin_provider_registry(cwd: impl AsRef<Path>) -> ProviderRegistry {
         .expect("built-in provider plugins must assemble")
 }
 
-/// Provider registry including providers declared in user/project config.
+/// 包含用户与项目配置中 Provider 的 Provider 注册表。
 pub fn provider_registry(cwd: impl AsRef<Path>) -> Result<ProviderRegistry, String> {
     let cwd = cwd.as_ref();
     let configs = load_provider_configs(cwd)?;
@@ -117,7 +117,7 @@ fn registry_with_configs(
     host.providers().map_err(|error| error.to_string())
 }
 
-#[allow(unsafe_code)] // Dynamic provider libraries execute in-process.
+#[allow(unsafe_code)] // 动态 Provider 库在宿主进程内执行。
 fn configured_provider_plugin(
     id: &str,
     config: UserProviderConfig,
@@ -239,7 +239,7 @@ fn provider_config_paths(cwd: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// Resolve credentials using the descriptor supplied by a provider plugin.
+/// 使用 Provider 插件提供的描述解析凭据。
 #[must_use]
 pub fn resolve_api_key_for_provider(
     registry: &ProviderRegistry,
@@ -262,7 +262,7 @@ pub fn resolve_api_key_for_provider(
         .or_else(|| stored.and_then(clean))
 }
 
-/// Build a provider session through the plugin registry.
+/// 通过插件注册表构建 Provider 会话。
 pub fn build_from_registry(
     registry: &ProviderRegistry,
     provider: &str,
@@ -285,7 +285,7 @@ pub fn build_from_registry(
     })
 }
 
-/// Provider ids with a credential visible in the environment, in descriptor priority order.
+/// 按描述优先级返回在环境中可找到凭据的 Provider id。
 #[must_use]
 pub fn providers_with_env_credentials(registry: &ProviderRegistry) -> Vec<String> {
     registry
@@ -300,7 +300,7 @@ fn env_has_api_key(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| !value.trim().is_empty())
 }
 
-/// Placeholder provider used while waiting for `/login`.
+/// 等待 `/login` 时使用的占位 Provider。
 #[derive(Clone, Copy, Default)]
 struct UnconfiguredProvider;
 
@@ -325,7 +325,7 @@ impl Service<StreamRequest> for UnconfiguredProvider {
     }
 }
 
-/// Provider setup used when the TUI starts before `/login`.
+/// TUI 在 `/login` 前启动时使用的 Provider 配置。
 #[must_use]
 pub fn unconfigured_setup() -> ProviderSetup {
     let model = Model {

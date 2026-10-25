@@ -1,4 +1,4 @@
-//! Deterministic offline provider used by tests and `test-util` consumers.
+//! 测试与 `test-util` 使用方共享的确定性离线 Provider。
 //!
 //! 它挂在 `test-util` feature 下（见 `Cargo.toml`），正常构建不会编进任何二进制；
 //! 需要它的消费者（例如 `cli` 的会话测试）在 `[dev-dependencies]` 里带 feature 引入即可。

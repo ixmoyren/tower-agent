@@ -162,25 +162,25 @@ pub trait AgentToolServiceExt: AgentToolService + Clone + Sized {
 
 impl<T> AgentToolServiceExt for T where T: AgentToolService + Clone + Sized {}
 
-/// How the model and other tools can reach a registered tool.
+/// 模型与其他工具访问已注册工具的方式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolExposure {
-    /// Declared to the model while active and callable while active.
+    /// 激活时向模型声明，并可被模型直接调用。
     #[default]
     Direct,
-    /// Declared to the model while active, but not callable from other tools.
+    /// 激活时向模型声明，但不可由其他工具调用。
     ModelOnly,
-    /// Callable from codemode whenever registered; not declared by default.
+    /// 注册后可由 codemode 调用，但默认不向模型声明。
     Codemode,
-    /// Callable but omitted from codemode listings; tool search can discover it.
+    /// 可调用但不列入 codemode 工具清单，可由工具搜索发现。
     Deferred,
-    /// Registered but unreachable.
+    /// 已注册但不可访问。
     Hidden,
 }
 
 impl ToolExposure {
-    /// Stable wire name.
+    /// 稳定的协议名称。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -193,43 +193,43 @@ impl ToolExposure {
     }
 }
 
-/// Author-provided hints with MCP tool-annotation semantics.
+/// 作者提供的工具提示，语义与 MCP tool annotation 一致。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolAnnotations {
-    /// The tool does not modify its environment.
+    /// 工具不会修改其运行环境。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_hint: Option<bool>,
-    /// The tool may delete or overwrite data.
+    /// 工具可能删除或覆盖数据。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destructive_hint: Option<bool>,
-    /// Repeating the same call has no additional effect.
+    /// 重复相同调用不会产生额外影响。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotent_hint: Option<bool>,
-    /// The tool reaches an open-ended external domain.
+    /// 工具会访问开放式外部领域。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_world_hint: Option<bool>,
 }
 
-/// Namespace/group metadata for a tool.
+/// 工具命名空间与分组元数据。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolNamespace {
-    /// Canonical namespace name.
+    /// 规范命名空间名称。
     pub name: String,
-    /// Alternative names used for lookup.
+    /// 供查找使用的别名。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
-    /// Short group summary.
+    /// 简短分组说明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Longer usage guidance.
+    /// 更详细的使用说明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
 }
 
 impl ToolNamespace {
-    /// Construct a namespace with no aliases or guidance.
+    /// 构造不含别名和使用说明的命名空间。
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -239,16 +239,16 @@ impl ToolNamespace {
     }
 }
 
-/// Runtime metadata attached to an [`AgentTool`].
+/// 附加到 [`AgentTool`] 的运行时元数据。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolMetadata {
-    /// How the model and other tools can reach the tool.
+    /// 模型与其他工具访问该工具的方式。
     pub exposure: ToolExposure,
-    /// Namespace/group metadata.
+    /// 命名空间与分组元数据。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<ToolNamespace>,
-    /// MCP-style behavior hints.
+    /// MCP 风格的行为提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<ToolAnnotations>,
 }
@@ -354,7 +354,7 @@ impl AgentTool {
         self
     }
 
-    /// Rename the tool while preserving its service and metadata.
+    /// 重命名工具，同时保留其服务与元数据。
     #[must_use]
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         let name = name.into();
@@ -386,21 +386,21 @@ impl AgentTool {
         self
     }
 
-    /// Set how the model and other tools can reach this tool.
+    /// 设置模型与其他工具访问该工具的方式。
     #[must_use]
     pub fn exposure(mut self, exposure: ToolExposure) -> Self {
         self.metadata.get_or_insert_with(Default::default).exposure = exposure;
         self
     }
 
-    /// Set the tool's namespace/group metadata.
+    /// 设置工具的命名空间与分组元数据。
     #[must_use]
     pub fn namespace(mut self, namespace: ToolNamespace) -> Self {
         self.metadata.get_or_insert_with(Default::default).namespace = Some(namespace);
         self
     }
 
-    /// Set MCP-style tool behavior hints.
+    /// 设置 MCP 风格的工具行为提示。
     #[must_use]
     pub fn annotations(mut self, annotations: ToolAnnotations) -> Self {
         self.metadata
@@ -455,7 +455,7 @@ impl AgentTool {
         self.output_schema.as_ref()
     }
 
-    /// Declared tool exposure.
+    /// 已声明的工具暴露方式。
     pub fn declared_exposure(&self) -> ToolExposure {
         self.metadata
             .as_deref()
@@ -463,14 +463,14 @@ impl AgentTool {
             .unwrap_or_default()
     }
 
-    /// Declared namespace/group metadata.
+    /// 已声明的命名空间与分组元数据。
     pub fn tool_namespace(&self) -> Option<&ToolNamespace> {
         self.metadata
             .as_deref()
             .and_then(|metadata| metadata.namespace.as_ref())
     }
 
-    /// Declared MCP-style behavior hints.
+    /// 已声明的 MCP 风格行为提示。
     pub fn tool_annotations(&self) -> Option<&ToolAnnotations> {
         self.metadata
             .as_deref()

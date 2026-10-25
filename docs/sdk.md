@@ -2,7 +2,7 @@
 
 | 项目     | 值                                                                                          |
 |----------|---------------------------------------------------------------------------------------------|
-| 状态     | 当前实现 + 后续提案；tool / hook / Provider 能力已落地，其余扩展点按表推进                  |
+| 状态     | 当前实现；tool / hook / Provider 与脚本运行能力已落地，其余扩展点按路线图推进              |
 | 关联     | [`design.md`](./design.md)、[`plugins.md`](./plugins.md)、[`codemode.md`](./codemode.md) §0 |
 | 参考基线 | pi `packages/coding-agent/src/core/extensions/`（`ExtensionAPI`、41 个事件）                |
 
@@ -41,7 +41,7 @@ pi 的扩展点是 `ExtensionAPI`（`pi.registerTool()` / `pi.on(...)` / `ctx.ui
 | `tower-agent-plugin`                                       | 通用插件宿主：三形态、能力注册表、依赖/版本、生命周期、权限、`HostApi`                  | 面向"插件系统"，不是"扩展点"                           |
 | `tower-agent-plugin-sdk`                                   | 插件作者：Host/ABI、tool、Provider、动态入口，以及可选 storage、codemode、jit、wasmtime | 扩展能力、打包/ABI、脚本运行契约与可选沙箱基础设施     |
 | `tower-agent-runtime`                                      | `BeforeToolCallLayer` / `AfterToolResultLayer` / `Compactor` / `AgentOptions`           | 有钩子，但很薄、且不统一                               |
-| `tower-agent-plugin-monty` / `tower-agent-plugin-rquickjs` | 脚本宿主能力（`tool_call` / `tool_register` / `state_*` / `log` / `ui_*`）              | 两个引擎已共享工具、状态、日志与 UI 语义；钩子仍有缺口 |
+| `tower-agent-plugin-monty` / `tower-agent-plugin-rquickjs` | 脚本宿主能力（工具、Hook、状态、日志与 UI）                                             | 两个引擎已共享核心脚本语义；命令、资源和高级 UI 扩展仍待补齐 |
 
 结论（`codemode.md` Q7 已定）： **扩展点作者 API 直接加在 `tower-agent-plugin-sdk` 上**，按模块分层；`tower-agent-plugin` 仍是背后的注册表与生命周期机制。
 
@@ -230,7 +230,7 @@ JSON 回传脚本（未授权 / 未知能力 / 引擎错误 / 超时 / 取消 / 
 - monty 通过 `call_function`、JS 通过脚本函数调用适配为统一的 `ScriptHookHandler`。
 - 脚本卸载或 JS host drop 时按 owner 注销；权限由 `ScriptPermissions.hooks` 强制。
 
-## 7. 里程碑（提案）
+## 7. 里程碑
 
 | 阶段  | 内容                                                                                                                                                     |
 |-------|----------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -241,7 +241,7 @@ JSON 回传脚本（未授权 / 未知能力 / 引擎错误 / 超时 / 取消 / 
 | S4    | runtime 事件面补齐（§3.1 的第 3–5 条），脚本可真的“改行为”                                                                                               |
 | S5    | Provider 注册能力 ✅；`mcp` / `resources` 后续补齐                                                                                                       |
 
-## 8. 待决问题
+## 8. 尚未落地的问题
 
 | #    | 问题                                                       | 备选                                                                                                |
 |------|------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|

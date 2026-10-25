@@ -8,7 +8,7 @@
 
 ---
 
-### Overview
+## Overview
 
 `tower-agent` is **not a Rust rewrite or line-by-line port of pi-agent**. It draws on
 pi-agent's capability model and practical lessons around agent loops, tool calling,
@@ -31,7 +31,7 @@ Its positioning is similar to [`tower-mcp`](https://crates.io/crates/tower-mcp) 
 `tower-llm`: it can be embedded by hosts such as **axum / tonic / CLI / TUI / web**, or
 used directly as a library.
 
-### Highlights
+## Highlights
 
 - **tower-native**: `Agent` implements `Service<AgentRequest>` and composes with
   `ServiceBuilder` + any `Layer`. Three shapes are provided — **stateful sessions**,
@@ -47,39 +47,44 @@ used directly as a library.
 - **Multiple providers**: Anthropic Messages, OpenAI Chat Completions (incl. compatible
   endpoints), OpenAI Responses, Google Generative AI, and DeepSeek, behind a unified
   `Models` router with catalog refresh.
-- **Seven built-in tools**: `read` / `shell` / `edit` / `write` / `grep` / `find` / `ls`.
-  Each tool is itself a composable tower `Layer` (`shell` embeds
-  [brush](https://github.com/reubeno/brush), a bash-compatible Rust shell, and interprets
-  commands in-process for consistent cross-platform behavior).
+- **Six static built-in tools plus a dynamic shell**: `read` / `edit` / `write` / `grep` /
+  `find` / `ls` are composable tower `Layer` plugins. The separate
+  `tower-agent-plugin-shell` dynamic plugin embeds
+  [brush](https://github.com/reubeno/brush) and exposes `tool.shell`.
 - **Frontend separation**: `tower-agent-plugin-ui` owns rendering-independent state reduction,
   commands, and host interfaces; `tower-agent-tui` handles only ratatui and terminal
   integration. GUIs and axum services can consume the UI backend directly.
+- **Embeddable graceful shutdown**: `ShutdownCoordinator` rejects new work, drains active
+  requests, forces cancellation after a deadline, and closes plugins and storage through a
+  common hook interface. It integrates directly with Axum's graceful shutdown.
 - **Two response shapes**: non-streaming `AgentResponse` (a fold of the stream) and the
   streaming `AgentEventStream` (`BoxStream<AgentEvent>`) — ready for TUI, SSE, and other
   event consumers.
 - **Stable protocol**: framing, a strict CBOR subset, and RPC envelopes (`tower-agent-protocol`).
 
-### Architecture
+## Architecture
 
 `tower-agent` is a facade that re-exports the other crates layer by layer; all internal
 dependencies are declared once through workspace dependencies.
 
-| Crate                    | Responsibility                                                                                                                     |
-|--------------------------|------------------------------------------------------------------------------------------------------------------------------------|
-| `tower-agent`            | **Facade and assembly layer**: re-exports core / runtime / provider / tools / plugin and assembles host plugins (optional ui/protocol/plugin-sdk) |
-| `tower-agent-core`       | **Contracts**: `AgentRequest`/`AgentResponse`/`AgentEventStream`, messages & events, tool boundary, layer extension points, errors |
-| `tower-agent-runtime`    | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                            |
-| `tower-agent-provider`   | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                      |
-| `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK  |
-| `tower-agent-plugin-tools`      | **Tool plugin collection**: read / edit / write / grep / find / ls, each as an independent static plugin                         |
-| `tower-agent-plugin`    | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK |
-| `tower-agent-plugin-sdk` | **Plugin capability SDK**: depends on the plugin host and re-exports its APIs; every `plugin-*` implementation depends only on the SDK |
-| `tower-agent-plugin-ui`         | **Frontend-neutral UI backend**: event reduction, session view, slash commands, static UI plugins                                  |
-| `tower-agent-plugin-rquickjs` | **rquickjs interpreter plugin**: JavaScript implementations of codemode and JIT |
-| `tower-agent-plugin-monty`      | **monty interpreter plugin**: Python-subset implementations of codemode and JIT                               |
-| `tower-agent-protocol`   | **Protocol**: framing, strict CBOR subset, RPC envelopes                                                                           |
-| `tower-agent-tui`        | **Terminal frontend**: differential-rendering TUI over the agent event stream                                                      |
-| `tower-agent-cli`        | **CLI host**: binary named `tower-agent`, assembling the session via `Service` / `Layer`                                           |
+| Crate                          | Responsibility                                                                                                                                    |
+|--------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
+| `tower-agent`                  | **Facade and assembly layer**: re-exports core / runtime / provider / tools / plugin and assembles host plugins (optional ui/protocol/plugin-sdk) |
+| `tower-agent-core`             | **Contracts**: `AgentRequest`/`AgentResponse`/`AgentEventStream`, messages & events, tool boundary, layer extension points, errors                |
+| `tower-agent-runtime`          | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                                           |
+| `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
+| `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK                      |
+| `tower-agent-plugin-tools`     | **Static tool plugin collection**: read / edit / write / grep / find / ls                                                                         |
+| `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent brush session exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
+| `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |
+| `tower-agent-plugin-sdk`       | **Plugin capability SDK**: depends on the plugin host and re-exports its APIs; every `plugin-*` implementation depends only on the SDK            |
+| `tower-agent-plugin-turso`     | **Default storage plugin**: embedded Turso backend implementing the SDK storage contract                                                          |
+| `tower-agent-plugin-ui`        | **Frontend-neutral UI backend**: event reduction, session view, slash commands, static UI plugins                                                 |
+| `tower-agent-plugin-rquickjs`  | **rquickjs interpreter plugin**: JavaScript implementations of codemode and JIT                                                                   |
+| `tower-agent-plugin-monty`     | **monty interpreter plugin**: Python-subset implementations of codemode and JIT                                                                   |
+| `tower-agent-protocol`         | **Protocol**: framing, strict CBOR subset, RPC envelopes                                                                                          |
+| `tower-agent-tui`              | **Terminal frontend**: consumes the frontend-neutral UI backend and owns ratatui rendering and input                                              |
+| `tower-agent-cli`              | **CLI host**: binary named `tower-agent`, assembling the session via `Service` / `Layer`                                                          |
 
 **Layering rule**: `tower-agent-core` holds only contracts and types and does **not**
 depend on runtime / plugin / frontends; the loop, queues, and event bus live in `runtime`;
@@ -87,16 +92,16 @@ tools provide implementations and plugin declarations, while `plugin` owns regis
 resolution, lifecycle, and extension mechanisms. `tower-agent-plugin-ui` is rendering-independent,
 and `tower-agent-tui` handles only ratatui and terminal integration.
 
-### The three plugin forms
+## The three plugin forms
 
-| Aspect      | Static                                   | Dynamic                                | Hot-reload                             |
-|-------------|------------------------------------------|----------------------------------------|----------------------------------------|
-| Carrier     | Rust crate (compiled in)                 | `cdylib` (`.so` / `.dll`)              | monty script (Python subset)           |
-| Composition | `tower::Layer` stacked                   | stabby ABI export entry                | embedded wasm component (wasmtime)     |
-| Loading     | compile time                             | `libloading` at runtime                | runtime compile + atomic rebind        |
-| Unloading   | none (lives with the process)            | supported                              | hot replacement                        |
-| Call cost   | zero (direct call)                       | one indirect call + ABI codec          | near-native after JIT                  |
-| Typical use | built-in tools, providers, observability | sandbox, memory, persistence, codemode | JIT plugins, light extensions |
+| Aspect      | Static                                   | Dynamic                                | Hot-reload                         |
+|-------------|------------------------------------------|----------------------------------------|------------------------------------|
+| Carrier     | Rust crate (compiled in)                 | `cdylib` (`.so` / `.dll`)              | monty script (Python subset)       |
+| Composition | `tower::Layer` stacked                   | stabby ABI export entry                | embedded wasm component (wasmtime) |
+| Loading     | compile time                             | `libloading` at runtime                | runtime compile + atomic rebind    |
+| Unloading   | none (lives with the process)            | supported                              | hot replacement                    |
+| Call cost   | zero (direct call)                       | one indirect call + ABI codec          | near-native after JIT              |
+| Typical use | built-in tools, providers, observability | sandbox, memory, persistence, codemode | JIT plugins, light extensions      |
 
 A static plugin implements `StaticPlugin` and can contribute **capabilities**, **tools**,
 and three middleware layers (`agent_layers()` / `tool_layers()` / `event_handlers()`).
@@ -105,7 +110,7 @@ Dynamic plugins are written with `tower-agent-plugin-sdk`, loaded by the host th
 plugins are written in monty; the host embeds the interpreter as a wasm component (`wasm/monty-sandbox`) and executes it in a sandbox, where crashes / out-of-bounds /
 oversized allocations become traps that never take down the host process.
 
-### Quick start
+## Quick start
 
 **Prerequisites**: Rust **nightly** (see `rust-toolchain.toml`), edition 2024.
 
@@ -150,21 +155,38 @@ provider with credentials in the environment is used.
 | `-t`, `--tools <list>`              | Only enable the listed built-in tools (comma-separated)                 |
 | `--exclude-tools <list>`            | Exclude the listed built-in tools (comma-separated)                     |
 | `--no-tools` / `--no-builtin-tools` | Disable all built-in tools                                              |
-| `--codemode`                         | Explicitly enable the JavaScript codemode sandbox                       |
-| `--no-codemode`                      | Disable all codemode hosts, tools, and sandboxes                        |
-| `--codemode-engine <monty\|js>`      | Set the default codemode engine (script metadata can override it)       |
-| `--codemode-session <name>`          | Use a persistent codemode session                                       |
-| `--codemode-mount <spec>`            | Add a codemode mount (repeatable)                                       |
+| `--codemode`                        | Explicitly enable the JavaScript codemode sandbox                       |
+| `--no-codemode`                     | Disable all codemode hosts, tools, and sandboxes                        |
+| `--codemode-engine <monty\|js>`     | Set the default codemode engine (script metadata can override it)       |
+| `--codemode-session <name>`         | Use a persistent codemode session                                       |
+| `--codemode-mount <spec>`           | Add a codemode mount (repeatable)                                       |
 | `-h`, `--help` · `-v`, `--version`  | Help / version                                                          |
+
+Multiple storage backends can be inspected, switched, and disabled:
+
+```sh
+tower-agent storage list
+tower-agent storage status
+tower-agent storage switch <name>
+tower-agent storage disable <name>
+tower-agent storage enable <name>
+```
+
+Runtime traffic uses exactly one active backend. A switch copies and verifies a complete
+snapshot; a failure leaves the original backend active. The selection lives outside every
+backend at `~/.config/tower-agent/storage.toml`. See
+[`docs/storage.md`](docs/storage.md).
 
 **Environment variables**
 
-| Variable      | Purpose                                                                 |
-|---------------|-------------------------------------------------------------------------|
-| `TPA_WORKERS` | Number of runtime workers (defaults to `available_parallelism`)         |
-| `TOWER_AGENT_PROVIDERS` | Override the CLI provider configuration file path              |
+| Variable                      | Purpose                                                         |
+|-------------------------------|-----------------------------------------------------------------|
+| `TPA_WORKERS`                 | Number of runtime workers (defaults to `available_parallelism`) |
+| `TOWER_AGENT_PROVIDERS`       | Override the CLI provider configuration file path               |
+| `TOWER_AGENT_STORAGE`         | Override the default Turso database path                        |
+| `TOWER_AGENT_STORAGE_CONTROL` | Override the storage selection control file path                |
 
-### Repository layout
+## Repository layout
 
 ```text
 tower-agent/
@@ -177,36 +199,40 @@ tower-agent/
     └── rquickjs-sandbox/    #   codemode's JS sandbox (rquickjs -> wasip2)
 ```
 
-### Documentation
+## Documentation
 
-- [`docs/design.md`](docs/design.md): overall design, agent capability model, and key contracts.
-- [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md): crate layering, extension model, and evolution direction.
-- [`docs/plugins.md`](docs/plugins.md): the plugin/extension system (static / dynamic / hot-reload).
-- [`docs/codemode.md`](docs/codemode.md): codemode mode (rquickjs + wasmtime + uutils — script and commands both run inside the wasm sandbox).
-- [`docs/sdk.md`](docs/sdk.md): plugin author SDK and extension points shared by Rust plugins and sandboxed scripts.
-- [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md): request draining, forced cancellation, and resource shutdown for Axum and other hosts.
-- [`docs/architecture-review.md`](docs/architecture-review.md): current-state review.
-- [`wasm/monty-sandbox/README.md`](wasm/monty-sandbox/README.md): wasm component interface and regeneration.
+See [`docs/overview.md`](docs/overview.md) for the complete index. Frequently used guides:
 
-### Development and testing
+- [`docs/design.md`](docs/design.md): overall design, tower mapping, and runtime contracts.
+- [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md): current crate layout and evolution.
+- [`docs/plugins.md`](docs/plugins.md): static, dynamic, and JIT plugins.
+- [`docs/providers.md`](docs/providers.md): provider plugins, configuration, sidecars, and native libraries.
+- [`docs/sdk.md`](docs/sdk.md): plugin SDK features, extension points, and script capabilities.
+- [`docs/storage.md`](docs/storage.md): storage plugins, the single active backend, and migration.
+- [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md): draining, forced cancellation, and resource shutdown.
+- [`docs/codemode.md`](docs/codemode.md): codemode/JIT positioning, interpreter routing, and Wasm implementation notes.
+- [`docs/roadmap.md`](docs/roadmap.md): outstanding work and suggested order.
+- [`docs/architecture-review.md`](docs/architecture-review.md): historical pre-refactor review.
+
+## Development and testing
 
 ```sh
-cargo check --offline --all-targets      # type-check everything
-cargo test  --offline --all --workspace  # run the full test suite
-cargo clippy --all-features --all-targets
+cargo check --offline --workspace --all-targets   # type-check everything
+cargo test --offline --workspace --all-targets    # run the full test suite
+cargo clippy --offline --workspace --all-targets -- -D warnings
 
-# Regenerate the embedded monty wasm component (needs cargo-component / wasm-opt / wasm-tools)
+# Regenerate the embedded monty wasm component (needs cargo-component)
 ./wasm/monty-sandbox/generate.sh
 ```
 
-### wasm artifacts (not committed — build them locally)
+## wasm artifacts (not committed — build them locally)
 
 The wasm components embedded into the binaries are **not tracked by git** (see the `# wasm` block in
 `.gitignore`), so **before the first `cargo build` / `cargo test` in a fresh clone you must generate
 them** — otherwise `include_bytes!` fails with `couldn't read …/assets/*.wasm`.
 
-| Artifact                                             | Embedded by            | How to build                                         |
-|------------------------------------------------------|------------------------|------------------------------------------------------|
+| Artifact                                                    | Embedded by                   | How to build                                         |
+|-------------------------------------------------------------|-------------------------------|------------------------------------------------------|
 | `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `./wasm/monty-sandbox/generate.sh`                   |
 | `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `./wasm/coreutils-wasm/generate.sh`                  |
 | `crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> ./wasm/rquickjs-sandbox/generate.sh` |
@@ -215,21 +241,19 @@ Toolchain (needed only when building wasm, not for everyday `cargo build`):
 
 ```sh
 rustup target add wasm32-wasip2          # all three artifacts
-rustup target add wasm32-wasip1          # monty-sandbox: p1 + wasm-opt + componentize
 cargo install cargo-component --locked   # monty-sandbox + rquickjs-sandbox
-cargo install wasm-tools --locked        # monty-sandbox (embed/new)
-# wasm-opt (binaryen)                    # monty-sandbox size
 # WASI_SDK (wasi-sdk 24+)               # rquickjs-sandbox: rquickjs compiles quickjs's C sources
 ```
 
-- **coreutils-wasm** is the simplest: only `wasm32-wasip2` is needed; rustc emits the component
-  directly (no wasi-sdk / wasm-opt / wasm-tools).
+- **monty-sandbox** and **coreutils-wasm** both target `wasm32-wasip2`; rustc emits the
+  component directly. monty uses `cargo-component` for WIT bindings and relies on release
+  profile settings to reduce size.
 - **rquickjs-sandbox** needs `WASI_SDK`; the crates.io `rquickjs-sys` ships quickjs's C sources, so **no submodule or vendoring is required**.
 - The first build of a lane pulls dependencies from crates.io; afterwards each workspace's
   `Cargo.lock` pins them, so `--offline` works.
 - Per-workspace details: `wasm/*/README.md`.
 
-### License
+## License
 
 Licensed under **MIT OR Apache-2.0**. See [`LICENSE-MIT`](LICENSE-MIT) and
 [`LICENSE-APACHE`](LICENSE-APACHE).

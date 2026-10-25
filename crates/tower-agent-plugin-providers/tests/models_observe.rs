@@ -1,4 +1,4 @@
-//! Models routing and payload/response observation.
+//! Models 路由与请求载荷/响应观测测试。
 
 #[path = "provider_support/mod.rs"]
 mod support;

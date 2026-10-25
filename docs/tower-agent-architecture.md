@@ -36,8 +36,8 @@ tower-agent/                 （facade：re-export core + runtime + provider + t
   tower-agent-plugin-ui/            前端无关 UI 会话插件（事件归约 / 命令 / 可序列化视图）
   tower-agent-tui/           终端前端（实现 UiPlugin）
   tower-agent-cli/           CLI 宿主（Service/Layer 组合）
-  tower-agent-axum/          （新，可选）axum 集成：handler / extractor / SSE
-  tower-agent-tonic/         （新，可选）tonic 集成：gRPC 服务
+  （规划）tower-agent-axum     axum 集成：handler / extractor / SSE
+  （规划）tower-agent-tonic    tonic 集成：gRPC 服务
 
 插件实现统一依赖 `tower-agent-plugin-sdk`，再由 SDK 依赖
 `tower-agent-plugin`。`plugin-*` 实现 crate 不允许直接依赖通用宿主

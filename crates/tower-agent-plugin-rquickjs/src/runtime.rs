@@ -1,4 +1,4 @@
-//! SDK-facing rquickjs implementation for codemode and JIT modes.
+//! 面向 SDK 的 rquickjs codemode 与 JIT 模式实现。
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +18,7 @@ use crate::CodemodeHost;
 const INTERPRETER_ID: &str = "rquickjs";
 const LANGUAGE: &str = "javascript";
 
-/// rquickjs interpreter implementing both SDK runtime modes.
+/// 实现两种 SDK 运行时模式的 rquickjs 解释器。
 pub struct RquickjsRuntime {
     host: Arc<CodemodeHost>,
     plugins: Mutex<BTreeMap<String, JitState>>,
@@ -30,7 +30,7 @@ struct JitState {
 }
 
 impl RquickjsRuntime {
-    /// Model-visible interpreter metadata independent of a constructed host.
+    /// 不依赖已构造宿主的模型可见解释器元数据。
     #[must_use]
     pub fn interpreter_descriptor() -> InterpreterDescriptor {
         InterpreterDescriptor::new(INTERPRETER_ID, "rquickjs", LANGUAGE)
@@ -39,7 +39,7 @@ impl RquickjsRuntime {
             .with_description("JavaScript engine for one-shot programs and persistent JIT plugins")
     }
 
-    /// Wrap a configured codemode host.
+    /// 包装已配置的 codemode 宿主。
     #[must_use]
     pub fn new(host: Arc<CodemodeHost>) -> Arc<Self> {
         Arc::new(Self {
@@ -48,7 +48,7 @@ impl RquickjsRuntime {
         })
     }
 
-    /// Shared codemode host.
+    /// 共享 codemode 宿主。
     #[must_use]
     pub fn host(&self) -> &Arc<CodemodeHost> {
         &self.host

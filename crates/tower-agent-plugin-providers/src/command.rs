@@ -1,7 +1,7 @@
-//! Language-agnostic sidecar provider plugin.
+//! 与语言无关的 Sidecar Provider 插件。
 //!
-//! Each provider request starts the configured command, writes one JSON request
-//! line to stdin, and consumes JSON event lines from stdout.
+//! 每次 Provider 请求都会启动配置的命令，向 stdin 写入一条 JSON 请求，并从 stdout
+//! 消费 JSON 事件行。
 
 use std::{
     collections::BTreeMap,
@@ -26,7 +26,7 @@ use tower_agent_provider::{
 
 const SIDECAR_API: &str = "command-sidecar";
 
-/// Provider plugin that delegates requests to a subprocess.
+/// 将请求委托给子进程的 Provider 插件。
 #[derive(Debug, Clone)]
 pub struct CommandProviderPlugin {
     descriptor: ProviderDescriptor,
@@ -36,7 +36,7 @@ pub struct CommandProviderPlugin {
 }
 
 impl CommandProviderPlugin {
-    /// Construct a sidecar provider plugin.
+    /// 构造 Sidecar Provider 插件。
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -54,7 +54,7 @@ impl CommandProviderPlugin {
         }
     }
 
-    /// Declare the environment variable used for API-key resolution.
+    /// 声明用于解析 API key 的环境变量。
     #[must_use]
     pub fn with_api_key_env(mut self, env: impl Into<String>) -> Self {
         self.descriptor.credentials = CredentialDescriptor::ApiKey {
@@ -63,21 +63,21 @@ impl CommandProviderPlugin {
         self
     }
 
-    /// Set the default-provider selection priority.
+    /// 设置默认 Provider 的选择优先级。
     #[must_use]
     pub fn with_priority(mut self, priority: i32) -> Self {
         self.descriptor.priority = priority;
         self
     }
 
-    /// Set the subprocess working directory.
+    /// 设置子进程工作目录。
     #[must_use]
     pub fn with_working_directory(mut self, cwd: impl Into<PathBuf>) -> Self {
         self.cwd = Some(cwd.into());
         self
     }
 
-    /// Add an environment variable for the subprocess.
+    /// 为子进程添加环境变量。
     #[must_use]
     pub fn with_env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(name.into(), value.into());

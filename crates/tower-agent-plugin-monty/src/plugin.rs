@@ -15,9 +15,8 @@ use crate::{
     sandbox::{Progress, Sandbox, SandboxPool},
 };
 
-/// `exec` is a Python builtin, so the engine pre-binds the shared capability
-/// name to a private host callback. Keep this protocol in sync with
-/// `ModManager::dispatch`.
+/// `exec` 是 Python 内建名称，因此解释器把共享能力名预绑定到私有宿主回调。
+/// 修改该协议时必须同步更新 `ModManager::dispatch`。
 const CAPABILITY_PRELUDE: &str = "\
 def exec(name, args, opts={}):
     return __codemode_exec(name, args, opts)
@@ -93,8 +92,8 @@ impl MontyPlugin {
         })
     }
 
-    /// Run the current source as a one-shot codemode program and return its
-    /// final JSON value. Setup-only JIT registration calls are disabled.
+    /// 将当前源码作为一次性 codemode 程序运行，并返回最终 JSON 值。
+    /// 仅用于 JIT 安装期的注册调用会被禁用。
     pub async fn run_codemode(&self, source: &str) -> Result<Value, PluginError> {
         let json = self.run_source(source, false).await?;
         serde_json::from_str(&json).map_err(|error| {

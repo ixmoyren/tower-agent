@@ -1,4 +1,4 @@
-//! Helpers shared by concrete provider implementations.
+//! 具体 Provider 实现共用的辅助函数。
 
 use serde_json::{Value as JsonValue, json};
 

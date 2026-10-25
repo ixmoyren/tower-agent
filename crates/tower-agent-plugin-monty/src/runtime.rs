@@ -1,4 +1,4 @@
-//! SDK-facing monty implementation for codemode and JIT modes.
+//! 面向 SDK 的 monty codemode 与 JIT 模式实现。
 
 use std::{
     collections::BTreeMap,
@@ -17,14 +17,14 @@ use crate::{ModManager, ScriptWriteOptions};
 const INTERPRETER_ID: &str = "monty";
 const LANGUAGE: &str = "python";
 
-/// monty interpreter implementing both SDK runtime modes.
+/// 实现两种 SDK 运行时模式的 monty 解释器。
 pub struct MontyRuntime {
     manager: Arc<ModManager>,
     generations: Mutex<BTreeMap<String, u64>>,
 }
 
 impl MontyRuntime {
-    /// Model-visible interpreter metadata independent of a constructed manager.
+    /// 不依赖已构造管理器的模型可见解释器元数据。
     #[must_use]
     pub fn interpreter_descriptor() -> InterpreterDescriptor {
         InterpreterDescriptor::new(INTERPRETER_ID, "monty", LANGUAGE)
@@ -33,7 +33,7 @@ impl MontyRuntime {
             .with_description("Python-subset engine for programs and persistent JIT plugins")
     }
 
-    /// Wrap a configured JIT manager.
+    /// 包装已配置的 JIT 管理器。
     #[must_use]
     pub fn new(manager: Arc<ModManager>) -> Arc<Self> {
         Arc::new(Self {
@@ -42,7 +42,7 @@ impl MontyRuntime {
         })
     }
 
-    /// Shared JIT manager.
+    /// 共享 JIT 管理器。
     #[must_use]
     pub fn manager(&self) -> &Arc<ModManager> {
         &self.manager

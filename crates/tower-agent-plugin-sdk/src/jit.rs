@@ -1,10 +1,8 @@
-//! Generic JIT plugin runtime contracts.
+//! 通用 JIT 插件运行时契约。
 //!
-//! A JIT interpreter turns generated source into a persistent plugin that can
-//! register tools, hooks, UI contributions and capabilities. Concrete
-//! interpreters such as monty or rquickjs implement [`JitRuntime`]; lifecycle,
-//! storage and agent behavior stay on the SDK-facing contract rather than on a
-//! particular implementation crate.
+//! JIT 解释器把生成的源码转换为持久插件，插件可以注册工具、Hook、UI 贡献和能力。
+//! monty、rquickjs 等具体解释器实现 [`JitRuntime`]；生命周期、存储和 agent 行为
+//! 由面向 SDK 的契约定义，而不绑定到特定实现 crate。
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -16,26 +14,26 @@ use crate::codemode::{
     ScriptRuntimeError,
 };
 
-/// Request to install generated source as a JIT plugin.
+/// 将生成源码安装为 JIT 插件的请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JitRequest {
-    /// Optional explicit interpreter id.
+    /// 可选的显式解释器 id。
     pub interpreter: Option<String>,
-    /// Generated script language.
+    /// 生成脚本使用的语言。
     pub language: String,
-    /// Stable plugin/script name.
+    /// 稳定的插件与脚本名称。
     pub name: String,
-    /// Generated source.
+    /// 生成的脚本源码。
     pub source: String,
-    /// Capabilities granted to the plugin.
+    /// 授予插件的能力。
     pub permissions: ScriptPermissions,
-    /// Host capabilities required by the plugin.
+    /// 插件依赖的宿主能力。
     #[serde(default)]
     pub requires: Vec<String>,
 }
 
 impl JitRequest {
-    /// Construct a JIT request with default permissions and no dependencies.
+    /// 使用默认权限且不声明依赖构造 JIT 请求。
     #[must_use]
     pub fn new(
         language: impl Into<String>,
@@ -52,7 +50,7 @@ impl JitRequest {
         }
     }
 
-    /// Require a specific interpreter implementation.
+    /// 指定必须使用的解释器实现。
     #[must_use]
     pub fn on_interpreter(mut self, interpreter: impl Into<String>) -> Self {
         self.interpreter = Some(interpreter.into());
@@ -60,49 +58,49 @@ impl JitRequest {
     }
 }
 
-/// Model-facing result after a JIT plugin is installed.
+/// JIT 插件安装完成后返回给模型的可见结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JitResult {
-    /// Installed plugin name.
+    /// 已安装插件的名称。
     pub name: String,
-    /// Monotonic implementation-local generation.
+    /// 解释器实现内部单调递增的版本号。
     pub generation: u64,
-    /// Tools registered by this plugin.
+    /// 该插件注册的工具。
     #[serde(default)]
     pub tools: Vec<String>,
 }
 
-/// A concrete JIT interpreter.
+/// 具体的 JIT 解释器。
 pub trait JitRuntime: ScriptInterpreter {
-    /// Load generated source as a plugin and atomically publish it.
+    /// 将生成源码加载为插件并原子发布。
     fn load_jit(&self, request: JitRequest)
     -> BoxFuture<'_, Result<JitResult, ScriptRuntimeError>>;
 
-    /// Reload an existing plugin; the old generation remains active on failure.
+    /// 重载现有插件；失败时旧版本保持生效。
     fn reload_jit(
         &self,
         name: &str,
         request: JitRequest,
     ) -> BoxFuture<'_, Result<JitResult, ScriptRuntimeError>>;
 
-    /// Unload and unregister one plugin.
+    /// 卸载并注销一个插件。
     fn unload_jit(&self, name: &str) -> BoxFuture<'_, Result<bool, ScriptRuntimeError>>;
 }
 
-/// Registry of concrete JIT runtimes.
+/// 具体 JIT 运行时的注册表。
 #[derive(Default)]
 pub struct JitRegistry {
     runtimes: BTreeMap<String, Arc<dyn JitRuntime>>,
 }
 
 impl JitRegistry {
-    /// Construct an empty registry.
+    /// 构造空注册表。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register one JIT interpreter.
+    /// 注册一个 JIT 解释器。
     pub fn register(&mut self, runtime: Arc<dyn JitRuntime>) -> Result<(), ScriptRuntimeError> {
         let descriptor = runtime.interpreter();
         if !descriptor.supports(ScriptMode::Jit) {
@@ -121,7 +119,7 @@ impl JitRegistry {
         Ok(())
     }
 
-    /// Model-visible descriptors in stable interpreter-id order.
+    /// 按稳定解释器 id 顺序返回模型可见描述。
     #[must_use]
     pub fn descriptors(&self) -> Vec<InterpreterDescriptor> {
         self.runtimes
@@ -130,13 +128,13 @@ impl JitRegistry {
             .collect()
     }
 
-    /// Load a plugin through the matching interpreter.
+    /// 通过匹配的解释器加载插件。
     pub async fn load(&self, request: JitRequest) -> Result<JitResult, ScriptRuntimeError> {
         let runtime = self.resolve(&request)?;
         runtime.load_jit(request).await
     }
 
-    /// Reload a plugin through the matching interpreter.
+    /// 通过匹配的解释器重载插件。
     pub async fn reload(
         &self,
         name: &str,
@@ -146,7 +144,7 @@ impl JitRegistry {
         runtime.reload_jit(name, request).await
     }
 
-    /// Unload a plugin from an explicit interpreter.
+    /// 从指定解释器卸载插件。
     pub async fn unload(&self, interpreter: &str, name: &str) -> Result<bool, ScriptRuntimeError> {
         let runtime = self
             .runtimes
@@ -155,7 +153,7 @@ impl JitRegistry {
         runtime.unload_jit(name).await
     }
 
-    /// Render model-facing interpreter choices.
+    /// 生成模型可读的解释器选项。
     #[must_use]
     pub fn describe_for_llm(&self) -> String {
         crate::codemode::describe_interpreters(&self.descriptors())
@@ -209,14 +207,14 @@ impl JitRegistry {
     }
 }
 
-/// Combined model-facing catalog of codemode and JIT interpreters.
+/// codemode 与 JIT 解释器合并后的模型可见目录。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptRuntimeCatalog {
-    /// Available interpreters, with mode support merged by interpreter id.
+    /// 可用解释器；相同 id 的可用模式会合并。
     pub interpreters: Vec<InterpreterDescriptor>,
 }
 
-/// Combined codemode/JIT dispatcher for hosts that expose both modes.
+/// 同时暴露 codemode 与 JIT 模式时使用的统一分发器。
 #[derive(Default)]
 pub struct ScriptRuntimeRouter {
     codemode: CodemodeRegistry,
@@ -224,13 +222,13 @@ pub struct ScriptRuntimeRouter {
 }
 
 impl ScriptRuntimeRouter {
-    /// Construct an empty router.
+    /// 构造空路由器。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register a codemode executor.
+    /// 注册 codemode 执行器。
     pub fn register_codemode(
         &mut self,
         executor: Arc<dyn crate::codemode::CodemodeExecutor>,
@@ -238,18 +236,18 @@ impl ScriptRuntimeRouter {
         self.codemode.register(executor)
     }
 
-    /// Register a JIT runtime.
+    /// 注册 JIT 运行时。
     pub fn register_jit(&mut self, runtime: Arc<dyn JitRuntime>) -> Result<(), ScriptRuntimeError> {
         self.jit.register(runtime)
     }
 
-    /// Combined model-facing catalog.
+    /// 合并后的模型可见目录。
     #[must_use]
     pub fn catalog(&self) -> ScriptRuntimeCatalog {
         ScriptRuntimeCatalog::from_registries(&self.codemode, &self.jit)
     }
 
-    /// Execute one codemode program.
+    /// 执行一段 codemode 程序。
     pub async fn execute_codemode(
         &self,
         request: crate::codemode::CodemodeRequest,
@@ -257,12 +255,12 @@ impl ScriptRuntimeRouter {
         self.codemode.execute(request).await
     }
 
-    /// Load one JIT plugin.
+    /// 加载一个 JIT 插件。
     pub async fn load_jit(&self, request: JitRequest) -> Result<JitResult, ScriptRuntimeError> {
         self.jit.load(request).await
     }
 
-    /// Reload one JIT plugin.
+    /// 重载一个 JIT 插件。
     pub async fn reload_jit(
         &self,
         name: &str,
@@ -271,7 +269,7 @@ impl ScriptRuntimeRouter {
         self.jit.reload(name, request).await
     }
 
-    /// Unload one JIT plugin.
+    /// 卸载一个 JIT 插件。
     pub async fn unload_jit(
         &self,
         interpreter: &str,
@@ -282,7 +280,7 @@ impl ScriptRuntimeRouter {
 }
 
 impl ScriptRuntimeCatalog {
-    /// Build a catalog from precomputed descriptors.
+    /// 根据预先计算的描述构造目录。
     #[must_use]
     pub fn from_interpreters(
         interpreters: impl IntoIterator<Item = InterpreterDescriptor>,
@@ -303,14 +301,13 @@ impl ScriptRuntimeCatalog {
         }
     }
 
-    /// Merge codemode and JIT registry advertisements into one model-facing
-    /// catalog.
+    /// 把 codemode 与 JIT 注册表声明的解释器合并为一个模型可见目录。
     #[must_use]
     pub fn from_registries(codemode: &CodemodeRegistry, jit: &JitRegistry) -> Self {
         Self::from_interpreters(codemode.descriptors().into_iter().chain(jit.descriptors()))
     }
 
-    /// Render interpreter, language and supported modes for an LLM prompt.
+    /// 为 LLM 提示词生成解释器、语言和支持模式说明。
     #[must_use]
     pub fn describe_for_llm(&self) -> String {
         crate::codemode::describe_interpreters(&self.interpreters)

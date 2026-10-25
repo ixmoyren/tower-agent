@@ -1,20 +1,17 @@
-//! Optional wasm sandbox infrastructure.
+//! 可选的 Wasm 沙箱基础设施。
 //!
-//! This module provides the interpreter-independent part of running a wasm
-//! component with Wasmtime:
+//! 本模块提供用 Wasmtime 运行 Wasm 组件时与解释器无关的公共部分：
 //!
-//! - [`SandboxEngine`] compiles a component and configures WASI, resource limits
-//!   and the Wasmtime JIT cache;
-//! - [`HostState`] is the per-instance WASI and memory-limit state;
-//! - [`Sandbox`] owns a store and a caller-defined component instance;
-//! - [`SandboxPool`] lazily creates the engine and pools instances for reuse.
+//! - [`SandboxEngine`] 编译组件并配置 WASI、资源限制和 Wasmtime JIT 缓存；
+//! - [`HostState`] 保存每个实例的 WASI 与内存限制状态；
+//! - [`Sandbox`] 拥有 store 和调用方定义的组件实例；
+//! - [`SandboxPool`] 惰性创建引擎并池化实例以便复用。
 //!
-//! Concrete interpreters such as codemode and monty still use `wasmtime`'s
-//! `bindgen!` bindings for their own WIT worlds. They use this module only for
-//! the shared sandbox infrastructure.
+//! codemode、monty 等具体解释器仍使用 `wasmtime` 的 `bindgen!` 为各自 WIT world
+//! 生成绑定，只复用本模块提供的共享沙箱基础设施。
 //!
-//! Sandboxing is a compile-time SDK feature, not a plugin capability. Enabling
-//! this feature does not reserve a plugin name or `sandbox.*` capability.
+//! 沙箱是编译期 SDK feature，不是插件能力。启用该 feature 不会保留插件名或
+//! `sandbox.*` 能力。
 
 mod engine;
 mod host;

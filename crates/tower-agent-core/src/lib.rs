@@ -2,7 +2,7 @@
 //!
 //! 只放「契约与类型」，不放编排实现：agent 请求/响应与流式事件契约、消息/事件类型、
 //! 工具边界、生命周期钩子层、typed 工具注册、错误与取消约定。有状态运行时（编排循环、
-//! 队列、事件总线）在 `agent`（将改名为 `tower-agent-runtime`）。
+//! 队列、事件总线）位于 `tower-agent-runtime`。
 
 mod error;
 mod event;

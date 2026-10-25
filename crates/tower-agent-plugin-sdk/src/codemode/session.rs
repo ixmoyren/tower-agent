@@ -1,29 +1,29 @@
-//! Engine-independent codemode session roots and mounts.
+//! 与解释器无关的 codemode 会话根与挂载。
 
 use std::path::{Path, PathBuf};
 
-/// Session root shape.
+/// 会话根形态。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionRoot {
-    /// A fresh temporary directory for one session.
+    /// 为单个会话创建的全新临时目录。
     Ephemeral,
-    /// A reusable directory shared across processes.
+    /// 可跨进程复用的目录。
     Persistent(PathBuf),
 }
 
-/// One host-directory mount exposed at a guest path.
+/// 暴露到 guest 路径的一个宿主目录挂载。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mount {
-    /// Host-side directory.
+    /// 宿主侧目录。
     pub host: PathBuf,
-    /// Guest path, for example `/work`.
+    /// guest 路径，例如 `/work`。
     pub guest: String,
-    /// Whether writes are rejected.
+    /// 是否拒绝写入。
     pub read_only: bool,
 }
 
 impl Mount {
-    /// Parse `<host>[:<guest>][:ro|rw]`; defaults to `/work` and read-only.
+    /// 解析 `<host>[:<guest>][:ro|rw]`；默认 guest 为 `/work` 且只读。
     pub fn parse(spec: &str) -> Result<Self, String> {
         let mut parts = spec.split(':');
         let host = parts
@@ -54,7 +54,7 @@ impl Mount {
         })
     }
 
-    /// Construct a read-only mount.
+    /// 构造只读挂载。
     #[must_use]
     pub fn read_only(host: impl Into<PathBuf>, guest: impl Into<String>) -> Self {
         Self {
@@ -64,7 +64,7 @@ impl Mount {
         }
     }
 
-    /// Construct a writable mount.
+    /// 构造可写挂载。
     #[must_use]
     pub fn read_write(host: impl Into<PathBuf>, guest: impl Into<String>) -> Self {
         Self {
@@ -75,19 +75,19 @@ impl Mount {
     }
 }
 
-/// Default directory for a named session.
+/// 指定名称会话的默认目录。
 #[must_use]
 pub fn default_session_dir(name: &str) -> Option<PathBuf> {
     sessions_root().map(|root| root.join(name))
 }
 
-/// Base directory for named sessions.
+/// 命名会话的根目录。
 #[must_use]
 pub fn sessions_root() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| sessions_root_in(&dir))
 }
 
-/// Named-session directory beneath an explicit config root.
+/// 显式配置根目录下的命名会话目录。
 #[must_use]
 pub fn sessions_root_in(config_root: &Path) -> PathBuf {
     config_root
@@ -96,7 +96,7 @@ pub fn sessions_root_in(config_root: &Path) -> PathBuf {
         .join("sessions")
 }
 
-/// Whether a session name is exactly one ordinary path component.
+/// 会话名是否恰好是一个普通路径组件。
 #[must_use]
 pub fn session_name_is_valid(name: &str) -> bool {
     !name.is_empty()
@@ -106,7 +106,7 @@ pub fn session_name_is_valid(name: &str) -> bool {
         && Path::new(name).components().count() == 1
 }
 
-/// List named-session directories in stable name order.
+/// 按稳定名称顺序列出命名会话目录。
 #[must_use]
 pub fn list_sessions_in(root: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -124,7 +124,7 @@ pub fn list_sessions_in(root: &Path) -> Vec<(String, PathBuf)> {
     sessions
 }
 
-/// Delete one named session and its artifacts.
+/// 删除一个命名会话及其产物。
 pub fn clear_session_in(root: &Path, name: &str) -> std::io::Result<bool> {
     if !session_name_is_valid(name) {
         return Err(std::io::Error::new(

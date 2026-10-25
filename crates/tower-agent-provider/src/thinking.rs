@@ -1,29 +1,29 @@
-//! Thinking levels shared by requests, assistant messages, and runtime state.
+//! 请求、assistant 消息与运行时状态共用的思考级别。
 
 use serde::{Deserialize, Serialize};
 
-/// pi `ThinkingLevel`.
+/// pi 的 `ThinkingLevel`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ThinkingLevel {
-    /// Lowest thinking budget.
+    /// 最低思考预算。
     Minimal,
-    /// Low thinking budget.
+    /// 较低思考预算。
     Low,
-    /// Medium thinking budget.
+    /// 中等思考预算。
     Medium,
-    /// High thinking budget.
+    /// 较高思考预算。
     High,
-    /// Very high thinking budget.
+    /// 很高思考预算。
     XHigh,
-    /// Highest thinking budget.
+    /// 最高思考预算。
     Max,
 }
 
-/// pi `ModelThinkingLevel` (`"off" | ThinkingLevel`).
+/// pi 的 `ModelThinkingLevel`（`"off" | ThinkingLevel`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModelThinkingLevel {
-    /// Thinking disabled.
+    /// 关闭思考。
     Off,
-    /// Use the selected thinking level.
+    /// 使用选定的思考级别。
     Level(ThinkingLevel),
 }

@@ -1,9 +1,8 @@
-//! Provider capability for plugin authors and hosts.
+//! 面向插件作者和宿主的 Provider 能力。
 //!
-//! A provider is not a special plugin kind. It is a normal static, dynamic, or
-//! JIT plugin that installs [`ProviderPlugin`] values into the generic
-//! [`PluginContext`] extension slot. This module owns the provider-specific
-//! adaptation while `tower-agent-plugin` remains domain-agnostic.
+//! Provider 不是特殊插件形态，而是把 [`ProviderPlugin`] 安装到通用
+//! [`PluginContext`] 扩展槽中的普通静态、动态或 JIT 插件。本模块负责
+//! Provider 专用适配，`tower-agent-plugin` 保持领域无关。
 
 #[cfg(feature = "dynamic")]
 pub mod dynamic;
@@ -17,17 +16,16 @@ use tower_agent_provider::ProviderPlugin;
 #[cfg(feature = "dynamic")]
 pub use dynamic::DynamicProviderPlugin;
 
-/// Register a [`ProviderPlugin`] as an independent static plugin.
+/// 将 [`ProviderPlugin`] 注册为独立静态插件。
 ///
-/// The plugin is named `provider.<id>` and provides the matching
-/// `provider.<id>` capability.
+/// 插件名为 `provider.<id>`，并提供同名的 `provider.<id>` 能力。
 pub struct ProviderPluginRegistration {
     plugin: Arc<dyn ProviderPlugin>,
     kind: PluginKind,
 }
 
 impl ProviderPluginRegistration {
-    /// Wrap a provider plugin as a static plugin.
+    /// 将 Provider 插件包装为静态插件。
     #[must_use]
     pub fn new(plugin: Arc<dyn ProviderPlugin>) -> Self {
         Self {
@@ -36,14 +34,14 @@ impl ProviderPluginRegistration {
         }
     }
 
-    /// Set the plugin kind used by registry resolution.
+    /// 设置注册表解析时使用的插件形态。
     #[must_use]
     pub fn with_kind(mut self, kind: PluginKind) -> Self {
         self.kind = kind;
         self
     }
 
-    /// Access the wrapped provider plugin.
+    /// 访问被包装的 Provider 插件。
     #[must_use]
     pub fn plugin(&self) -> &Arc<dyn ProviderPlugin> {
         &self.plugin

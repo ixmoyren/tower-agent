@@ -109,7 +109,7 @@ impl GrepTool {
             Ok(limit) => limit.unwrap_or(DEFAULT_LIMIT),
             Err(message) => return error_result(message),
         }
-        // pi: `Math.max(1, limit ?? DEFAULT_LIMIT)`
+        // pi 的实现：`Math.max(1, limit ?? DEFAULT_LIMIT)`
         .max(1);
 
         if cancelled(signal) {

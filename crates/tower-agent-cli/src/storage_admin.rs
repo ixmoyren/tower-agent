@@ -1,9 +1,7 @@
-//! CLI-side storage backend discovery, status, and in-process migration.
+//! CLI 侧存储后端发现、状态查询与进程内迁移。
 //!
-//! The selection is stored outside every backend in `storage.toml`. A switch
-//! builds one manager over all registered backends, copies a complete snapshot,
-//! verifies it, persists the new selection, and only then changes the active
-//! in-memory route.
+//! 后端选择保存在每个存储后端之外的 `storage.toml`。切换时会在全部已注册后端之上
+//! 构建一个管理器，复制并校验完整快照，持久化新选择，最后才切换内存中的活动路由。
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
@@ -19,13 +17,13 @@ use crate::{
     },
 };
 
-/// Run a storage management action with the CLI's default backend set.
+/// 使用 CLI 默认后端集合执行存储管理操作。
 pub fn run(runtime: &Runtime, action: &StorageAction) -> Result<String, StorageError> {
     let backends = default_backends(runtime)?;
     run_with_backends(runtime, backends, storage_control_path(), action)
 }
 
-/// Run a storage management action against explicitly discovered backends.
+/// 针对显式发现的后端执行存储管理操作。
 pub fn run_with_backends(
     runtime: &Runtime,
     backends: Vec<StorageBackendRegistration>,
@@ -49,7 +47,7 @@ pub fn run_with_backends(
     }
 }
 
-/// Open the default Turso backend and wrap it as a storage plugin registration.
+/// 打开默认 Turso 后端并包装为存储插件注册项。
 pub fn default_backends(
     runtime: &Runtime,
 ) -> Result<Vec<StorageBackendRegistration>, StorageError> {

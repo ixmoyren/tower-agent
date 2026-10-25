@@ -5,7 +5,8 @@
 [`docs/codemode.md`](../../docs/codemode.md) §3.5 / §4.1。
 
 名字里没有 sandbox： **它不是一个沙箱，而是一个被宿主调用的 wasm 工具**（沙箱是跑脚本的那个
-`wasm/rquickjs-sandbox`）。产物是 `dist/coreutils.wasm`，工具名 `coreutils`。
+`wasm/rquickjs-sandbox`）。产物是
+`crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`，工具名 `coreutils`。
 
 ## 接口与宿主契约
 
@@ -22,8 +23,9 @@
 `uucore::set_utility_is_second_arg()`），所以不用 `--argv0` 也能试：
 
 ```sh
-wasmtime run dist/coreutils.wasm sort /data/f.txt
-wasmtime run --argv0 cat --dir=$PWD:: dist/coreutils.wasm /data/f.txt   # 宿主那种形式
+wasmtime run ../../crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm sort /data/f.txt
+wasmtime run --argv0 cat --dir=$PWD:: \
+  ../../crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm /data/f.txt   # 宿主那种形式
 ```
 
 ## 重新生成
@@ -37,8 +39,8 @@ wasmtime run --argv0 cat --dir=$PWD:: dist/coreutils.wasm /data/f.txt   # 宿主
 代价是 **`wasm-opt` 处理不了组件**，体积只能靠 `[profile.release]`（`opt-level="z"` + `lto` +
 `strip`）压：裸构建 11 MB → **7.4 MB**。
 
-产物写到 `dist/coreutils.wasm`（`dist/` 与 `target/` 都不入库；内嵌还是随发行包一起放，留给
-宿主 crate 那一阶段决定）。
+产物写到 `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`，由宿主 crate 内嵌；
+`target/` 不入库。
 
 ## 命令清单（60）
 

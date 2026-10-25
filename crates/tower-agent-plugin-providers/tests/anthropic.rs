@@ -1,4 +1,4 @@
-//! Anthropic provider end-to-end tests.
+//! Anthropic Provider 端到端测试。
 
 #[path = "provider_support/mod.rs"]
 mod support;

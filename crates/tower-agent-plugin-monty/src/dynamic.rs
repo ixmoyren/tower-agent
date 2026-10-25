@@ -172,7 +172,7 @@ impl HostDispatch for ChannelHost {
         self.tx
             .send((function.to_string(), value, reply_tx))
             .map_err(|_| "mods host is gone".to_string())?;
-        // SAFETY（行为层面）：本方法运行在 `spawn_blocking` 线程上，阻塞是预期的。
+        // 安全说明（行为层面）：本方法运行在 `spawn_blocking` 线程上，阻塞是预期行为。
         reply_rx
             .blocking_recv()
             .map_err(|_| "mods host is gone".to_string())?

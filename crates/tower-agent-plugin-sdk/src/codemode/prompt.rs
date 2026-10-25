@@ -1,22 +1,22 @@
-//! Capability-derived prompts shared by codemode engines.
+//! codemode 解释器共用、由能力集生成的提示词。
 
 use std::{collections::BTreeSet, fmt::Write as _};
 
 use super::{Capability, CapabilitySurface, ScriptLanguage};
 
-/// How a path is exposed to a codemode script.
+/// 路径暴露给 codemode 脚本的访问方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptMountMode {
-    /// Reads are allowed, writes are rejected.
+    /// 允许读取，拒绝写入。
     ReadOnly,
-    /// Reads and writes are allowed.
+    /// 允许读取和写入。
     ReadWrite,
-    /// Writes stay in memory and do not reach the host path.
+    /// 写入保留在内存中，不会落到宿主路径。
     OverlayMemory,
 }
 
 impl PromptMountMode {
-    /// Human-readable description used in generated prompts.
+    /// 生成提示词中使用的可读说明。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -27,19 +27,19 @@ impl PromptMountMode {
     }
 }
 
-/// One guest path visible to a codemode script.
+/// codemode 脚本可见的一个 guest 路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptMount {
-    /// Path as seen by the script.
+    /// 脚本中看到的路径。
     pub guest_path: String,
-    /// Access mode for the mount.
+    /// 挂载的访问模式。
     pub mode: PromptMountMode,
-    /// Optional human-readable purpose, such as "workspace" or "session output".
+    /// 可选的可读用途说明，例如“工作区”或“会话输出”。
     pub description: Option<String>,
 }
 
 impl PromptMount {
-    /// Construct a read-only guest mount.
+    /// 构造只读 guest 挂载。
     #[must_use]
     pub fn read_only(guest_path: impl Into<String>) -> Self {
         Self {
@@ -49,7 +49,7 @@ impl PromptMount {
         }
     }
 
-    /// Construct a read-write guest mount.
+    /// 构造读写 guest 挂载。
     #[must_use]
     pub fn read_write(guest_path: impl Into<String>) -> Self {
         Self {
@@ -59,7 +59,7 @@ impl PromptMount {
         }
     }
 
-    /// Attach a human-readable purpose.
+    /// 附加可读用途说明。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
@@ -67,12 +67,12 @@ impl PromptMount {
     }
 }
 
-/// Resource limits visible to the model.
+/// 模型可见的资源限制。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptLimits {
-    /// Total wall-clock budget for one script run.
+    /// 一次脚本运行的总实际耗时预算。
     pub timeout_ms: u64,
-    /// Sandbox memory budget in bytes.
+    /// 沙箱内存预算，单位为字节。
     pub memory_bytes: u64,
 }
 
@@ -85,17 +85,17 @@ impl Default for PromptLimits {
     }
 }
 
-/// The two model-visible prompt fields for a codemode tool.
+/// codemode 工具的两个模型可见提示字段。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptDocument {
-    /// Short tool description.
+    /// 简短的工具描述。
     pub tool_description: String,
-    /// Full instructions.
+    /// 完整使用说明。
     pub instructions: String,
 }
 
 impl PromptDocument {
-    /// Render both fields as one reviewable Markdown document.
+    /// 将两个字段渲染为一份便于审阅的 Markdown 文档。
     #[must_use]
     pub fn render(&self) -> String {
         format!(
@@ -105,7 +105,7 @@ impl PromptDocument {
     }
 }
 
-/// Builds codemode prompts from the enabled capability set.
+/// 根据已启用能力集构建 codemode 提示词。
 #[derive(Debug, Clone)]
 pub struct PromptBuilder {
     language: ScriptLanguage,
@@ -115,7 +115,7 @@ pub struct PromptBuilder {
 }
 
 impl PromptBuilder {
-    /// Construct a builder from an explicit capability collection.
+    /// 使用显式能力集合构造构建器。
     #[must_use]
     pub fn new(
         language: ScriptLanguage,
@@ -131,7 +131,7 @@ impl PromptBuilder {
         }
     }
 
-    /// Construct a builder from a capability surface's enabled capabilities.
+    /// 使用能力面中已启用的能力构造构建器。
     #[must_use]
     pub fn from_surface(
         surface: &dyn CapabilitySurface,
@@ -142,13 +142,13 @@ impl PromptBuilder {
         Self::new(language, surface.capabilities(), mounts, limits)
     }
 
-    /// Enabled capabilities in stable order.
+    /// 按稳定顺序返回已启用能力。
     #[must_use]
     pub fn capabilities(&self) -> Vec<Capability> {
         self.capabilities.iter().copied().collect()
     }
 
-    /// Build the model-visible tool description and instructions.
+    /// 构建模型可见的工具描述和使用说明。
     #[must_use]
     pub fn build(&self) -> PromptDocument {
         PromptDocument {

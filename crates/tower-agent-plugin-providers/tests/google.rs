@@ -1,4 +1,4 @@
-//! Google Generative AI provider end-to-end tests.
+//! Google Generative AI Provider 端到端测试。
 
 #[path = "provider_support/mod.rs"]
 mod support;

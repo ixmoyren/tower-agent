@@ -185,20 +185,34 @@ ModelsRouterService
 
 ## 5. 分层与代码落点
 
-阶段 1 **直接采用 workspace**（见 Q4 决策）：按下面的模块边界拆 crate，各 crate 中相同的依赖统一提取到 `[workspace.dependencies]`，避免逐 crate 重复声明版本：
+当前采用 workspace 结构（见 Q4 决策）：按下面的模块边界拆 crate，共享依赖统一放在
+`[workspace.dependencies]`，避免逐 crate 重复声明版本：
 
 ```text
-protocol/   // 帧、CBOR 编解码、RPC envelope（对应 pi packages/protocol）
-ai/         // provider Service、Models 路由、认证/重试/超时 Layer；统一错误/PiError/BoxError/公共 Request/Response（对应 pi packages/ai）
-agent/      // Agent 编排、工具 Service、事件流（对应 pi packages/agent）
-ui/         // 前端无关 UI 会话后端（事件归约 / 命令 / 可序列化视图）
-tui/        // 终端渲染（对应 pi packages/tui，不使用 tower）
-tower-agent-cli/        // CLI 入口；bash/read/write/edit 等内置工具与扩展（对应 coding-agent）
+tower-agent-core/                 契约、消息/事件、工具边界与 Layer 扩展点
+tower-agent-runtime/              Agent 编排、队列、事件总线与 Service 适配
+tower-agent-provider/             Provider 协议、Models、HTTP/SSE
+tower-agent-plugin/               通用插件注册表、解析、生命周期与权限
+tower-agent-plugin-sdk/           插件作者 API 与可选能力 feature
+tower-agent-plugin-tools/         六个静态工具插件
+tower-agent-plugin-shell/         动态 shell 插件
+tower-agent-plugin-providers/     具体 Provider 插件
+tower-agent-plugin-ui/            前端无关 UI 后端
+tower-agent-plugin-rquickjs/      JavaScript codemode/JIT 实现
+tower-agent-plugin-monty/         Python 子集 codemode/JIT 实现
+tower-agent-plugin-turso/         默认 Turso 存储插件
+tower-agent-tui/                  ratatui 终端渲染
+tower-agent-protocol/             帧、CBOR 与 RPC 信封
+tower-agent-cli/                  CLI 宿主
+tower-agent/                      facade 与宿主装配层
 ```
 
-阶段 1 落成 `protocol` / `ai` / `agent` / `tui` / `tower-agent-cli` 五个 crate，拆分依据是上面的模块边界而不是文件数量；公共 `PiError` / `BoxError` / Request/Response 类型放在 `ai`，避免额外引入第 6 个 crate。后续如需可再细分，但不改变该依赖提取策略。 **`tower-agent-cli` 是唯一的可执行入口**（`crates/tower-agent-cli/src/main.rs`），其余四个 crate 都是纯库。
+拆分依据是模块边界而不是文件数量。Provider 错误与公共请求/响应类型位于
+`tower-agent-provider`；Agent 契约位于 `tower-agent-core`。**`tower-agent-cli` 是唯一的
+可执行入口**（`crates/tower-agent-cli/src/main.rs`），其余 crate 都是纯库。
 
-当前进度：workspace 骨架已建立，`ai`（第一个移植单元 + 真实 provider）、`agent`（第 4.i 步）、`tower-agent-cli`（第 4.ii 步内置工具 + 第 4.iv 步会话入口）、`tui`（第 4.iii 步终端 UI）与 `protocol`（帧 / CBOR / RPC 信封）五个 crate 全部落地。
+上述 crate 均已落地；具体装配与 feature 关系以各 crate 的 `Cargo.toml` 和
+[`tower-agent-architecture.md`](./tower-agent-architecture.md) 为准。
 
 本轮把 tower 面扩展为：
 

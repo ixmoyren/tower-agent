@@ -55,16 +55,16 @@ pub struct AbiCapability {
     pub version: AbiVersion,
 }
 
-/// Optional model-facing metadata for a dynamic tool.
+/// 动态工具可选的模型可见元数据。
 #[stabby::stabby]
 pub struct AbiToolDescriptor {
-    /// Tool name.
+    /// 工具名。
     pub name: AbiString,
-    /// Model-facing purpose.
+    /// 面向模型的用途说明。
     pub description: AbiString,
-    /// JSON Schema for arguments.
+    /// 参数的 JSON Schema。
     pub parameters_json: AbiString,
-    /// JSON Schema for structured output; empty means no schema.
+    /// 结构化输出的 JSON Schema；空字符串表示未声明 schema。
     pub output_schema_json: AbiString,
 }
 
@@ -79,7 +79,7 @@ pub struct AbiManifest {
     pub sdk_abi: AbiVersion,
     /// 提供的能力。
     pub provides: AbiVec<AbiCapability>,
-    /// Model-facing metadata for tools provided by this plugin.
+    /// 该插件提供的工具的模型可见元数据。
     pub tool_descriptors: AbiVec<AbiToolDescriptor>,
 }
 
@@ -414,7 +414,7 @@ extern "C" fn host_call_dispatch(
     if ctx.is_null() || request_ptr.is_null() {
         return AbiBuffer::empty();
     }
-    // SAFETY: ctx 由 `LoadedPlugin` 持有，指向 `Box<Arc<dyn HostDispatch>>`。
+    // 安全：ctx 由 `LoadedPlugin` 持有，指向 `Box<Arc<dyn HostDispatch>>`。
     let host = unsafe { &*(ctx as *const std::sync::Arc<dyn HostDispatch>) };
     let bytes = unsafe { std::slice::from_raw_parts(request_ptr, request_len) };
     let reply = match rkyv::access::<<AbiHostCall as rkyv::Archive>::Archived, rkyv::rancor::Error>(
@@ -529,7 +529,7 @@ impl LoadedPlugin {
         };
         if !(vtable.init)(&*host_vtable as *const HostVTable) {
             if !host_ctx.is_null() {
-                // SAFETY: 刚由 `Box::into_raw` 创建，尚未交给任何结构。
+                // 安全：刚由 `Box::into_raw` 创建，尚未交给任何结构。
                 unsafe { drop(Box::from_raw(host_ctx)) };
             }
             return Err(PluginError::Load {
@@ -556,13 +556,13 @@ impl LoadedPlugin {
         &self.manifest
     }
 
-    /// Model-facing descriptors exported by the plugin.
+    /// 插件导出的模型可见工具描述。
     #[must_use]
     pub fn tool_descriptors(&self) -> &[ToolDescriptor] {
         &self.manifest.tool_descriptors
     }
 
-    /// Look up metadata for one provided tool.
+    /// 查找指定工具的元数据。
     #[must_use]
     pub fn tool_descriptor(&self, name: &str) -> Option<&ToolDescriptor> {
         self.manifest
@@ -593,7 +593,7 @@ impl LoadedPlugin {
                 message: "plugin returned an empty buffer".into(),
             });
         }
-        // SAFETY: 插件保证缓冲在本次调用返回后仍可读到下一次调用。
+        // 安全：插件保证缓冲在本次调用返回后仍可读到下一次调用。
         let bytes = unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) };
         let mut out = rkyv::util::AlignedVec::with_capacity(bytes.len());
         out.extend_from_slice(bytes);
@@ -672,14 +672,14 @@ impl Drop for LoadedPlugin {
         let _ = &self.host_vtable;
         let _ = &self.library;
         if !self.host_ctx.is_null() {
-            // SAFETY: 由 `load` 用 `Box::into_raw` 创建，且只在这里释放一次。
+            // 安全：由 `load` 用 `Box::into_raw` 创建，且只在这里释放一次。
             unsafe { drop(Box::from_raw(self.host_ctx)) };
             self.host_ctx = std::ptr::null_mut();
         }
     }
 }
 
-// SAFETY: `host_ctx` 指向 `Box<Arc<dyn HostDispatch>>`；`Arc<dyn HostDispatch>` 是
+// 安全：`host_ctx` 指向 `Box<Arc<dyn HostDispatch>>`；`Arc<dyn HostDispatch>` 是
 // `Send + Sync`，指针本身只在插件回调里解引用，且 `LoadedPlugin` 拥有它的生命周期。
 #[allow(unsafe_code)]
 unsafe impl Send for LoadedPlugin {}
@@ -728,7 +728,7 @@ mod tests {
             }
             ArchivedAbiHostResult::Err(message) => panic!("unexpected error: {message}"),
         }
-        // SAFETY: 由本测试创建，且只释放一次。
+        // 安全：由本测试创建，且只释放一次。
         unsafe { drop(Box::from_raw(ctx as *mut Arc<dyn HostDispatch>)) };
     }
 

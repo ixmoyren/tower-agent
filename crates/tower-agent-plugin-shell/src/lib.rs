@@ -1,8 +1,7 @@
-//! Dynamic `tool.shell` plugin.
+//! 动态 `tool.shell` 插件。
 //!
-//! The public model declaration and the synchronous dynamic-plugin ABI live
-//! here. The shell implementation owns a dedicated Tokio runtime and shares
-//! the persistent brush session across calls.
+//! 本模块实现模型可见声明和同步动态插件 ABI。shell 实现拥有独立的 Tokio 运行时，
+//! 并在多次调用之间复用持久 brush 会话。
 
 mod shell;
 

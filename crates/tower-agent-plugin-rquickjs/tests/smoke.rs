@@ -119,7 +119,7 @@ fn mv_needs_a_coherent_root() {
 }
 
 #[test]
-fn unknown_command_reports_127() {
+fn unknown_command_reports_failure() {
     on_big_stack(|| {
         let (_dir, host) = host_with(&[]);
         let out = host
@@ -129,7 +129,8 @@ fn unknown_command_reports_127() {
             )
             .expect("run");
         let value = out.value.unwrap_or_default();
-        assert!(value.contains(r#""code":127"#), "got {value}");
+        // wasi:cli/run 只区分成功与失败，未知命令因此表现为退出码 1。
+        assert!(value.contains(r#""code":1"#), "got {value}");
         assert!(value.contains("unknown utility"), "got {value}");
     });
 }

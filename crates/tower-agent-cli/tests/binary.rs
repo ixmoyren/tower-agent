@@ -135,8 +135,8 @@ async fn codemode_export_import_commands_round_trip_through_the_database() {
         .expect("write script");
     storage.flush().await.expect("flush");
     drop(storage);
-    // Turso's background writer owns a short-lived connection; let it observe the
-    // closed queue before the CLI opens the same database.
+    // Turso 后台写线程持有一个短生命周期连接；等待它观察到队列关闭，再让 CLI
+    // 打开同一个数据库。
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     let output = cli_at(&storage_arg, work.path())

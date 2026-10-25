@@ -1,4 +1,4 @@
-//! Storage contracts exposed by the plugin SDK's optional `storage` feature.
+//! 插件 SDK 的可选 `storage` feature 对外提供的存储契约。
 //!
 //! 把「配置 / provider 凭据 / 会话 / 历史 / 记忆 / 脚本」抽成宿主无关的接口。
 //!
@@ -353,45 +353,45 @@ pub trait MemoryStore: Send + Sync + 'static {
     fn forget(&self, id: &str) -> StorageFuture<'_, ()>;
 }
 
-/// One scoped configuration value in a storage snapshot.
+/// 存储快照中的一个带作用域配置值。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigRecord {
-    /// Configuration scope.
+    /// 配置作用域。
     pub scope: ConfigScope,
-    /// Configuration key.
+    /// 配置键。
     pub key: String,
-    /// JSON value.
+    /// JSON 值。
     pub value: Value,
 }
 
-/// A session and its complete transcript.
+/// 一个会话及其完整 transcript。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
-    /// Session metadata.
+    /// 会话元数据。
     pub record: SessionRecord,
-    /// Ordered transcript.
+    /// 有序 transcript。
     pub messages: Vec<AgentMessage>,
 }
 
-/// Complete engine-independent storage snapshot used for backend migration.
+/// 用于后端迁移的完整存储快照，与解释器无关。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StorageSnapshot {
-    /// Format version, currently `1`.
+    /// 格式版本，当前为 `1`。
     #[serde(default = "snapshot_format_version")]
     pub format_version: u32,
-    /// Configuration values.
+    /// 配置值。
     #[serde(default)]
     pub config: Vec<ConfigRecord>,
-    /// Provider credentials.
+    /// Provider 凭据。
     #[serde(default)]
     pub credentials: Vec<ProviderCredential>,
-    /// Sessions with transcripts.
+    /// 带 transcript 的会话。
     #[serde(default)]
     pub sessions: Vec<SessionSnapshot>,
-    /// Long-term memories.
+    /// 长期记忆。
     #[serde(default)]
     pub memories: Vec<MemoryRecord>,
-    /// Codemode scripts.
+    /// codemode 脚本。
     #[serde(default)]
     pub scripts: Vec<ScriptRecord>,
 }
@@ -401,7 +401,7 @@ const fn snapshot_format_version() -> u32 {
 }
 
 impl StorageSnapshot {
-    /// Whether every data domain is empty.
+    /// 所有数据域是否都为空。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.config.is_empty()
@@ -411,7 +411,7 @@ impl StorageSnapshot {
             && self.scripts.is_empty()
     }
 
-    /// Sort all collections into a stable order for equality checks.
+    /// 将全部集合排序为稳定顺序，以便进行相等性比较。
     pub fn normalize(&mut self) {
         self.format_version = snapshot_format_version();
         self.config
@@ -427,14 +427,14 @@ impl StorageSnapshot {
     }
 }
 
-/// Maintenance operations required for a switchable storage backend.
+/// 可切换存储后端需要提供的维护操作。
 pub trait StorageMaintenance:
     ConfigStore + ProviderStore + SessionStore + HistoryStore + MemoryStore + ScriptStore
 {
-    /// Wait until all currently accepted writes are durable.
+    /// 等待当前已接受的写入全部持久化。
     fn flush(&self) -> StorageFuture<'_, ()>;
 
-    /// Export a complete consistent snapshot.
+    /// 导出一份完整且一致的快照。
     fn export_snapshot(&self) -> StorageFuture<'_, StorageSnapshot> {
         Box::pin(async move {
             let mut config = Vec::new();
@@ -474,7 +474,7 @@ pub trait StorageMaintenance:
         })
     }
 
-    /// Import a snapshot and flush the target before returning.
+    /// 导入快照，并在返回前刷新目标后端。
     fn import_snapshot(&self, snapshot: StorageSnapshot) -> StorageFuture<'_, ()> {
         Box::pin(async move {
             if snapshot.format_version != snapshot_format_version() {
@@ -505,7 +505,7 @@ pub trait StorageMaintenance:
         })
     }
 
-    /// Remove all records from this backend.
+    /// 删除该后端的全部记录。
     fn clear_all(&self) -> StorageFuture<'_, ()> {
         Box::pin(async move {
             for scope in self.list_config_scopes().await? {
@@ -574,7 +574,7 @@ impl StoragePlugin {
         Arc::clone(&self.backend)
     }
 
-    /// Backend descriptor registered into the host context.
+    /// 注册到宿主上下文的后端描述。
     #[must_use]
     pub fn registration(&self) -> StorageBackendRegistration {
         StorageBackendRegistration {
@@ -600,14 +600,14 @@ impl StaticPlugin for StoragePlugin {
     }
 }
 
-/// A storage implementation contributed by a plugin.
+/// 插件贡献的存储实现。
 #[derive(Clone)]
 pub struct StorageBackendRegistration {
-    /// Stable backend/plugin name.
+    /// 稳定的后端与插件名称。
     pub name: String,
-    /// Backend version.
+    /// 后端版本。
     pub version: Version,
-    /// Storage implementation.
+    /// 存储实现。
     pub storage: Arc<dyn Storage>,
 }
 
@@ -617,19 +617,17 @@ struct StorageManagerState {
     enabled: BTreeSet<String>,
 }
 
-/// Runtime owner of multiple registered storage backends.
+/// 多个已注册存储后端的运行时管理者。
 ///
-/// Exactly one backend receives all storage operations. Switching takes an
-/// exclusive lock, so no operation can read or write while the snapshot is
-/// copied. The active pointer changes only after target import and verification
-/// succeed, which provides automatic rollback on failure.
+/// 同一时刻只有一个后端接收全部存储操作。切换时持有独占锁，复制快照期间没有操作
+/// 可以读写；只有目标导入和校验都成功后才会切换活动指针，因此失败时会自动回滚。
 pub struct StorageManager {
     backends: BTreeMap<String, StorageBackendRegistration>,
     state: tokio::sync::RwLock<StorageManagerState>,
 }
 
 impl StorageManager {
-    /// Build a manager and select one active backend.
+    /// 构建管理器并选择一个活动后端。
     pub fn new(
         backends: impl IntoIterator<Item = StorageBackendRegistration>,
         active: impl Into<String>,
@@ -657,25 +655,25 @@ impl StorageManager {
         })
     }
 
-    /// Registered backend names in stable order.
+    /// 按稳定顺序返回已注册后端名称。
     pub async fn backend_names(&self) -> Vec<String> {
         let state = self.state.read().await;
         state.enabled.iter().cloned().collect()
     }
 
-    /// Current active backend.
+    /// 当前活动后端。
     pub async fn active_backend(&self) -> String {
         self.state.read().await.active.clone()
     }
 
-    /// Export the complete active backend snapshot.
+    /// 导出活动后端的完整快照。
     pub async fn snapshot(&self) -> StorageResult<StorageSnapshot> {
         let state = self.state.read().await;
         let backend = self.backend(&state, &state.active)?;
         backend.export_snapshot().await
     }
 
-    /// Mark a backend enabled or disabled.
+    /// 启用或停用指定后端。
     pub async fn set_backend_enabled(&self, name: &str, enabled: bool) -> StorageResult<()> {
         let mut state = self.state.write().await;
         if !self.backends.contains_key(name) {
@@ -694,10 +692,10 @@ impl StorageManager {
         Ok(())
     }
 
-    /// Switch to another backend through a full snapshot copy and verification.
+    /// 通过完整快照复制与校验切换到另一个后端。
     ///
-    /// `persist_selection` is called only after the target has been populated
-    /// and verified. If it fails, the active backend remains unchanged.
+    /// 只有目标写入并校验成功后才调用 `persist_selection`。该步骤失败时，活动后端
+    /// 保持不变。
     pub async fn switch_to_with<F>(&self, target: &str, persist_selection: F) -> StorageResult<()>
     where
         F: FnOnce(&str) -> StorageResult<()> + Send,
@@ -741,8 +739,7 @@ impl StorageManager {
 
         state.switching = None;
         if result.is_err() && staging_started {
-            // Best effort: the active route has already rolled back; cleaning
-            // staging prevents a failed target from blocking a later retry.
+            // 尽力清理：活动路由已经回滚；清理暂存数据可避免失败目标阻塞后续重试。
             let _ = target_backend.clear_all().await;
         }
         match result {
@@ -754,7 +751,7 @@ impl StorageManager {
         }
     }
 
-    /// Switch without persisting an external selection file.
+    /// 切换后端但不持久化外部选择文件。
     pub async fn switch_to(&self, target: &str) -> StorageResult<()> {
         self.switch_to_with(target, |_| Ok(())).await
     }

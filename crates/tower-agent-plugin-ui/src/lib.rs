@@ -1,18 +1,16 @@
-//! Frontend-neutral UI backend for tower-agent.
+//! tower-agent 的前端无关 UI 后端。
 //!
-//! This crate owns the agent-facing half of an interactive frontend:
+//! 本 crate 负责交互式前端中面向 agent 的那一半：
 //!
-//! - [`UiModel`] folds [`AgentEvent`]s into a transcript view model.
-//! - [`AgentUi`] applies events, executes slash commands, and turns editor text
-//!   into an action for the host (`submit`, `handled`, or `quit`).
-//! - [`CommandHost`] is the small synchronous session-control port implemented
-//!   by a CLI, GUI, or server host.
-//! - [`AgentUi`] also implements [`StaticPlugin`], so frontends can register the
-//!   same state reducer as a tower-agent plugin.
+//! - [`UiModel`] 将 [`AgentEvent`] 归约为 transcript 视图模型。
+//! - [`AgentUi`] 应用事件、执行斜杠命令，并把编辑器文本转换为宿主动作
+//!   （`submit`、`handled` 或 `quit`）。
+//! - [`CommandHost`] 是由 CLI、GUI 或服务端宿主实现的轻量同步会话控制端口。
+//! - [`AgentUi`] 同时实现 [`StaticPlugin`]，因此前端可以把同一状态归约器注册为
+//!   tower-agent 插件。
 //!
-//! It deliberately has no rendering dependency. `tower-agent-tui` consumes this
-//! crate for terminal rendering, while GUI and axum hosts can use it directly to
-//! obtain snapshots or serialize [`UiModel`] as JSON.
+//! 本 crate 刻意不依赖渲染库。`tower-agent-tui` 消费它完成终端渲染；GUI 和 axum
+//! 宿主可以直接用它获取快照，或将 [`UiModel`] 序列化为 JSON。
 
 pub mod command;
 pub mod controller;

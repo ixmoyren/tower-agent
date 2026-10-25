@@ -37,20 +37,19 @@ impl fmt::Display for PluginKind {
     }
 }
 
-/// Model-facing metadata declared by a dynamically loaded tool.
+/// 动态加载工具声明的模型可见元数据。
 ///
-/// Schemas stay as JSON strings so the core plugin model has no optional
-/// `serde_json` dependency. The dynamic loader validates them before calling
-/// the plugin.
+/// Schema 保持为 JSON 字符串，使核心插件模型无需承担可选的 `serde_json` 依赖。
+/// 动态加载器会在调用插件前验证这些 Schema。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDescriptor {
-    /// Tool name.
+    /// 工具名。
     pub name: String,
-    /// Model-facing purpose.
+    /// 面向模型的用途说明。
     pub description: String,
-    /// JSON Schema for tool arguments.
+    /// 工具参数的 JSON Schema。
     pub parameters_json: String,
-    /// Optional JSON Schema for structured output.
+    /// 可选的结构化输出 JSON Schema。
     pub output_schema_json: Option<String>,
 }
 
@@ -246,7 +245,7 @@ pub struct PluginManifest {
     pub sdk_abi: Version,
     /// 提供的能力。
     pub provides: Vec<ProvidedCapability>,
-    /// Model-facing declarations for provided tools.
+    /// 提供给模型的工具声明。
     pub tool_descriptors: Vec<ToolDescriptor>,
     /// 依赖的能力。
     pub requires: Vec<Dependency>,

@@ -21,9 +21,9 @@ pub enum ConfigScopeArg {
 /// 进程级默认 codemode 引擎。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum CodemodeEngineArg {
-    /// monty Python-subset engine.
+    /// monty Python 子集解释器。
     Monty,
-    /// rquickjs JavaScript engine.
+    /// rquickjs JavaScript 解释器。
     Js,
 }
 

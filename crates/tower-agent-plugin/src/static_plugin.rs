@@ -33,11 +33,11 @@ struct PluginExtensionEntry {
     source: Option<(PluginId, PluginKind)>,
 }
 
-/// A typed, type-erased plugin contribution.
+/// 一项带类型信息、运行时擦除具体类型的插件贡献。
 pub struct PluginExtensionRef<'a, T> {
-    /// The contributed value.
+    /// 插件贡献的值。
     pub value: &'a T,
-    /// Plugin that contributed the value.
+    /// 贡献该值的插件。
     pub source: Option<&'a (PluginId, PluginKind)>,
 }
 
@@ -98,10 +98,10 @@ impl PluginContext {
         self.event_handlers.push(handler);
     }
 
-    /// Register a typed, type-erased contribution for an upper assembly layer.
+    /// 为上层装配器登记一项带类型信息、运行时擦除具体类型的贡献。
     ///
-    /// The plugin host deliberately does not know concrete extension domains.
-    /// Consumers retrieve their own type with [`Self::extensions`].
+    /// 通用插件宿主有意不感知具体扩展领域；消费者通过 [`Self::extensions`]
+    /// 按自己的类型读取贡献。
     pub fn register_extension<T>(&mut self, value: T)
     where
         T: Any + Send + Sync,
@@ -131,7 +131,7 @@ impl PluginContext {
         &self.event_handlers
     }
 
-    /// Typed contributions registered by plugins.
+    /// 插件登记的带类型贡献。
     pub fn extensions<T>(&self) -> impl Iterator<Item = PluginExtensionRef<'_, T>>
     where
         T: Any + Send + Sync,

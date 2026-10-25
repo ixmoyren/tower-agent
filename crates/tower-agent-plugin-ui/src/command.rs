@@ -173,7 +173,7 @@ pub fn hotkeys() -> &'static [&'static str] {
     ]
 }
 
-/// Session capabilities needed by slash commands; implemented by the host.
+/// 斜杠命令所需的会话能力，由宿主实现。
 ///
 /// 命令在 TUI 的事件循环里**同步**执行，只做本地状态修改（不联网、不跑模型）：
 /// 需要异步长任务的 pi 命令（`/export`、`/resume`…）在本移植版里尚未实现；

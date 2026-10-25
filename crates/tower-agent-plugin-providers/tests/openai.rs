@@ -1,4 +1,4 @@
-//! OpenAI Chat Completions provider end-to-end tests.
+//! OpenAI Chat Completions Provider 端到端测试。
 
 #[path = "provider_support/mod.rs"]
 mod support;

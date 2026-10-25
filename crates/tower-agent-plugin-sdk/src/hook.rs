@@ -1,4 +1,4 @@
-//! Async tool hooks built on the runtime `tool_call` / `tool_result` layers.
+//! 基于运行时 `tool_call` / `tool_result` 层实现的异步工具 Hook。
 
 use std::future::Future;
 
@@ -8,17 +8,17 @@ use tower_agent_runtime::{
     ToolCallRequest,
 };
 
-/// Marker for an execution-before (`tool_call`) hook.
+/// 执行前（`tool_call`）Hook 的标记类型。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ToolCall;
 
-/// Marker for an execution-after (`tool_result`) hook.
+/// 执行后（`tool_result`）Hook 的标记类型。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ToolResult;
 
-/// Registration contract for [`on`].
+/// [`on`] 的注册契约。
 pub trait HookEvent<F, Fut> {
-    /// Convert an async handler into a runtime-compatible tool layer.
+    /// 将异步处理器转换为运行时可用的工具层。
     fn layer(handler: F) -> Box<dyn ToolLayer>;
 }
 
@@ -42,7 +42,7 @@ where
     }
 }
 
-/// Register an async hook for a runtime tool event.
+/// 为运行时工具事件注册异步 Hook。
 ///
 /// ```ignore
 /// let layer = on(ToolCall, |request| async move {
@@ -57,7 +57,7 @@ where
     E::layer(handler)
 }
 
-/// Convenience alias for [`on`] with [`ToolCall`].
+/// 使用 [`ToolCall`] 调用 [`on`] 的便捷别名。
 pub fn on_tool_call<F, Fut>(handler: F) -> Box<dyn ToolLayer>
 where
     ToolCall: HookEvent<F, Fut>,
@@ -65,7 +65,7 @@ where
     on(ToolCall, handler)
 }
 
-/// Convenience alias for [`on`] with [`ToolResult`].
+/// 使用 [`ToolResult`] 调用 [`on`] 的便捷别名。
 pub fn on_tool_result<F, Fut>(handler: F) -> Box<dyn ToolLayer>
 where
     ToolResult: HookEvent<F, Fut>,

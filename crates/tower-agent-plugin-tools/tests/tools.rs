@@ -266,7 +266,7 @@ async fn write_then_read_round_trips_and_creates_parents() {
 #[tokio::test]
 async fn read_attaches_images_with_base64_data() {
     let dir = tempfile::tempdir().expect("temp dir");
-    // Minimum bytes that pi's PNG sniff accepts: signature + IHDR chunk, not animated.
+    // pi 的 PNG 探测接受的最小字节：签名 + IHDR 块，且不是动画。
     let mut png = Vec::new();
     png.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
     png.extend_from_slice(&[0, 0, 0, 13]);
@@ -289,7 +289,7 @@ async fn read_attaches_images_with_base64_data() {
         })
         .expect("an image content block");
     assert_eq!(image.mime_type, "image/png");
-    // No circular check: every PNG starts with the well-known base64 prefix.
+    // 不做循环检查：每个 PNG 都以已知的 base64 前缀开头。
     assert!(image.data.starts_with("iVBORw0KGgo"), "got: {}", image.data);
     assert_eq!(
         base64::engine::general_purpose::STANDARD

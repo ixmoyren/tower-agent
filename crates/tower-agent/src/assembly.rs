@@ -39,16 +39,16 @@ pub struct HostPlugins {
     codemode: Option<CodemodeSetup>,
 }
 
-/// Result of resolving and installing the host plugin set.
+/// 解析并安装宿主插件集合后的结果。
 pub struct HostAssembly {
-    /// Installed tools.
+    /// 已安装工具。
     pub tools: Vec<AgentTool>,
-    /// Installed provider plugins.
+    /// 已安装 Provider 插件。
     pub providers: ProviderRegistry,
-    /// Storage backends contributed by installed plugins.
+    /// 已安装插件贡献的存储后端。
     #[cfg(feature = "storage-turso")]
     pub storage_backends: Vec<tower_agent_plugin_sdk::storage::StorageBackendRegistration>,
-    /// Combined codemode/JIT interpreter catalog exposed to the model.
+    /// 暴露给模型的 codemode/JIT 合并解释器目录。
     #[cfg(feature = "jit")]
     pub script_catalog: ScriptRuntimeCatalog,
 }
@@ -72,7 +72,7 @@ impl HostPlugins {
         }
     }
 
-    /// Interpreter catalog advertised to the model.
+    /// 向模型声明的解释器目录。
     #[cfg(feature = "jit")]
     #[must_use]
     pub fn script_catalog(&self) -> ScriptRuntimeCatalog {
@@ -109,13 +109,13 @@ impl HostPlugins {
         self
     }
 
-    /// Register one provider plugin through the generic plugin host.
+    /// 通过通用插件宿主注册一个 Provider 插件。
     #[must_use]
     pub fn with_provider(self, plugin: Arc<dyn ProviderPlugin>) -> Self {
         self.with_provider_kind(plugin, PluginKind::Static)
     }
 
-    /// Register one provider plugin with an explicit plugin kind.
+    /// 使用显式插件形态注册一个 Provider 插件。
     #[must_use]
     pub fn with_provider_kind(mut self, plugin: Arc<dyn ProviderPlugin>, kind: PluginKind) -> Self {
         let descriptor = plugin.descriptor();
@@ -168,7 +168,7 @@ impl HostPlugins {
         Ok(self.assemble()?.tools)
     }
 
-    /// Resolve and install the host plugin set.
+    /// 解析并安装宿主插件集合。
     pub fn assemble(self) -> Result<HostAssembly, PluginError> {
         #[cfg(feature = "jit")]
         let script_catalog = self.script_catalog();
@@ -195,7 +195,7 @@ impl HostPlugins {
         })
     }
 
-    /// Assemble and return only the provider registry.
+    /// 装配并只返回 Provider 注册表。
     pub fn providers(self) -> Result<ProviderRegistry, PluginError> {
         Ok(self.assemble()?.providers)
     }

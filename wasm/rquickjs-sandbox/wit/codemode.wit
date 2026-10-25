@@ -17,9 +17,9 @@ interface host {
   record tool-descriptor {
     name: string,
     description: string,
-    /// JSON Schema encoded as a JSON string.
+    /// 编码为 JSON 字符串的 JSON Schema。
     parameters: string,
-    /// Optional JSON Schema encoded as a JSON string.
+    /// 编码为 JSON 字符串的可选 JSON Schema。
     output-schema: option<string>,
   }
   record tool-registration {

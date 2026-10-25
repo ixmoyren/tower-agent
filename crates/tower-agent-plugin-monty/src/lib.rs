@@ -697,7 +697,7 @@ def shout(args):
         assert!(records[0].enabled);
         drop(first);
 
-        // A fresh process/manager restores the enabled script from storage.
+        // 新进程或新管理器会从存储恢复已启用脚本。
         let second = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
         second.set_script_store(storage.clone(), project);
         assert_eq!(second.load_persisted().await, 1, "应加载一个持久化脚本");

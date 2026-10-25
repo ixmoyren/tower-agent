@@ -1,7 +1,7 @@
 # monty-sandbox (wasm component)
 
-把 [monty](https://crates.io/crates/monty) 解释器编译成一个 wasm 组件，供
-`tower-agent-plugin-monty` 用 wasmtime 在沙箱里执行 AI 生成的 mods 代码。
+把 [monty](https://crates.io/crates/monty) 解释器编译成一个 Wasm 组件，供
+`tower-agent-plugin-monty` 用 Wasmtime 在沙箱里执行 AI 生成的 codemode 程序和 JIT 插件。
 
 ## 接口
 

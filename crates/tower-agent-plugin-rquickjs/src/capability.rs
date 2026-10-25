@@ -1,4 +1,4 @@
-//! Shared capability-surface adapter backed by the coreutils command service.
+//! 以 coreutils 命令服务为后端的共享能力面适配器。
 
 use std::{path::Path, sync::Arc};
 
@@ -14,11 +14,10 @@ use crate::{
     component::tower_agent::codemode::host::{ExecOpts, ExecResult},
 };
 
-/// The shared capability surface implemented by the codemode host.
+/// codemode 宿主实现的共享能力面。
 ///
-/// This adapter currently exposes the `exec` capability. The remaining methods
-/// are present because both script engines share one object-safe contract; they
-/// fail closed until the corresponding host capability is wired.
+/// 当前适配器只暴露 `exec` 能力。其余方法存在是因为两个脚本解释器共享同一份
+/// 对象安全契约；在接入对应宿主能力前，它们会安全失败。
 pub struct ExecCapabilitySurface {
     exec: Arc<ExecService>,
     permissions: ScriptPermissions,
@@ -26,11 +25,10 @@ pub struct ExecCapabilitySurface {
 }
 
 impl ExecCapabilitySurface {
-    /// Build an `exec` surface over a codemode session root and mount table.
+    /// 基于 codemode 会话根和挂载表构建 `exec` 能力面。
     ///
-    /// An ephemeral session owns its temporary directory for as long as the
-    /// surface lives. Command stdout/stderr are decoded as UTF-8 when returned
-    /// through the shared JSON capability contract.
+    /// 临时会话在能力面存活期间持有其临时目录。命令 stdout/stderr 通过共享 JSON
+    /// 能力契约返回时按 UTF-8 解码。
     pub fn new(session: SessionRoot, mounts: Vec<Mount>) -> Result<Self, CodemodeError> {
         let (root, owner) = match session {
             SessionRoot::Ephemeral => {
@@ -59,7 +57,7 @@ impl ExecCapabilitySurface {
         })
     }
 
-    /// Session root mapped to guest `/`.
+    /// 映射为 guest `/` 的会话根。
     #[must_use]
     pub fn root(&self) -> &Path {
         self.exec.root()

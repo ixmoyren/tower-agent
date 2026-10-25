@@ -1,9 +1,8 @@
-//! Frontend-neutral view model: fold [`tower_agent_runtime::AgentEvent`] into a
-//! renderable transcript.
+//! 前端无关的视图模型：将 [`tower_agent_runtime::AgentEvent`] 归约为可渲染的
+//! transcript。
 //!
-//! Frontends render [`UiModel`]; event folding happens only in [`UiModel::apply`]
-//! and [`UiModel::push_message`]. The same snapshot can therefore drive a
-//! terminal, GUI, or server response.
+//! 前端只负责渲染 [`UiModel`]；事件归约只发生在 [`UiModel::apply`] 和
+//! [`UiModel::push_message`]。因此同一份快照可以驱动终端、GUI 或服务端响应。
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -63,7 +62,7 @@ pub struct ToolEntry {
     pub running: bool,
 }
 
-/// Frontend-neutral session view state.
+/// 前端无关的会话视图状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiModel {
     title: String,

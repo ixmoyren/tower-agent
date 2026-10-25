@@ -1,4 +1,4 @@
-//! Transport middleware tests: header injection and retry.
+//! 传输中间件测试：请求头注入与重试。
 
 #[path = "provider_support/mod.rs"]
 mod support;

@@ -1,6 +1,6 @@
-//! Provider protocol and runtime contracts.
+//! Provider 协议与运行时契约。
 //!
-//! Concrete vendor implementations live in `tower-agent-plugin-providers`.
+//! 具体厂商实现位于 `tower-agent-plugin-providers`。
 //!
 //! 关键契约：
 //! - 一次 provider 流式调用 = 一次 [`tower::Service::call`]。

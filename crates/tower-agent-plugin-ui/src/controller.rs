@@ -1,4 +1,4 @@
-//! Frontend-neutral controller for agent-backed interactive sessions.
+//! 面向 agent 的交互会话前端无关控制器。
 
 use std::sync::{
     Arc, RwLock,
@@ -17,32 +17,32 @@ use crate::{
     model::UiModel,
 };
 
-/// A frontend action produced from submitted editor text.
+/// 根据编辑器提交文本产生的前端动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiAction {
-    /// Send ordinary input to the agent.
+    /// 将普通输入发送给 agent。
     Submit(String),
-    /// The UI backend consumed the input (for example, a slash command).
+    /// UI 后端已处理输入，例如斜杠命令。
     Handled,
-    /// The host should close the interactive session.
+    /// 宿主应关闭交互会话。
     Quit,
 }
 
-/// Result of executing a slash command.
+/// 执行斜杠命令的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
-    /// Close the frontend.
+    /// 关闭前端。
     Quit,
-    /// Clear the transcript, then append the supplied notice.
+    /// 清空 transcript，然后追加给定提示。
     Clear(String),
-    /// Append the supplied notice.
+    /// 追加给定提示。
     Notice(String),
 }
 
-/// Shared, frontend-neutral agent UI state and session controls.
+/// 前端无关的共享 agent UI 状态和会话控制。
 ///
-/// GUI and server hosts can apply events directly, call [`Self::handle_input`],
-/// and serialize [`Self::snapshot`]. Terminal hosts add rendering on top.
+/// GUI 和服务端宿主可以直接应用事件、调用 [`Self::handle_input`] 并序列化
+/// [`Self::snapshot`]。终端宿主在其上增加渲染。
 #[derive(Clone)]
 pub struct AgentUi {
     model: Arc<RwLock<UiModel>>,
@@ -51,7 +51,7 @@ pub struct AgentUi {
 }
 
 impl AgentUi {
-    /// Construct a controller without session command capabilities.
+    /// 构造不含会话命令能力的控制器。
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -61,7 +61,7 @@ impl AgentUi {
         }
     }
 
-    /// Construct a controller backed by a host implementing [`CommandHost`].
+    /// 构造由实现 [`CommandHost`] 的宿主提供支持的控制器。
     #[must_use]
     pub fn with_commands(title: impl Into<String>, commands: Arc<dyn CommandHost>) -> Self {
         Self {
@@ -71,68 +71,67 @@ impl AgentUi {
         }
     }
 
-    /// Return the latest model snapshot.
+    /// 返回最新模型快照。
     #[must_use]
     pub fn snapshot(&self) -> UiModel {
         self.model.read().expect("agent ui model poisoned").clone()
     }
 
-    /// Return the monotonically increasing state version.
+    /// 返回单调递增的状态版本号。
     #[must_use]
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::SeqCst)
     }
 
-    /// Fold one agent event into the view model.
+    /// 将一个 agent 事件归约进视图模型。
     pub fn apply_event(&self, event: &AgentEvent) {
         self.update(|model| model.apply(event));
     }
 
-    /// Prefill the transcript with an existing agent message.
+    /// 使用现有 agent 消息预填 transcript。
     pub fn push_message(&self, message: &AgentMessage) {
         self.update(|model| model.push_message(message));
     }
 
-    /// Consume a session subscription until it closes, folding every event.
+    /// 消费会话订阅直到关闭，并归约每个事件。
     ///
-    /// A GUI or axum host can spawn this alongside its request handling and
-    /// query [`Self::snapshot`] whenever the version changes.
+    /// GUI 或 axum 宿主可以在处理请求的同时启动该任务，并在版本变化时查询
+    /// [`Self::snapshot`]。
     pub async fn drain_events(&self, mut subscription: crate::Subscription) {
         while let Some(event) = subscription.recv().await {
             self.apply_event(&event);
         }
     }
 
-    /// Append a local notice visible to every frontend.
+    /// 追加一条所有前端都可见的本地提示。
     pub fn push_notice(&self, text: impl Into<String>) {
         self.update(|model| model.push_notice(text));
     }
 
-    /// Clear the rendered transcript.
+    /// 清空已渲染的 transcript。
     pub fn clear(&self) {
         self.update(UiModel::clear);
     }
 
-    /// Scroll the view upward by `lines`.
+    /// 将视图向上滚动 `lines` 行。
     pub fn scroll_up(&self, lines: u16) {
         self.update(|model| model.scroll_up(lines));
     }
 
-    /// Scroll the view downward by `lines`.
+    /// 将视图向下滚动 `lines` 行。
     pub fn scroll_down(&self, lines: u16) {
         self.update(|model| model.scroll_down(lines));
     }
 
-    /// Resume following the newest transcript content.
+    /// 恢复跟随最新 transcript 内容。
     pub fn scroll_to_bottom(&self) {
         self.update(UiModel::scroll_to_bottom);
     }
 
-    /// Handle submitted text independently of terminal input handling.
+    /// 独立于终端输入处理逻辑处理提交文本。
     ///
-    /// Slash commands mutate the shared model and return [`UiAction::Handled`].
-    /// Ordinary text is returned as [`UiAction::Submit`] for the host to send to
-    /// its agent service.
+    /// 斜杠命令修改共享模型并返回 [`UiAction::Handled`]。普通文本通过
+    /// [`UiAction::Submit`] 返回，由宿主发送给 agent 服务。
     pub fn handle_input(&self, input: &str) -> UiAction {
         let Some(command_input) = input.strip_prefix('/') else {
             return UiAction::Submit(input.to_owned());
@@ -190,11 +189,10 @@ impl StaticPlugin for AgentUi {
     }
 }
 
-/// Execute a slash command against an optional host.
+/// 对可选宿主执行斜杠命令。
 ///
-/// Commands that only alter frontend state (`quit`, `hotkeys`, and unknown
-/// command diagnostics) work without a host. Session commands return a notice
-/// when no host is attached.
+/// 只修改前端状态的命令（`quit`、`hotkeys` 和未知命令诊断）不需要宿主。
+/// 未接入宿主时，会话命令会返回提示。
 pub fn execute_command(host: Option<&dyn CommandHost>, input: &str) -> CommandOutcome {
     let mut parts = input.splitn(2, char::is_whitespace);
     let name = parts.next().unwrap_or_default();

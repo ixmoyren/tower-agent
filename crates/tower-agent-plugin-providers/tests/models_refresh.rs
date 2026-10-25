@@ -1,4 +1,4 @@
-//! Model catalog and `Models::refresh`.
+//! 模型目录与 `Models::refresh` 测试。
 
 #[path = "provider_support/mod.rs"]
 mod support;

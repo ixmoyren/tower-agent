@@ -202,7 +202,7 @@ impl CliStore {
         }
     }
 
-    /// Use the single active backend owned by a [`StorageManager`].
+    /// 使用 [`StorageManager`] 管理的唯一活动后端。
     #[must_use]
     pub fn from_manager(storage: Arc<StorageManager>, handle: Handle) -> Self {
         Self {
@@ -522,9 +522,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     };
     stage_and_rename(path, parent, bytes)?;
     if let Err(sync_error) = sync_directory(parent) {
-        // The rename already happened but durability could not be confirmed.
-        // Restore the old selection so an aborted switch cannot leave the
-        // control file pointing at a backend that was never committed.
+        // 重命名已经发生，但无法确认持久化是否完成。恢复旧选择，避免中止的切换让
+        // 控制文件指向一个从未提交成功的目标后端。
         let restore = match &previous {
             Some(previous) => stage_and_rename(path, parent, previous),
             None => std::fs::remove_file(path),

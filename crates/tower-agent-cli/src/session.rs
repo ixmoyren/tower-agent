@@ -58,9 +58,9 @@ pub struct Session {
     tool_filter: Mutex<ToolFilter>,
     /// codemode 的进程级默认引擎（脚本元数据可覆盖）。
     codemode_engine: Mutex<ScriptLanguage>,
-    /// Runtime permission policy shared by both codemode engines.
+    /// 两个 codemode 解释器共用的运行时权限策略。
     permission_policy: PermissionPolicy,
-    /// Session-scoped script hooks shared by both codemode engines.
+    /// 两个 codemode 解释器共用的会话级脚本 Hook。
     script_hooks: Arc<ScriptHookRegistry>,
     /// 配置存储：`/login` `/model` `/thinking` 会把结果写回（对齐 pi 的 `auth.json` /
     /// `settings.json`）；未接入存储时为 `None`。
@@ -69,9 +69,9 @@ pub struct Session {
     transcript: Option<Arc<crate::store::Transcript>>,
     /// 上下文压缩器（核心能力，由 agent 循环在每次请求前自动执行）；未启用时为 `None`。
     compactor: Option<Arc<Compactor>>,
-    /// Provider plugins available to `/login` and `/model`.
+    /// `/login` 和 `/model` 可用的 Provider 插件。
     providers: Arc<ProviderRegistry>,
-    /// Credentials known to this process, used by provider switches.
+    /// 当前进程已知的凭据，用于运行时切换 Provider。
     provider_credentials: Mutex<BTreeMap<String, String>>,
     /// 宿主停机协调器；接入后运行中请求会响应强制取消。
     shutdown: Option<ShutdownCoordinator>,
@@ -114,7 +114,7 @@ pub struct ToolFilter {
     pub exclude: Vec<String>,
 }
 
-/// Startup result for native dynamic plugins.
+/// 原生动态插件的启动结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DynamicPluginLoad {
     loaded: Vec<String>,
@@ -122,11 +122,10 @@ pub struct DynamicPluginLoad {
 }
 
 impl DynamicPluginLoad {
-    /// User-facing warning when the optional shell plugin is unavailable.
+    /// 可选 shell 插件不可用时面向用户的警告。
     ///
-    /// A missing plugin never aborts startup: every static tool and codemode
-    /// remains usable, while the caller decides whether to show this as a TUI
-    /// notice or a stderr warning.
+    /// 插件缺失不会中止启动：全部静态工具和 codemode 仍可使用，由调用方决定将其
+    /// 显示为 TUI 提示还是 stderr 警告。
     #[must_use]
     pub fn shell_notice(&self) -> Option<String> {
         if self.loaded.iter().any(|name| name == "shell") {
@@ -435,14 +434,14 @@ impl Session {
         Vec::new()
     }
 
-    /// Replace the provider plugin registry used by session commands.
+    /// 替换会话命令使用的 Provider 插件注册表。
     #[must_use]
     pub fn with_provider_registry(mut self, providers: Arc<ProviderRegistry>) -> Self {
         self.providers = providers;
         self
     }
 
-    /// Seed provider credentials from persisted storage for runtime provider switches.
+    /// 从持久存储预填 Provider 凭据，供运行时切换 Provider 使用。
     #[must_use]
     pub fn with_provider_credentials(
         mut self,
@@ -455,7 +454,7 @@ impl Session {
         self
     }
 
-    /// Provider plugin ids available to this session.
+    /// 当前会话可用的 Provider 插件 id。
     #[must_use]
     pub fn provider_ids(&self) -> String {
         self.providers
@@ -466,7 +465,7 @@ impl Session {
             .join(" / ")
     }
 
-    /// Attach the shared runtime permission policy used by both codemode engines.
+    /// 接入两个 codemode 解释器共用的运行时权限策略。
     #[must_use]
     pub fn with_permission_policy(mut self, permission_policy: PermissionPolicy) -> Self {
         #[cfg(feature = "monty")]
@@ -477,7 +476,7 @@ impl Session {
         self
     }
 
-    /// Shared script hook registry used by monty and JavaScript codemode hosts.
+    /// monty 与 JavaScript codemode 宿主共用的脚本 Hook 注册表。
     #[must_use]
     pub fn script_hooks(&self) -> Arc<ScriptHookRegistry> {
         Arc::clone(&self.script_hooks)
@@ -618,8 +617,8 @@ impl Session {
 
     /// 从 `dirs` 的 config 目录（`tower-agent/plugins`）加载动态插件。
     ///
-    /// Missing libraries are not fatal. Callers decide how to surface
-    /// [`DynamicPluginLoad::shell_notice`].
+    /// 动态库缺失不会导致致命失败；调用方决定如何展示
+    /// [`DynamicPluginLoad::shell_notice`]。
     #[allow(unsafe_code)] // 加载用户配置目录里的动态库，视作受信任。
     pub fn load_dynamic_plugins(&self) -> DynamicPluginLoad {
         #[cfg(feature = "monty")]
@@ -2238,7 +2237,7 @@ def exported_echo(args):
         assert!(contents.contains("\"permissions\""));
         assert!(contents.ends_with(code));
 
-        // `original` is an in-memory database. Dropping it models deleting the DB.
+        // `original` 是内存数据库；删除它用于模拟删除磁盘数据库。
         drop(writer_session);
         drop(original);
 

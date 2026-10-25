@@ -1,8 +1,7 @@
-//! Static plugin declarations for the built-in tools.
+//! 内置工具的静态插件声明。
 //!
-//! Each built-in tool is an independent plugin with a stable plugin name and a
-//! matching `tool.<name>` capability. Registration, resolution, and assembly are
-//! host responsibilities; this module only exposes the plugin instances.
+//! 每个内置工具都是拥有稳定插件名和对应 `tool.<name>` 能力的独立插件。注册、解析
+//! 和装配由宿主负责；本模块只提供插件实例。
 
 use std::{
     path::{Path, PathBuf},
@@ -14,10 +13,10 @@ use tower_agent_plugin_sdk::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
 };
 
-/// Version of the built-in static tool plugins.
+/// 内置静态工具插件的版本。
 const BUILTIN_VERSION: Version = Version::new(1, 0, 0);
 
-/// Names of the built-in tool plugins, in their stable registration order.
+/// 内置工具插件名称，按稳定的注册顺序排列。
 pub const DEFAULT_TOOL_NAMES: [&str; 6] = [
     crate::ReadTool::NAME,
     crate::EditTool::NAME,
@@ -29,14 +28,14 @@ pub const DEFAULT_TOOL_NAMES: [&str; 6] = [
 
 macro_rules! define_tool_plugin {
     ($plugin:ident, $name:expr, $build:path) => {
-        #[doc = concat!("Static plugin for the built-in `", $name, "` tool.")]
+        #[doc = concat!("内置 `", $name, "` 工具的静态插件。")]
         #[derive(Debug, Clone)]
         pub struct $plugin {
             cwd: PathBuf,
         }
 
         impl $plugin {
-            #[doc = concat!("Construct the `", $name, "` plugin for a workspace.")]
+            #[doc = concat!("为指定工作区构造 `", $name, "` 插件。")]
             #[must_use]
             pub fn new(cwd: impl Into<PathBuf>) -> Self {
                 Self { cwd: cwd.into() }
@@ -64,11 +63,10 @@ define_tool_plugin!(GrepPlugin, "grep", crate::create_grep_tool);
 define_tool_plugin!(FindPlugin, "find", crate::create_find_tool);
 define_tool_plugin!(LsPlugin, "ls", crate::create_ls_tool);
 
-/// Build the built-in plugin instances without registering them.
+/// 构造内置插件实例，但不注册它们。
 ///
-/// A host assembly layer is responsible for registering these values with a
-/// [`tower_agent_plugin_sdk::PluginRegistry`], resolving them, and installing their
-/// tools.
+/// 宿主装配层负责将这些值注册到 [`tower_agent_plugin_sdk::PluginRegistry`]，
+/// 解析并安装它们的工具。
 #[must_use]
 pub fn builtin_plugins(cwd: impl AsRef<Path>) -> Vec<Arc<dyn StaticPlugin>> {
     let cwd = cwd.as_ref();

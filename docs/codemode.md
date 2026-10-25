@@ -68,9 +68,9 @@ SDK 分别用 `codemode` 和 `jit` feature 暴露契约；monty 与 rquickjs 都
 |----------|---------------------------------------------------------------|-----------------------------------------------------|
 | 语言     | Python 子集                                                   | JavaScript（含 ES2020 左右特性）                    |
 | 执行模型 | 宿主驱动状态机：`function-call` / `os-call` 挂起后 `resume-*` | 同步 host import + guest 内 JS 门面（Promise 包装） |
-| 现状     | 已有工具注册 / UI / 状态 / 挂载 / 权限 / 热重载               | 已有命令、文件、工具、状态、日志与 UI 能力          |
+| 现状     | 已有工具注册、Hook、UI、状态、挂载、权限与热重载              | 已有命令、文件、工具、Hook、状态、日志与 UI 能力    |
 | 适合     | "改 agent 行为"：写小函数、注册工具、挂钩子                   | "跑一次复杂任务"：组合命令与文件操作、数据处理      |
-| 短板     | Python 子集表达能力有限                                       | 暂无工具钩子；脚本注册工具尚未同步到 CLI 工具目录   |
+| 短板     | Python 子集表达能力有限                                       | JavaScript 运行时与组件构建链更复杂                 |
 
 目标： **两者都补齐到同一张能力表**，差异只体现在提示词与语言特性上。
 
@@ -147,7 +147,7 @@ Codemode: 写一段 <Python | JavaScript> 脚本完成任务，脚本在沙箱�
   默认三者都开，`mods` feature 已删除且没有兼容别名。
 - CLI：`--codemode` / `--no-codemode` / `--codemode-engine` / `--codemode-session*`；旧
   `--no-mods` 与 `TPA_NO_MODS` 不再识别。
-- 文档：`docs/codemode.md`（本文件，codemode/JIT 模式与解释器实现）、`docs/sdk.md`（扩展点与 codemode/jit feature）、`docs/plugins.md`（§16 的 SDK/实现边界）、`docs/design.md`（总体架构）。
+- 文档：`docs/codemode.md`（本文件，codemode/JIT 模式与解释器实现）、`docs/sdk.md`（扩展点与 codemode/jit feature）、`docs/plugins.md`（§17 的 SDK/实现边界）、`docs/design.md`（总体架构）。
 - 测试：能力层的"双引擎一致性"测试（同一脚本语义在两种语言下等价）、提示词快照测试、权限矩阵测试。
 
 ### 0.9 已确认决策（2026-10-17）
@@ -442,9 +442,9 @@ LLM
 
 → 规则： **新增 util 先编一遍**；命中这类 API 的，二选一： **不收**，或给它那 **一个 crate** 加一行 attribute（改动面 1 行/1 crate，不 fork 整棵 coreutils 树）。`stat` 目前也不在离线缓存里，需要单独确认。
 
-**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`./generate.sh` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物 `dist/coreutils.wasm`（工具名 `coreutils`；`dist/` 不入库）。加命令 = `Cargo.toml` + `src/main.rs` 各一行。
+**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`./generate.sh` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物是 `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`。加命令 = `Cargo.toml` + `src/main.rs` 各一行。
 
-**[实测] profile 有效**：`opt-level="z" + lto=true + strip=true` 把裸构建的 11 MB 压到 **7.4 MB**（`wasm-opt` 处理不了组件，所以这是唯一的压缩手段）。冒烟全过：`argv[0]` 分发、`--version` 里 `util_name()` 正确、未知命令退出码 127、无尾换行文件的尾巴不丢。
+**[实测] profile 有效**：`opt-level="z" + lto=true + strip=true` 把裸构建的 11 MB 压到 **7.4 MB**（`wasm-opt` 处理不了组件，所以这是唯一的压缩手段）。冒烟全过：`argv[0]` 分发、`--version` 里 `util_name()` 正确、未知命令报错、无尾换行文件的尾巴不丢。直接用 `wasmtime run` 可看到退出码 127；经 `wasi:cli/run` 调用时该接口只区分成功与失败，宿主侧得到退出码 1。
 
 另：`ln -s`（符号链接）在 guest 里报 `Permission denied`，硬链接正常（§6 坑 13）。
 
@@ -732,7 +732,7 @@ tower-agent --codemode --codemode-mount /data:/data:ro   # 额外只读挂载；
 > `tower-agent-plugin-sdk` 的 cargo feature，不注册插件、不占用插件名。
 > codemode 由 **组装层** `tower-agent::assembly::HostPlugins` 登记；CLI 的 `--codemode`
 > 在运行时通过 `ModManager::register_static_plugin` 追加。
-> 当前完成度与 **剩余待办** 见 [`plugins.md` §16](./plugins.md)。
+> 当前完成度与 **剩余待办** 见 [`plugins.md` §17](./plugins.md)。
 
 另外要把「产物怎么随包走」的既定答案用上：两个组件已经内嵌在 `tower-agent-plugin-rquickjs`（`include_bytes!`），所以接线不需要额外的文件分发。
 

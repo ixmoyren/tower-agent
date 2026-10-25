@@ -176,7 +176,7 @@ impl fmt::Display for PluginError {
 impl std::error::Error for PluginError {}
 
 impl PluginManifest {
-    /// Validate the manifest before registration.
+    /// 在注册前校验插件清单。
     pub fn validate(&self) -> Result<(), PluginError> {
         if self.name.trim().is_empty() {
             return Err(PluginError::Manifest {

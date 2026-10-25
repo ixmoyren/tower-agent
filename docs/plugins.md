@@ -1,6 +1,7 @@
 # 插件 / 扩展体系（子设计）
 
-> 状态：v0.6（M1 静态插件、M2 stabby 动态插件、M3 monty 热重载已实现；静态插件已 Layer 化，`shell` 已迁移为动态插件）。
+> 状态：当前实现。静态、动态与 JIT 插件均已落地；`shell` 是独立动态插件；
+> `tower-agent-plugin-sdk` 统一提供插件作者 API，插件注册表支持优雅停机。
 > 关联：[`design.md`](./design.md)（总体设计、Provider 分层与关键契约）。
 > 本文只描述插件体系本身的结构与规则；当前实现以 `tower-agent-plugin`、`tower-agent-plugin-sdk` 和各领域插件 crate 为准。
 
@@ -242,13 +243,16 @@ Discover ─▶ Load ─▶ Validate(manifest/ABI/权限) ─▶ Resolve(图/版
                                                            Unload(dynamic only)
 ```
 
-- **静态插件**：`Init/Start` 在进程启动阶段完成；无 `Stop/Unload`。
+- **静态插件**：`Init/Start` 在进程启动阶段完成；进程停机时通过 `StaticPlugin::shutdown`
+  释放后台资源。
 - **动态插件**：`Unload` 前必须 `Stop`，且引用计数归零；否则 `UnloadBusy`。
 - **JIT 插件**：`Reload` = 编译新版本 → 校验 → 原子替换槽位 → 旧模块等待 in-flight 归零后释放；失败回滚到旧版本。
 - **调用在发起时绑定版本**：in-flight 调用继续在旧版本上完成，`Reload` 之后发起的新调用使用新版本；一次调用不会跨版本。
 - 任何阶段失败都回滚到上一个稳定状态，并保持其余插件不受影响（隔离失败）。
 
-> 实现状态：`tower_agent_plugin::Lifecycle` / `PluginState` / `InflightGuard` 已落地（合法迁移、`Started ↔ Stopped` 供 JIT 重载、`Unload` 前要求 `Stopped` 且 in-flight 归零，否则 `UnloadBusy`）。动态/JIT 的实际 `dlopen` / 编译换绑随加载器落地。
+> 实现状态：`tower_agent_plugin::Lifecycle` / `PluginState` / `InflightGuard` 已落地
+> （合法迁移、`Started ↔ Stopped` 供 JIT 重载、`Unload` 前要求 `Stopped` 且 in-flight
+> 归零，否则 `UnloadBusy`）。注册表提供的 `shutdown` 会停止全部候选插件并删除注册项。
 
 ## 8. 宿主 API / SDK
 
@@ -306,9 +310,17 @@ stabby::export! {
 
 ```text
 crates/
-  tower-agent-plugin/      通用宿主：模型、注册表、解析、生命周期、静态插件、插件层、动态加载器（feature = dynamic）
-  tower-agent-plugin-sdk/  插件能力 SDK：宏、HostApi、工具注册、Provider 能力（feature = provider）、动态 ABI 再导出
-  tower-agent-plugin-monty/        monty/Python 热重载宿主（内嵌 wasm 组件 + Wasmtime 沙箱）
+  tower-agent-plugin/               通用宿主：注册表、解析、生命周期、权限与动态 ABI
+  tower-agent-plugin-sdk/           插件作者 SDK 与可选 provider/storage/codemode/jit/wasmtime feature
+  tower-agent-plugin-tools/         六个静态内置工具插件
+  tower-agent-plugin-providers/     内置与可配置 Provider 插件
+  tower-agent-plugin-shell/         动态 shell 插件
+  tower-agent-plugin-monty/         monty/Python codemode 与 JIT 实现
+  tower-agent-plugin-rquickjs/      rquickjs/JavaScript codemode 与 JIT 实现
+  tower-agent-plugin-turso/         默认 Turso 存储插件
+  tower-agent-plugin-ui/            前端无关 UI 插件
+  tower-agent-tui/                  ratatui 终端前端
+  tower-agent-cli/                  CLI 宿主
 ```
 
 - 依赖方向：`tower-agent-plugin → runtime`，不直接依赖 Provider；`tower-agent-plugin-sdk → plugin + runtime`，启用 `provider` 后额外依赖 `tower-agent-provider`；具体工具、Provider 和沙箱插件依赖对应 SDK 能力。
@@ -381,7 +393,7 @@ pub enum PluginError {
 | M1 ✅  | `tower-agent-plugin` 核心：模型 + 注册表 + 解析（覆盖/环/菱形/版本）+ 静态插件；内置工具以独立静态插件接入；生命周期 / 宿主 API / 权限 / 错误已落地                                                                          |
 | M2 ✅  | `tower-agent-plugin-sdk` + 动态加载器（stabby + libloading）：`LoadedPlugin` 加载/调用/`stop`/卸载 + `examples/plugin-dyn` 示例 cdylib + 端到端测试                                                                          |
 | M3 ✅  | `tower-agent-plugin-monty`：内嵌 monty wasm 组件、宿主能力回调、原子换绑热加载与失败回滚                                                                                                                                     |
-| M4 ◐   | 沙箱（SDK `wasmtime` feature）/ 记忆 / 持久化 / codemode 已落地；Python / JS 引擎共享 capability、提示词、feature 与 CLI 开关。**未完成**：动态形态的沙箱与记忆、统一脚本仓库。其余未完成项见 [`roadmap.md`](./roadmap.md)。 |
+| M4 ✅   | 沙箱（SDK `wasmtime` feature）、持久化、codemode/JIT、Python/JS 共享 capability 与提示词、CLI 开关、优雅停机均已落地。动态形态的沙箱与记忆仍按 [`roadmap.md`](./roadmap.md) 推进。 |
 
 ## 16. 已确认决策
 
@@ -394,7 +406,7 @@ pub enum PluginError {
 
 仍待实现的细节（不阻塞立项）：权限提示的 UI 形态、`CapabilityOverride` 的配置来源（配置文件 / CLI / 运行时命令）。
 
-## 16. codemode / JIT / wasmtime：SDK 与实现边界
+## 17. codemode / JIT / wasmtime：SDK 与实现边界
 
 `codemode` 与 `jit` 是两类不同的脚本能力：
 

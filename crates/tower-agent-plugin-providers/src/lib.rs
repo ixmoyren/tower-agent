@@ -1,9 +1,8 @@
-//! Provider plugin collection.
+//! Provider 插件集合。
 //!
-//! This crate owns concrete vendor implementations and gives each provider an
-//! independent plugin declaration. It also contains the configurable
-//! OpenAI-compatible and JSONL sidecar plugins. Provider capability adapters
-//! belong to `tower-agent-plugin-sdk`.
+//! 本 crate 提供具体厂商实现，并为每个 Provider 提供独立插件声明；同时包含可配置的
+//! OpenAI 兼容与 JSONL Sidecar 插件。Provider 能力适配器属于
+//! `tower-agent-plugin-sdk`。
 
 mod command;
 pub mod provider;
@@ -251,10 +250,10 @@ fn model_for(kind: BuiltinKind, id: &str) -> Model {
     }
 }
 
-/// Configurable OpenAI Chat Completions-compatible provider plugin.
+/// 可配置的 OpenAI Chat Completions 兼容 Provider 插件。
 ///
-/// This covers custom gateways and local OpenAI-compatible servers without a
-/// separate Rust crate. Fully custom protocols implement [`ProviderPlugin`].
+/// 无需新增协议实现即可接入自定义网关和本地 OpenAI 兼容服务。完全自定义的协议应实现
+/// [`ProviderPlugin`]。
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleProviderPlugin {
     descriptor: ProviderDescriptor,
@@ -262,7 +261,7 @@ pub struct OpenAiCompatibleProviderPlugin {
 }
 
 impl OpenAiCompatibleProviderPlugin {
-    /// Construct a provider plugin.
+    /// 构造 Provider 插件。
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -282,14 +281,14 @@ impl OpenAiCompatibleProviderPlugin {
         }
     }
 
-    /// Set the default base URL used when host configuration does not override it.
+    /// 设置宿主配置未覆盖时使用的默认基础 URL。
     #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self
     }
 
-    /// Set the default-provider selection priority.
+    /// 设置默认 Provider 的选择优先级。
     #[must_use]
     pub fn with_priority(mut self, priority: i32) -> Self {
         self.descriptor.priority = priority;
@@ -382,30 +381,30 @@ macro_rules! builtin_plugin {
 builtin_plugin!(
     AnthropicProviderPlugin,
     BuiltinKind::Anthropic,
-    "Anthropic Messages provider plugin."
+    "Anthropic Messages Provider 插件。"
 );
 builtin_plugin!(
     OpenAiProviderPlugin,
     BuiltinKind::OpenAi,
-    "OpenAI Chat Completions provider plugin."
+    "OpenAI Chat Completions Provider 插件。"
 );
 builtin_plugin!(
     OpenAiResponsesProviderPlugin,
     BuiltinKind::OpenAiResponses,
-    "OpenAI Responses provider plugin."
+    "OpenAI Responses Provider 插件。"
 );
 builtin_plugin!(
     GoogleProviderPlugin,
     BuiltinKind::Google,
-    "Google Generative AI provider plugin."
+    "Google Generative AI Provider 插件。"
 );
 builtin_plugin!(
     DeepSeekProviderPlugin,
     BuiltinKind::DeepSeek,
-    "DeepSeek OpenAI-compatible provider plugin."
+    "DeepSeek OpenAI 兼容 Provider 插件。"
 );
 
-/// Built-in provider plugin instances.
+/// 内置 Provider 插件实例。
 #[must_use]
 pub fn provider_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
     vec![
@@ -417,7 +416,7 @@ pub fn provider_plugins() -> Vec<Arc<dyn ProviderPlugin>> {
     ]
 }
 
-/// Built-in provider static-plugin registrations.
+/// 内置 Provider 的静态插件注册项。
 #[must_use]
 pub fn plugins() -> Vec<Arc<dyn StaticPlugin>> {
     provider_plugins()

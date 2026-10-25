@@ -1,8 +1,7 @@
-//! Interpreter discovery and codemode execution routing.
+//! 解释器发现与 codemode 执行路由。
 //!
-//! An interpreter advertises its stable id, language and supported script modes.
-//! The catalog is model-visible; execution routes a generated script back to the
-//! concrete interpreter selected by mode, language and optional interpreter id.
+//! 解释器声明稳定 id、语言和支持的脚本模式。目录对模型可见；执行时根据模式、
+//! 语言和可选解释器 id，把生成脚本路由回具体解释器。
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,18 +15,18 @@ use serde_json::Value;
 
 use super::ScriptPermissions;
 
-/// How a generated script is intended to affect the agent.
+/// 生成脚本影响 agent 的方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptMode {
-    /// Run one generated program to complete an operation.
+    /// 运行一段生成程序来完成一次操作。
     Codemode,
-    /// Load generated source as a persistent agent-behavior plugin.
+    /// 将生成源码加载为持久改变 agent 行为的插件。
     Jit,
 }
 
 impl ScriptMode {
-    /// Stable wire and model-facing name.
+    /// 稳定的协议名称与模型可见名称。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -43,23 +42,23 @@ impl fmt::Display for ScriptMode {
     }
 }
 
-/// One interpreter capability advertised to the model and runtime router.
+/// 向模型和运行时路由器声明的一项解释器能力。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterpreterDescriptor {
-    /// Stable implementation id, for example `rquickjs` or `monty`.
+    /// 稳定的实现 id，例如 `rquickjs` 或 `monty`。
     pub id: String,
-    /// Human-readable implementation name.
+    /// 可读的实现名称。
     pub name: String,
-    /// Script language, for example `javascript` or `python`.
+    /// 脚本语言，例如 `javascript` 或 `python`。
     pub language: String,
-    /// Modes this interpreter can execute.
+    /// 该解释器可执行的模式。
     pub modes: BTreeSet<ScriptMode>,
-    /// Short model-facing description.
+    /// 面向模型的简短说明。
     pub description: String,
 }
 
 impl InterpreterDescriptor {
-    /// Construct an interpreter descriptor with no modes.
+    /// 构造未声明任何模式的解释器描述。
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -75,51 +74,50 @@ impl InterpreterDescriptor {
         }
     }
 
-    /// Add one supported mode.
+    /// 添加一个支持的模式。
     #[must_use]
     pub fn supporting(mut self, mode: ScriptMode) -> Self {
         self.modes.insert(mode);
         self
     }
 
-    /// Attach a model-facing description.
+    /// 附加面向模型的说明。
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
         self
     }
 
-    /// Whether this interpreter supports `mode`.
+    /// 该解释器是否支持 `mode`。
     #[must_use]
     pub fn supports(&self, mode: ScriptMode) -> bool {
         self.modes.contains(&mode)
     }
 }
 
-/// Common interpreter metadata contract.
+/// 通用解释器元数据契约。
 pub trait ScriptInterpreter: Send + Sync + 'static {
-    /// Return the model-visible metadata for this interpreter.
+    /// 返回该解释器的模型可见元数据。
     fn interpreter(&self) -> InterpreterDescriptor;
 }
 
-/// A generated codemode program routed to one interpreter.
+/// 路由到某个解释器的生成 codemode 程序。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodemodeRequest {
-    /// Optional explicit interpreter id. Required when multiple interpreters
-    /// support the same language and mode.
+    /// 可选的显式解释器 id。多个解释器支持相同语言和模式时必须指定。
     pub interpreter: Option<String>,
-    /// Generated script language.
+    /// 生成脚本使用的语言。
     pub language: String,
-    /// Generated source.
+    /// 生成的脚本源码。
     pub source: String,
-    /// Capabilities granted to the program.
+    /// 授予该程序的能力。
     pub permissions: ScriptPermissions,
-    /// Optional total execution timeout.
+    /// 可选的总执行超时时间。
     pub timeout_ms: Option<u64>,
 }
 
 impl CodemodeRequest {
-    /// Construct a request with default permissions.
+    /// 使用默认权限构造请求。
     #[must_use]
     pub fn new(language: impl Into<String>, source: impl Into<String>) -> Self {
         Self {
@@ -131,7 +129,7 @@ impl CodemodeRequest {
         }
     }
 
-    /// Require a specific interpreter implementation.
+    /// 指定必须使用的解释器实现。
     #[must_use]
     pub fn on_interpreter(mut self, interpreter: impl Into<String>) -> Self {
         self.interpreter = Some(interpreter.into());
@@ -139,75 +137,75 @@ impl CodemodeRequest {
     }
 }
 
-/// Result of one codemode execution.
+/// 一次 codemode 执行的结果。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CodemodeResult {
-    /// Structured result returned to the agent.
+    /// 返回给 agent 的结构化结果。
     pub value: Value,
-    /// Optional human-readable diagnostics.
+    /// 可选的可读诊断信息。
     #[serde(default)]
     pub diagnostics: Vec<String>,
 }
 
-/// A concrete codemode interpreter.
+/// 具体的 codemode 解释器。
 pub trait CodemodeExecutor: ScriptInterpreter {
-    /// Execute one generated program.
+    /// 执行一段生成程序。
     fn execute_codemode(
         &self,
         request: CodemodeRequest,
     ) -> BoxFuture<'_, Result<CodemodeResult, ScriptRuntimeError>>;
 }
 
-/// Routing or execution failure.
+/// 路由或执行失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScriptRuntimeError {
-    /// No interpreter supports the requested mode and language.
+    /// 没有解释器支持请求的模式和语言。
     #[error("no `{mode}` interpreter supports language `{language}`")]
     Unsupported {
-        /// Requested mode.
+        /// 请求的模式。
         mode: ScriptMode,
-        /// Requested language.
+        /// 请求的语言。
         language: String,
     },
-    /// More than one interpreter matches and no interpreter id was provided.
+    /// 多个解释器匹配，但调用方未指定解释器 id。
     #[error(
         "multiple `{mode}` interpreters support language `{language}`: {candidates}; select one explicitly"
     )]
     Ambiguous {
-        /// Requested mode.
+        /// 请求的模式。
         mode: ScriptMode,
-        /// Requested language.
+        /// 请求的语言。
         language: String,
-        /// Matching interpreter ids.
+        /// 匹配的解释器 id。
         candidates: String,
     },
-    /// The requested interpreter id is unknown.
+    /// 请求的解释器 id 未知。
     #[error("unknown interpreter `{0}`")]
     UnknownInterpreter(String),
-    /// The selected interpreter failed to execute the script.
+    /// 选定解释器执行脚本失败。
     #[error("interpreter `{interpreter}` failed: {message}")]
     Execution {
-        /// Interpreter implementation.
+        /// 解释器实现。
         interpreter: String,
-        /// Failure message.
+        /// 失败信息。
         message: String,
     },
 }
 
-/// Registry of concrete codemode interpreters.
+/// 具体 codemode 解释器注册表。
 #[derive(Default)]
 pub struct CodemodeRegistry {
     interpreters: BTreeMap<String, Arc<dyn CodemodeExecutor>>,
 }
 
 impl CodemodeRegistry {
-    /// Construct an empty registry.
+    /// 构造空注册表。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register one interpreter.
+    /// 注册一个解释器。
     pub fn register(
         &mut self,
         interpreter: Arc<dyn CodemodeExecutor>,
@@ -229,7 +227,7 @@ impl CodemodeRegistry {
         Ok(())
     }
 
-    /// Model-visible descriptors in stable interpreter-id order.
+    /// 按稳定解释器 id 顺序返回模型可见描述。
     #[must_use]
     pub fn descriptors(&self) -> Vec<InterpreterDescriptor> {
         self.interpreters
@@ -238,7 +236,7 @@ impl CodemodeRegistry {
             .collect()
     }
 
-    /// Execute a request through the matching interpreter.
+    /// 通过匹配的解释器执行请求。
     pub async fn execute(
         &self,
         request: CodemodeRequest,
@@ -294,14 +292,14 @@ impl CodemodeRegistry {
         engine.execute_codemode(request).await
     }
 
-    /// Render model-facing interpreter choices.
+    /// 生成模型可读的解释器选项。
     #[must_use]
     pub fn describe_for_llm(&self) -> String {
         describe_interpreters(&self.descriptors())
     }
 }
 
-/// Render interpreter choices for an LLM prompt.
+/// 为 LLM 提示词生成解释器选项说明。
 #[must_use]
 pub fn describe_interpreters(interpreters: &[InterpreterDescriptor]) -> String {
     let mut output = String::from(

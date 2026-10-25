@@ -1,7 +1,7 @@
-//! Example provider implemented as a generic tower-agent dynamic plugin.
+//! 以通用 tower-agent 动态插件实现的示例 Provider。
 //!
-//! The plugin manifest advertises `provider.dynamic`; provider calls return
-//! JSONL provider events in `AbiToolResult.content`.
+//! 插件清单声明 `provider.dynamic`；Provider 调用通过 `AbiToolResult.content`
+//! 返回 JSONL Provider 事件。
 
 #![allow(unsafe_code)]
 

@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn tail_truncation_respects_utf8_boundaries() {
-        // "é" is two bytes; keeping 3 bytes must not split it.
+        // “é”占两个字节；保留 3 字节时不能把它截断。
         let result = truncate_tail(
             "aéé",
             TruncationOptions {

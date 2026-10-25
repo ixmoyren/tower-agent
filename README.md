@@ -7,7 +7,7 @@
 
 ---
 
-### 项目简介
+## 项目简介
 
 `tower-agent` **不是 pi-agent 的 Rust 重写或逐项移植**。它参考 pi-agent 在 agent loop、
 tool calling、session、compaction、extension 等方面积累的能力模型与交互经验，但架构和实现
@@ -23,7 +23,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 
 定位类似 [`tower-mcp`](https://crates.io/crates/tower-mcp) / `tower-llm`：可被 **Axum / Tonic / CLI / TUI / WebUI** 等宿主集成，也能作为库单独使用。
 
-### 特性亮点
+## 特性亮点
 
 - **tower-native**：`Agent` 实现 `Service<AgentRequest>`，可用 `ServiceBuilder` 与任意
   `Layer` 组合；同时提供 **有状态会话**、 **无状态 Service** 和 **池化 Service**。
@@ -41,11 +41,13 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
   [brush](https://github.com/reubeno/brush)，通过动态插件 ABI 提供 `tool.shell`。
 - **前后端解耦**：`tower-agent-plugin-ui` 提供与渲染无关的状态归约、命令和宿主接口；
   `tower-agent-tui` 只负责 ratatui/终端，GUI 与 axum 服务可以直接消费 UI 后端。
+- **可嵌入的优雅停机**：`ShutdownCoordinator` 统一处理停止接收新请求、在途请求排空、
+  超时强制取消、插件卸载和 storage 刷新，可直接接入 Axum 的 graceful shutdown。
 - **双响应形态**：非流式 `AgentResponse`（流式事件的 fold）与流式 `AgentEventStream`
   （`BoxStream<AgentEvent>`），可直接对接 TUI、SSE 或其他事件消费者。
 - **稳定协议**：帧格式 / 严格 CBOR 子集 / RPC 信封（`tower-agent-protocol`）。
 
-### 架构
+## 架构
 
 `tower-agent` 是一个 facade，按层再导出其余 crate；所有内部依赖统一走 workspace 依赖。
 
@@ -73,7 +75,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 解析、生命周期与扩展机制；`tower-agent-plugin-ui` 承载前端无关的会话状态和命令，
 `tower-agent-tui` 只做 ratatui 渲染。门面 crate 不依赖终端前端。
 
-### 三种插件形态
+## 三种插件形态
 
 | 维度     | 静态插件                    | 动态插件                     | 热重载插件                      |
 |----------|-----------------------------|------------------------------|---------------------------------|
@@ -90,7 +92,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 热重载插件用 monty 编写，宿主把解释器编译成 wasm 组件（`wasm/monty-sandbox`）内嵌执行，
 崩溃 / 越界 / 内存超限被转成 trap，不波及宿主进程。
 
-### 快速开始
+## 快速开始
 
 **前置要求**：Rust **nightly**（见 `rust-toolchain.toml`）、edition 2024。
 
@@ -165,7 +167,7 @@ tower-agent storage enable <name>
 | `TOWER_AGENT_STORAGE`         | 覆盖默认 Turso 数据文件路径                       |
 | `TOWER_AGENT_STORAGE_CONTROL` | 覆盖 storage 选择控制文件路径                     |
 
-### 仓库结构
+## 仓库结构
 
 ```text
 tower-agent/
@@ -178,31 +180,33 @@ tower-agent/
     └── rquickjs-sandbox/    #   codemode 的 JS 沙箱（rquickjs → wasip2）
 ```
 
-### 文档
+## 文档
 
-- [`docs/design.md`](docs/design.md)：整体设计、agent 能力模型与关键契约。
-- [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md)：crate 分层、扩展模型与演进方向。
-- [`docs/plugins.md`](docs/plugins.md)：插件 / 扩展体系（静态 / 动态 / JIT 脚本）。
-- [`docs/storage.md`](docs/storage.md)：多 storage 插件、单活跃 backend 与迁移切换。
-- [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md)：Axum 等长期运行宿主的请求排空、强制取消与资源关闭。
-- [`docs/codemode.md`](docs/codemode.md)：codemode —— **agent 可以编程**（LLM 生成脚本、沙箱执行；解释器可选 monty/Python 或 rquickjs/JS）。§0 是 v2 统一提案，§1–§11 是 JS 引擎细节。
-- [`docs/sdk.md`](docs/sdk.md)：插件作者 SDK 与扩展点设计；Rust 插件和沙箱脚本共享能力、Hook 与注册语义。
-- [`docs/roadmap.md`](docs/roadmap.md)： **未完成事项**的单一入口（以及建议顺序）。
-- [`docs/architecture-review.md`](docs/architecture-review.md)：现状评审。
-- [`wasm/monty-sandbox/README.md`](wasm/monty-sandbox/README.md)：wasm 组件接口与再生成流程。
+完整分类见 [`docs/overview.md`](docs/overview.md)。常用入口：
 
-### 开发与测试
+- [`docs/design.md`](docs/design.md)：总体设计、tower 映射与运行时契约。
+- [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md)：当前 crate 分层与演进方向。
+- [`docs/plugins.md`](docs/plugins.md)：静态、动态和 JIT 插件体系。
+- [`docs/providers.md`](docs/providers.md)：Provider 插件、配置、Sidecar 与动态库。
+- [`docs/sdk.md`](docs/sdk.md)：插件 SDK feature、扩展点和脚本能力。
+- [`docs/storage.md`](docs/storage.md)：Storage 插件、单活跃后端和迁移。
+- [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md)：请求排空、强制取消与资源关闭。
+- [`docs/codemode.md`](docs/codemode.md)：codemode/JIT 定位、解释器路由和 Wasm 实现记录。
+- [`docs/roadmap.md`](docs/roadmap.md)：未完成事项与建议顺序。
+- [`docs/architecture-review.md`](docs/architecture-review.md)：重构前历史快照。
+
+## 开发与测试
 
 ```sh
-cargo check --offline --all-targets      # 全量类型检查
-cargo test  --offline --all --workspace  # 全量测试
-cargo clippy --all-features --all-targets
+cargo check --offline --workspace --all-targets   # 全量类型检查
+cargo test --offline --workspace --all-targets    # 全量测试
+cargo clippy --offline --workspace --all-targets -- -D warnings
 
 # 重新生成内嵌的 monty wasm 组件（需要 cargo-component / wasm32-wasip2）
 ./wasm/monty-sandbox/generate.sh
 ```
 
-### wasm 产物（不入库，需本地编译）
+## wasm 产物（不入库，需本地编译）
 
 内嵌进二进制的 wasm 组件 **不进 git**（见 `.gitignore` 的 `# wasm` 段），所以 **全新克隆后第一次
 `cargo build` / `cargo test` 之前，必须先把产物编出来**（否则 `include_bytes!` 报
@@ -229,7 +233,7 @@ cargo install cargo-component --locked   # monty-sandbox 与 rquickjs-sandbox
 - 首次构建某条链路要从 crates.io 拉依赖；之后各 workspace 里的 `Cargo.lock` 已固定版本，可加 `--offline`。
 - 细节（接口、上限、重生成流程）见各 workspace 的 README：`wasm/*/README.md`。
 
-### 许可证
+## 许可证
 
 采用 **MIT OR Apache-2.0** 双许可。详见 [`LICENSE-MIT`](LICENSE-MIT) 与
 [`LICENSE-APACHE`](LICENSE-APACHE)。

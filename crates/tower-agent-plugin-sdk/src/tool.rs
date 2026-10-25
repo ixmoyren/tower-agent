@@ -1,4 +1,4 @@
-//! Tool authoring API shared by Rust extensions and host-side registration.
+//! Rust 扩展与宿主侧注册共用的工具编写 API。
 
 use std::future::Future;
 
@@ -12,29 +12,29 @@ use tower_agent_runtime::{
 
 pub use tower_agent_runtime::{ToolAnnotations, ToolExposure, ToolNamespace, ToolRegistration};
 
-/// Rich metadata for a model-facing or codemode-callable tool.
+/// 面向模型或可由 codemode 调用的工具的完整元数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolMetadata {
-    /// Tool name used by the model and host router.
+    /// 模型和宿主路由器使用的工具名。
     pub name: String,
-    /// Human-readable UI label.
+    /// 面向用户的 UI 标签。
     pub label: Option<String>,
-    /// Model-facing description.
+    /// 面向模型的描述。
     pub description: String,
-    /// Explicit parameter schema; typed registration generates one when omitted.
+    /// 显式参数 Schema；省略时由类型化注册自动生成。
     pub parameters: Option<Value>,
-    /// Schema for structured tool output.
+    /// 结构化工具输出的 Schema。
     pub output_schema: Option<Value>,
-    /// How the model and other tools can reach this tool.
+    /// 模型与其他工具访问该工具的方式。
     pub exposure: Option<ToolExposure>,
-    /// Namespace/group metadata.
+    /// 命名空间与分组元数据。
     pub namespace: Option<ToolNamespace>,
-    /// MCP-style behavior hints.
+    /// MCP 风格的行为提示。
     pub annotations: Option<ToolAnnotations>,
 }
 
 impl ToolMetadata {
-    /// Construct metadata with the required name and description.
+    /// 用必需的名称和描述构造元数据。
     #[must_use]
     pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
@@ -49,42 +49,42 @@ impl ToolMetadata {
         }
     }
 
-    /// Set the UI label.
+    /// 设置 UI 标签。
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// Override the parameter schema.
+    /// 覆盖参数 Schema。
     #[must_use]
     pub fn parameters(mut self, parameters: Value) -> Self {
         self.parameters = Some(parameters);
         self
     }
 
-    /// Set the structured-output schema.
+    /// 设置结构化输出 Schema。
     #[must_use]
     pub fn output_schema(mut self, schema: Value) -> Self {
         self.output_schema = Some(schema);
         self
     }
 
-    /// Set tool exposure.
+    /// 设置工具暴露方式。
     #[must_use]
     pub fn exposure(mut self, exposure: ToolExposure) -> Self {
         self.exposure = Some(exposure);
         self
     }
 
-    /// Set namespace/group metadata.
+    /// 设置命名空间与分组元数据。
     #[must_use]
     pub fn namespace(mut self, namespace: ToolNamespace) -> Self {
         self.namespace = Some(namespace);
         self
     }
 
-    /// Set MCP-style behavior hints.
+    /// 设置 MCP 风格的行为提示。
     #[must_use]
     pub fn annotations(mut self, annotations: ToolAnnotations) -> Self {
         self.annotations = Some(annotations);
@@ -92,9 +92,9 @@ impl ToolMetadata {
     }
 }
 
-/// Apply SDK metadata to an existing [`AgentTool`].
+/// 将 SDK 元数据应用到现有 [`AgentTool`]。
 pub trait AgentToolMetadataExt {
-    /// Replace the name and attach all metadata present in `metadata`.
+    /// 替换名称，并附加 `metadata` 中声明的全部元数据。
     fn with_metadata(self, metadata: ToolMetadata) -> AgentTool;
 }
 
@@ -133,10 +133,9 @@ impl AgentToolMetadataExt for AgentTool {
     }
 }
 
-/// Register a typed handler with rich tool metadata.
+/// 使用完整工具元数据注册类型化处理器。
 ///
-/// `P` supplies the generated parameter schema unless
-/// [`ToolMetadata::parameters`] overrides it.
+/// 除非 [`ToolMetadata::parameters`] 覆盖，参数 Schema 由 `P` 生成。
 pub fn typed<P, F, Fut>(metadata: ToolMetadata, handler: F) -> AgentTool
 where
     P: DeserializeOwned + JsonSchema + Send + 'static,

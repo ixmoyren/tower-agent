@@ -1,9 +1,8 @@
-//! Native dynamic provider loading through the generic plugin ABI.
+//! 通过通用插件 ABI 加载原生动态 Provider。
 //!
-//! Provider libraries are normal `tower-agent-plugin` dynamic plugins. Their
-//! manifest must provide `provider.<id>`, and their call entry receives an
-//! `AbiToolCall` whose arguments contain `provider_config` and `request`.
-//! JSONL provider events are returned in `AbiToolResult.content`.
+//! Provider 动态库就是普通的 `tower-agent-plugin` 动态插件。其清单必须提供
+//! `provider.<id>`，调用入口接收的 `AbiToolCall` 参数包含 `provider_config` 和
+//! `request`；Provider JSONL 事件通过 `AbiToolResult.content` 返回。
 
 #![allow(unsafe_code)]
 
@@ -30,7 +29,7 @@ use crate::provider::wire::{SidecarAssembler, SidecarEvent, SidecarRequest};
 
 const DYNAMIC_API: &str = "dynamic-provider";
 
-/// Provider plugin backed by a generic tower-agent dynamic plugin.
+/// 基于通用 tower-agent 动态插件实现的 Provider 插件。
 #[derive(Clone)]
 pub struct DynamicProviderPlugin {
     loaded: Arc<LoadedPlugin>,
@@ -48,12 +47,12 @@ impl std::fmt::Debug for DynamicProviderPlugin {
 }
 
 impl DynamicProviderPlugin {
-    /// Load a provider implemented as a generic tower-agent dynamic plugin.
+    /// 从通用 tower-agent 动态插件加载 Provider 实现。
     ///
     /// # Safety
     ///
-    /// The library is executed in-process and has the same privileges as the
-    /// host. Only load trusted plugin binaries built with the matching SDK ABI.
+    /// 动态库在宿主进程内执行并拥有与宿主相同的权限。只能加载使用匹配 SDK ABI
+    /// 构建的可信插件二进制。
     pub unsafe fn load(path: impl AsRef<Path>) -> Result<Self, ProviderPluginError> {
         let loaded =
             unsafe { LoadedPlugin::load(path.as_ref(), |_| None) }.map_err(map_plugin_error)?;
@@ -83,21 +82,21 @@ impl DynamicProviderPlugin {
         })
     }
 
-    /// Override the plugin priority.
+    /// 覆盖插件优先级。
     #[must_use]
     pub fn with_priority(mut self, priority: i32) -> Self {
         self.descriptor.priority = priority;
         self
     }
 
-    /// Override the provider default model.
+    /// 覆盖 Provider 默认模型。
     #[must_use]
     pub fn with_default_model(mut self, model: impl Into<String>) -> Self {
         self.descriptor.default_model = Some(model.into());
         self
     }
 
-    /// Override the credential environment variable.
+    /// 覆盖凭据环境变量。
     #[must_use]
     pub fn with_api_key_env(mut self, env: impl Into<String>) -> Self {
         self.descriptor.credentials = tower_agent_provider::CredentialDescriptor::ApiKey {
@@ -106,7 +105,7 @@ impl DynamicProviderPlugin {
         self
     }
 
-    /// Attach provider-specific metadata forwarded to the plugin.
+    /// 附加转发给插件的 Provider 专用元数据。
     #[must_use]
     pub fn with_metadata(mut self, metadata: Value) -> Self {
         self.metadata = metadata;

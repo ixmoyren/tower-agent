@@ -1,8 +1,7 @@
-//! Engine-independent contracts for codemode.
+//! 与具体解释器无关的 codemode 契约。
 //!
-//! Both the monty/Python and JavaScript engines expose the same capability
-//! surface to scripts. This crate contains that shared vocabulary without
-//! depending on either engine or on wasmtime.
+//! monty/Python 与 JavaScript 解释器向脚本暴露相同的能力面。本模块定义这套共享
+//! 词汇，同时不依赖任一具体解释器或 Wasmtime。
 
 use std::{fmt, str::FromStr};
 
@@ -30,23 +29,23 @@ pub use session::{
     session_name_is_valid, sessions_root, sessions_root_in,
 };
 
-/// A boxed capability operation.
+/// 装箱的能力操作。
 pub type CapabilityFuture<'a, T> = BoxFuture<'a, Result<T, CapabilityError>>;
 
-/// The language used to execute a codemode script.
+/// 执行 codemode 脚本所使用的语言。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptLanguage {
-    /// The monty Python-subset engine.
+    /// monty Python 子集解释器。
     Monty,
-    /// The JavaScript engine.
+    /// JavaScript 解释器。
     #[default]
     #[serde(rename = "javascript", alias = "js")]
     JavaScript,
 }
 
 impl ScriptLanguage {
-    /// Return the stable wire name.
+    /// 返回稳定的协议名称。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -55,7 +54,7 @@ impl ScriptLanguage {
         }
     }
 
-    /// Parse a language name accepted by configuration and script metadata.
+    /// 解析配置和脚本元数据接受的语言名称。
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -80,37 +79,37 @@ impl FromStr for ScriptLanguage {
     }
 }
 
-/// An unknown script language name.
+/// 未知的脚本语言名称。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown script language `{0}`")]
 pub struct ParseScriptLanguageError(String);
 
-/// A capability that a script may use.
+/// 脚本可以使用的能力。
 ///
-/// Each capability maps to exactly one permission switch.
+/// 每项能力恰好对应一个权限开关。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
-    /// Run coreutils-wasm commands.
+    /// 运行 coreutils-wasm 命令。
     Exec,
-    /// Access the mounted script filesystem.
+    /// 访问已挂载的脚本文件系统。
     Fs,
-    /// Call or list host tools.
+    /// 调用或列出宿主工具。
     Tools,
-    /// Register or unregister host tools.
+    /// 注册或注销宿主工具。
     RegisterTools,
-    /// Register tool lifecycle hooks.
+    /// 注册工具生命周期 Hook。
     Hooks,
-    /// Register agent commands.
+    /// 注册 agent 命令。
     Commands,
-    /// Contribute UI state.
+    /// 贡献 UI 状态。
     Ui,
-    /// Read or write private script state and emit logs.
+    /// 读写脚本私有状态并输出日志。
     State,
 }
 
 impl Capability {
-    /// Every capability in stable order.
+    /// 按稳定顺序列出全部能力。
     pub const ALL: [Self; 8] = [
         Self::Exec,
         Self::Fs,
@@ -122,7 +121,7 @@ impl Capability {
         Self::State,
     ];
 
-    /// Return the stable wire name.
+    /// 返回稳定的协议名称。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -137,7 +136,7 @@ impl Capability {
         }
     }
 
-    /// Resolve a capability from its wire name.
+    /// 根据协议名称解析能力。
     pub fn from_name(name: &str) -> Result<Self, CapabilityError> {
         match name {
             "exec" => Ok(Self::Exec),
@@ -169,34 +168,32 @@ impl FromStr for Capability {
     }
 }
 
-/// Permission switches for one codemode script.
+/// 单个 codemode 脚本的权限开关。
 ///
-/// A script is allowed to use a capability only when its corresponding switch
-/// is enabled. The actual filesystem write scope is still governed by mounts.
+/// 只有对应开关启用时，脚本才能使用某项能力。实际文件系统写入范围仍由挂载决定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ScriptPermissions {
-    /// Allow running coreutils-wasm commands.
+    /// 允许运行 coreutils-wasm 命令。
     pub exec: bool,
-    /// Allow filesystem operations through the mounted capability surface.
+    /// 允许通过挂载能力面执行文件系统操作。
     pub fs: bool,
-    /// Allow `tool_call` and `tool_list`.
+    /// 允许 `tool_call` 和 `tool_list`。
     pub tools: bool,
-    /// Allow `tool_register` and `tool_unregister`.
+    /// 允许 `tool_register` 和 `tool_unregister`。
     pub register_tools: bool,
-    /// Allow registering tool lifecycle hooks.
+    /// 允许注册工具生命周期 Hook。
     pub hooks: bool,
-    /// Allow registering agent commands.
+    /// 允许注册 agent 命令。
     pub commands: bool,
-    /// Allow UI contributions.
+    /// 允许贡献 UI。
     pub ui: bool,
-    /// Allow private state access and logging.
+    /// 允许访问私有状态并输出日志。
     pub state: bool,
 }
 
 impl ScriptPermissions {
-    /// Permissions with every capability enabled, matching the legacy monty
-    /// defaults.
+    /// 启用全部能力的权限配置，与历史 monty 默认值一致。
     #[must_use]
     pub const fn allow_all() -> Self {
         Self {
@@ -211,7 +208,7 @@ impl ScriptPermissions {
         }
     }
 
-    /// Permissions with every capability denied.
+    /// 拒绝全部能力的权限配置。
     #[must_use]
     pub const fn deny_all() -> Self {
         Self {
@@ -226,7 +223,7 @@ impl ScriptPermissions {
         }
     }
 
-    /// Return whether `capability` is enabled.
+    /// 返回 `capability` 是否已启用。
     #[must_use]
     pub const fn allows(self, capability: Capability) -> bool {
         match capability {
@@ -241,7 +238,7 @@ impl ScriptPermissions {
         }
     }
 
-    /// Set one permission switch and return whether it was changed.
+    /// 设置一个权限开关，并返回值是否发生变化。
     pub fn set(&mut self, capability: Capability, enabled: bool) -> bool {
         let slot = match capability {
             Capability::Exec => &mut self.exec,
@@ -258,7 +255,7 @@ impl ScriptPermissions {
         changed
     }
 
-    /// Check authorization and return the script-visible error when denied.
+    /// 检查授权；被拒绝时返回脚本可见的结构化错误。
     pub fn authorize(self, capability: Capability) -> Result<(), CapabilityError> {
         if self.allows(capability) {
             Ok(())
@@ -267,7 +264,7 @@ impl ScriptPermissions {
         }
     }
 
-    /// Return every enabled capability in stable order.
+    /// 按稳定顺序返回全部已启用能力。
     #[must_use]
     pub fn enabled(self) -> Vec<Capability> {
         Capability::ALL
@@ -283,170 +280,169 @@ impl Default for ScriptPermissions {
     }
 }
 
-/// A structured capability failure that can be serialized back to a script.
+/// 可序列化回脚本的结构化能力失败。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CapabilityError {
-    /// The script does not have the required permission.
+    /// 脚本没有所需权限。
     #[error("capability `{capability}` is not permitted")]
     Unauthorized {
-        /// The denied capability.
+        /// 被拒绝的能力。
         capability: Capability,
     },
-    /// The requested capability name is not part of the shared surface.
+    /// 请求的能力名不属于共享能力面。
     #[error("unknown capability `{name}`")]
     UnknownCapability {
-        /// The unrecognized name supplied by the script.
+        /// 脚本提供的未识别名称。
         name: String,
     },
-    /// The engine or host failed while executing a capability.
+    /// 解释器或宿主执行能力失败。
     #[error("engine error in `{capability}`: {message}")]
     Engine {
-        /// The capability being executed.
+        /// 正在执行的能力。
         capability: Capability,
-        /// Diagnostic suitable for returning to the script.
+        /// 可返回给脚本的诊断信息。
         message: String,
     },
-    /// The capability exceeded its deadline.
+    /// 能力执行超过截止时间。
     #[error("capability `{capability}` timed out after {timeout_ms} ms")]
     Timeout {
-        /// The capability being executed.
+        /// 正在执行的能力。
         capability: Capability,
-        /// The deadline that elapsed.
+        /// 已经超时的截止时间。
         timeout_ms: u64,
     },
-    /// The capability was cancelled.
+    /// 能力执行已被取消。
     #[error("capability `{capability}` was cancelled")]
     Cancelled {
-        /// The cancelled capability.
+        /// 被取消的能力。
         capability: Capability,
     },
-    /// The request did not match the capability's contract.
+    /// 请求不符合能力契约。
     #[error("invalid request for `{capability}`: {message}")]
     InvalidRequest {
-        /// The capability being invoked.
+        /// 正在调用的能力。
         capability: Capability,
-        /// Why the request was rejected.
+        /// 请求被拒绝的原因。
         message: String,
     },
 }
 
-/// Options for an `exec` capability call.
+/// 调用 `exec` 能力时的选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExecOptions {
-    /// Standard input passed to the command.
+    /// 传给命令的标准输入。
     pub stdin: Option<String>,
-    /// Optional per-command timeout in milliseconds.
+    /// 可选的单命令超时时间，单位为毫秒。
     pub timeout_ms: Option<u64>,
-    /// Working directory inside the script filesystem.
+    /// 脚本文件系统内的工作目录。
     pub cwd: Option<String>,
 }
 
-/// Result of a coreutils-wasm command.
+/// coreutils-wasm 命令的执行结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecResult {
-    /// Process exit code.
+    /// 进程退出码。
     pub code: i32,
-    /// UTF-8 decoded standard output.
+    /// 按 UTF-8 解码的标准输出。
     pub stdout: String,
-    /// UTF-8 decoded standard error.
+    /// 按 UTF-8 解码的标准错误。
     pub stderr: String,
 }
 
-/// The kind of an entry returned by `fs_read_dir`.
+/// `fs_read_dir` 返回条目的类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FsEntryKind {
-    /// A regular file.
+    /// 普通文件。
     File,
-    /// A directory.
+    /// 目录。
     Directory,
-    /// A symbolic link.
+    /// 符号链接。
     Symlink,
-    /// A platform-specific entry kind.
+    /// 平台特定的条目类型。
     Other,
 }
 
-/// One entry returned by `fs_read_dir`.
+/// `fs_read_dir` 返回的一个目录条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsEntry {
-    /// Entry name relative to the listed directory.
+    /// 相对于所列目录的条目名称。
     pub name: String,
-    /// Entry kind.
+    /// 条目类型。
     pub kind: FsEntryKind,
 }
 
-/// A tool visible to a codemode script.
+/// codemode 脚本可见的工具。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDescriptor {
-    /// Tool name used by `tool_call`.
+    /// `tool_call` 使用的工具名。
     pub name: String,
-    /// Human-readable description.
+    /// 面向用户的描述。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// JSON Schema for tool arguments.
+    /// 工具参数的 JSON Schema。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Value>,
-    /// JSON Schema for the tool result.
+    /// 工具结果的 JSON Schema。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
 }
 
-/// A tool registration requested by a script.
+/// 脚本请求的工具注册。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolRegistration {
-    /// Public tool metadata.
+    /// 公开的工具元数据。
     pub tool: ToolDescriptor,
-    /// Engine-specific identifier of the script callback implementing the tool.
+    /// 实现该工具的脚本回调在解释器内的标识。
     pub handler: String,
 }
 
-/// A status message contributed by a script.
+/// 脚本贡献的状态消息。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiPanel {
-    /// Stable panel identifier.
+    /// 稳定的面板标识。
     pub id: String,
-    /// Panel title.
+    /// 面板标题。
     pub title: String,
-    /// Renderer-neutral panel content.
+    /// 与渲染器无关的面板内容。
     pub content: Value,
 }
 
-/// Log severity used by the shared `log` capability.
+/// 共享 `log` 能力使用的日志级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
-    /// Diagnostic detail.
+    /// 诊断细节。
     Debug,
-    /// Normal information.
+    /// 普通信息。
     Info,
-    /// Recoverable problem.
+    /// 可恢复的问题。
     Warn,
-    /// Operation failure.
+    /// 操作失败。
     Error,
 }
 
-/// The host capabilities exposed to both script engines.
+/// 向两个脚本解释器暴露的宿主能力。
 ///
-/// Implementations are object-safe so an engine can hold
-/// `Arc<dyn CapabilitySurface>`. Implementations must authorize each operation
-/// with [`CapabilitySurface::authorize`] before performing side effects.
+/// 实现必须是对象安全的，使解释器可以持有 `Arc<dyn CapabilitySurface>`。
+/// 实现执行副作用前必须通过 [`CapabilitySurface::authorize`] 校验每项操作。
 pub trait CapabilitySurface: Send + Sync + 'static {
-    /// Return the permissions attached to this script.
+    /// 返回附加到脚本的权限。
     fn permissions(&self) -> ScriptPermissions;
 
-    /// Return the enabled capabilities in stable order.
+    /// 按稳定顺序返回已启用能力。
     fn capabilities(&self) -> Vec<Capability> {
         self.permissions().enabled()
     }
 
-    /// Authorize one capability against this surface's permission set.
+    /// 根据该能力面的权限集授权一项能力。
     fn authorize(&self, capability: Capability) -> Result<(), CapabilityError> {
         self.permissions().authorize(capability)
     }
 
-    /// Run a coreutils-wasm command.
+    /// 运行 coreutils-wasm 命令。
     fn exec(
         &self,
         name: &str,
@@ -454,55 +450,55 @@ pub trait CapabilitySurface: Send + Sync + 'static {
         options: ExecOptions,
     ) -> CapabilityFuture<'_, ExecResult>;
 
-    /// Read a file as bytes.
+    /// 以字节形式读取文件。
     fn fs_read(&self, path: &str) -> CapabilityFuture<'_, Vec<u8>>;
 
-    /// Write bytes to a file.
+    /// 将字节写入文件。
     fn fs_write(&self, path: &str, contents: Vec<u8>) -> CapabilityFuture<'_, ()>;
 
-    /// List a directory.
+    /// 列出目录内容。
     fn fs_read_dir(&self, path: &str) -> CapabilityFuture<'_, Vec<FsEntry>>;
 
-    /// Check whether a path exists.
+    /// 检查路径是否存在。
     fn fs_exists(&self, path: &str) -> CapabilityFuture<'_, bool>;
 
-    /// Create a directory.
+    /// 创建目录。
     fn fs_mkdir(&self, path: &str, recursive: bool) -> CapabilityFuture<'_, ()>;
 
-    /// Remove a file or directory.
+    /// 删除文件或目录。
     fn fs_remove(&self, path: &str, recursive: bool) -> CapabilityFuture<'_, ()>;
 
-    /// Invoke a host tool and return its JSON result.
+    /// 调用宿主工具并返回 JSON 结果。
     fn tool_call(&self, name: &str, args: Value) -> CapabilityFuture<'_, Value>;
 
-    /// List host tools visible to the script.
+    /// 列出脚本可见的宿主工具。
     fn tool_list(&self) -> CapabilityFuture<'_, Vec<ToolDescriptor>>;
 
-    /// Register a script-provided host tool.
+    /// 注册脚本提供的宿主工具。
     fn tool_register(&self, registration: ToolRegistration) -> CapabilityFuture<'_, ()>;
 
-    /// Unregister a script-provided host tool.
+    /// 注销脚本提供的宿主工具。
     fn tool_unregister(&self, name: &str) -> CapabilityFuture<'_, ()>;
 
-    /// Read a private script state value.
+    /// 读取脚本私有状态值。
     fn state_get(&self, key: &str) -> CapabilityFuture<'_, Option<Value>>;
 
-    /// Write a private script state value.
+    /// 写入脚本私有状态值。
     fn state_set(&self, key: &str, value: Value) -> CapabilityFuture<'_, ()>;
 
-    /// Emit a script log record.
+    /// 输出一条脚本日志。
     fn log(&self, level: LogLevel, message: &str) -> CapabilityFuture<'_, ()>;
 
-    /// Update a short status line.
+    /// 更新简短状态行。
     fn ui_status(&self, message: &str) -> CapabilityFuture<'_, ()>;
 
-    /// Set or replace a UI panel.
+    /// 设置或替换 UI 面板。
     fn ui_panel(&self, panel: UiPanel) -> CapabilityFuture<'_, ()>;
 
-    /// Clear script-contributed UI state.
+    /// 清除脚本贡献的 UI 状态。
     fn ui_clear(&self) -> CapabilityFuture<'_, ()>;
 
-    /// Install a renderer-neutral custom tool renderer.
+    /// 安装与渲染器无关的自定义工具渲染器。
     fn ui_tool_render(&self, tool: &str, renderer: Value) -> CapabilityFuture<'_, ()>;
 }
 

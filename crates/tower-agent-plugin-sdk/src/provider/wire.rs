@@ -1,7 +1,7 @@
-//! Shared JSONL wire protocol for subprocess and dynamic providers.
+//! 子进程与动态 Provider 共用的 JSONL 协议。
 //!
-//! The request is one JSON line. Responses are `SidecarEvent` JSON lines and
-//! are assembled into the provider event stream by [`SidecarAssembler`].
+//! 请求是一行 JSON；响应是一组 `SidecarEvent` JSON 行，由 [`SidecarAssembler`]
+//! 组装成 Provider 事件流。
 
 use std::collections::VecDeque;
 
@@ -13,7 +13,7 @@ use tower_agent_provider::{
 
 const PROTOCOL_VERSION: u32 = 1;
 
-/// One provider request sent to a sidecar process or dynamic plugin.
+/// 发送给 Sidecar 进程或动态插件的一次 Provider 请求。
 #[derive(Debug, Serialize)]
 pub struct SidecarRequest {
     protocol_version: u32,
@@ -26,7 +26,7 @@ pub struct SidecarRequest {
 }
 
 impl SidecarRequest {
-    /// Convert a provider stream request into its JSONL wire representation.
+    /// 把 Provider 流请求转换为 JSONL 协议表示。
     #[must_use]
     pub fn from_request(request: &StreamRequest) -> Self {
         Self {
@@ -46,40 +46,40 @@ impl SidecarRequest {
     }
 }
 
-/// A provider event emitted as one JSON line.
+/// 以一行 JSON 表示的 Provider 事件。
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SidecarEvent {
-    /// The provider stream has started.
+    /// Provider 流已开始。
     Start,
-    /// Append text to the response.
+    /// 向响应追加文本。
     TextDelta {
-        /// Text fragment to append.
+        /// 要追加的文本片段。
         text: String,
     },
-    /// Append reasoning text to the response.
+    /// 向响应追加推理文本。
     ThinkingDelta {
-        /// Reasoning fragment to append.
+        /// 要追加的推理片段。
         text: String,
     },
-    /// Complete the response.
+    /// 完成响应。
     Done {
-        /// Optional complete assistant message that replaces the assembled one.
+        /// 可选的完整 assistant 消息，用于替换已组装的消息。
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<Box<AssistantMessage>>,
-        /// Optional final text for the assembled message.
+        /// 组装消息的可选最终文本。
         #[serde(skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
-    /// Fail the response.
+    /// 使响应失败。
     Error {
-        /// Human-readable failure reason.
+        /// 面向用户的失败原因。
         message: String,
     },
 }
 
 impl SidecarEvent {
-    /// Encode this event as one newline-terminated JSONL record.
+    /// 将该事件编码为以换行结束的一条 JSONL 记录。
     pub fn to_json_line(&self) -> Result<String, serde_json::Error> {
         let mut line = serde_json::to_string(self)?;
         line.push('\n');
@@ -87,7 +87,7 @@ impl SidecarEvent {
     }
 }
 
-/// Converts provider JSONL events into the canonical assistant event stream.
+/// 将 Provider JSONL 事件转换为标准 assistant 事件流。
 pub struct SidecarAssembler {
     partial: AssistantMessage,
     started: bool,
@@ -96,7 +96,7 @@ pub struct SidecarAssembler {
 }
 
 impl SidecarAssembler {
-    /// Create an assembler for the requested model.
+    /// 为请求的模型创建组装器。
     #[must_use]
     pub fn new(model: &Model) -> Self {
         Self {
@@ -107,18 +107,18 @@ impl SidecarAssembler {
         }
     }
 
-    /// Whether a terminal event has been produced or queued.
+    /// 是否已经产生或排队了终止事件。
     #[must_use]
     pub fn is_terminal(&self) -> bool {
         self.terminal
     }
 
-    /// Remove the next assembled event, if one is ready.
+    /// 如果有就绪事件，取出下一个已组装事件。
     pub fn pop(&mut self) -> Option<AssistantMessageEvent> {
         self.pending.pop_front()
     }
 
-    /// Apply one wire event and queue the corresponding assistant events.
+    /// 应用一个协议事件，并排队对应的 assistant 事件。
     pub fn apply(&mut self, event: SidecarEvent) {
         match event {
             SidecarEvent::Start => self.ensure_started(),
@@ -181,7 +181,7 @@ impl SidecarAssembler {
         }
     }
 
-    /// Fail the response and queue a terminal error event.
+    /// 使响应失败，并排队一个终止错误事件。
     pub fn fail(&mut self, message: String) {
         self.ensure_started();
         self.terminal = true;

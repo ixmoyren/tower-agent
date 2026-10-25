@@ -99,18 +99,18 @@ pub struct ModOptions {
     pub requires: Vec<String>,
 }
 
-/// Options for writing a JIT plugin to the persistent store.
+/// 将 JIT 插件写入持久存储的选项。
 #[derive(Debug, Clone, Default)]
 pub struct ScriptWriteOptions {
-    /// Permissions to persist with the script.
+    /// 随脚本持久化的权限。
     pub permissions: Option<ScriptPermissions>,
-    /// Host capabilities required by the script.
+    /// 脚本依赖的宿主能力。
     pub requires: Vec<String>,
-    /// Script language. The Python manager currently accepts only [`ScriptLanguage::Monty`].
+    /// 脚本语言。当前 Python 管理器只接受 [`ScriptLanguage::Monty`]。
     pub language: Option<ScriptLanguage>,
-    /// Whether the script should be loaded on startup.
+    /// 启动时是否加载该脚本。
     pub enabled: Option<bool>,
-    /// Explicit storage scope. Defaults to the manager's project scope.
+    /// 显式存储作用域；默认使用管理器的项目作用域。
     pub scope: Option<ConfigScope>,
 }
 
@@ -125,22 +125,22 @@ pub struct ModSummary {
     pub code_len: usize,
 }
 
-/// One effective persisted script, including whether it is currently loaded.
+/// 一项生效的持久化脚本，包括其当前是否已加载。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptSummary {
-    /// Script name.
+    /// 脚本名称。
     pub name: String,
-    /// Interpreter declared by the script.
+    /// 脚本声明的解释器。
     pub language: ScriptLanguage,
-    /// User or project storage scope.
+    /// 用户或项目存储作用域。
     pub scope: ConfigScope,
-    /// Whether the script is loaded on startup.
+    /// 启动时是否加载该脚本。
     pub enabled: bool,
-    /// Source size in bytes.
+    /// 源码大小，单位为字节。
     pub code_len: usize,
-    /// Whether this process currently has the script loaded.
+    /// 当前进程是否已加载该脚本。
     pub loaded: bool,
-    /// Tools currently provided by the loaded script.
+    /// 已加载脚本当前提供的工具。
     pub tools: Vec<String>,
 }
 
@@ -158,7 +158,7 @@ pub struct ModManager {
     capability_surface: Mutex<Option<Arc<dyn CapabilitySurface>>>,
     mounts: Mutex<MountTable>,
     permissions: Mutex<BTreeMap<String, ModPermissions>>,
-    /// Runtime grants for capabilities outside the persisted permission set.
+    /// 持久权限集之外的运行时能力授权。
     permission_policy: Mutex<PermissionPolicy>,
     /// 三形态共用的注册表（调用方通常塞入内置静态插件）。
     registry: Mutex<PluginRegistry>,
@@ -172,9 +172,9 @@ pub struct ModManager {
     specs: Mutex<BTreeMap<String, Vec<ToolSpec>>>,
     requires: Mutex<BTreeMap<String, Vec<String>>>,
     kv: Mutex<BTreeMap<String, Value>>,
-    /// Persistent JIT plugin store and the current project scope.
+    /// 持久 JIT 插件存储及当前项目作用域。
     script_storage: Mutex<Option<ScriptStorage>>,
-    /// Session-scoped script hook registry shared with other codemode engines.
+    /// 与其他 codemode 解释器共用的会话级脚本 Hook 注册表。
     hook_registry: Mutex<Option<Arc<ScriptHookRegistry>>>,
     closed: AtomicBool,
     self_weak: OnceLock<Weak<ModManager>>,
@@ -190,8 +190,7 @@ impl std::fmt::Debug for ModManager {
 }
 
 impl ModManager {
-    /// Execute one generated monty/Python program without installing it as a
-    /// persistent JIT plugin.
+    /// 执行一段生成的 monty/Python 程序，但不将其安装为持久 JIT 插件。
     pub async fn execute_codemode(
         self: &Arc<Self>,
         request: CodemodeRequest,
@@ -447,13 +446,13 @@ impl ModManager {
         self.pool.idle_count()
     }
 
-    /// Attach the persistent script store and the current project scope.
+    /// 接入持久脚本存储及当前项目作用域。
     pub fn set_script_store(&self, store: Arc<dyn ScriptStore>, project: ConfigScope) {
         *self.script_storage.lock().expect("script storage poisoned") =
             Some(ScriptStorage { store, project });
     }
 
-    /// Detach persistent script storage; scripts then live only in this process.
+    /// 断开持久脚本存储；此后脚本只存在于当前进程中。
     pub fn clear_script_store(&self) {
         *self.script_storage.lock().expect("script storage poisoned") = None;
     }
@@ -465,13 +464,13 @@ impl ModManager {
             .clone()
     }
 
-    /// Current project scope used by authoring tools, when storage is attached.
+    /// 接入存储后供作者工具使用的当前项目作用域。
     #[must_use]
     pub fn script_project_scope(&self) -> Option<ConfigScope> {
         self.script_storage().map(|storage| storage.project)
     }
 
-    /// List effective stored scripts plus process-only scripts.
+    /// 列出生效的已存储脚本以及仅存在于当前进程的脚本。
     pub async fn list_scripts(&self) -> Result<Vec<ScriptSummary>, PluginError> {
         let loaded = self.list();
         let Some(storage) = self.script_storage() else {
@@ -530,7 +529,7 @@ impl ModManager {
         Ok(summaries.into_values().collect())
     }
 
-    /// Mark an already loaded script as enabled in persistent storage.
+    /// 将已加载脚本标记为在持久存储中启用。
     pub async fn persist_script(
         &self,
         name: &str,
@@ -567,7 +566,7 @@ impl ModManager {
         .await
     }
 
-    /// Remove a script from the selected scope and unload it.
+    /// 从选定作用域删除脚本并卸载它。
     pub async fn remove_script(
         &self,
         name: &str,
@@ -594,12 +593,12 @@ impl ModManager {
         Ok(removed || existed)
     }
 
-    /// Discard a script from the current project and unload it.
+    /// 丢弃当前项目中的脚本并卸载它。
     pub async fn discard_script(&self, name: &str) -> Result<bool, PluginError> {
         self.remove_script(name, None).await
     }
 
-    /// Load enabled scripts from storage, with project records overriding user records.
+    /// 从存储加载已启用脚本，项目记录覆盖用户记录。
     pub async fn load_persisted(self: &Arc<Self>) -> usize {
         if self.closed.load(Ordering::SeqCst) {
             return 0;
@@ -768,8 +767,7 @@ impl ModManager {
             .insert(name.to_string(), permissions);
     }
 
-    /// Replace the session permission policy used for capabilities not persisted
-    /// in a script's [`ScriptPermissions`].
+    /// 替换会话权限策略，用于脚本 [`ScriptPermissions`] 中未持久化的能力。
     pub fn set_permission_policy(&self, policy: PermissionPolicy) {
         *self
             .permission_policy
@@ -777,7 +775,7 @@ impl ModManager {
             .expect("permission policy poisoned") = policy;
     }
 
-    /// Attach the session hook registry used by script `on(...)` registrations.
+    /// 接入脚本 `on(...)` 注册所使用的会话 Hook 注册表。
     pub fn set_hook_registry(&self, registry: Arc<ScriptHookRegistry>) {
         *self.hook_registry.lock().expect("hook registry poisoned") = Some(registry);
     }
@@ -850,7 +848,7 @@ impl ModManager {
             .await
     }
 
-    /// Write a script through the persistent store and install it when enabled.
+    /// 通过持久存储写入脚本，并在启用时安装它。
     pub async fn write_script(
         self: &Arc<Self>,
         name: &str,

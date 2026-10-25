@@ -1,7 +1,7 @@
-//! Explicit codemode script export/import.
+//! 显式导出和导入 codemode 脚本。
 //!
-//! Storage remains the source of truth. This module only projects scripts into one
-//! reviewable file per script and restores them through [`ScriptStore`].
+//! 存储仍是唯一真源。本模块只把脚本投影为便于审阅的单脚本文件，并通过
+//! [`ScriptStore`] 恢复。
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,10 +34,9 @@ struct ScriptFileHeader {
     source_hash: String,
 }
 
-/// Export one scope into `dir`, replacing stale files created by a previous export.
+/// 将一个作用域导出到 `dir`，替换上次导出产生但本次已不存在的旧文件。
 ///
-/// The conflict policy is not invoked here: every storage record gets one deterministic
-/// file name derived from its script name.
+/// 此处不触发冲突策略：每条存储记录都会根据脚本名得到确定性的文件名。
 pub async fn export_scripts(
     store: &dyn ScriptStore,
     scope: &ConfigScope,
@@ -62,10 +61,10 @@ pub async fn export_scripts(
     Ok(records.len())
 }
 
-/// Import every `*.codemode` file in `dir`. Same-scope/name records are overwritten.
+/// 导入 `dir` 中全部 `*.codemode` 文件；相同作用域和名称的记录会被覆盖。
 ///
-/// When `scope_override` is set, all files are restored into that scope. Otherwise each
-/// file is restored into the scope stored in its metadata header.
+/// 设置 `scope_override` 时，全部文件恢复到该作用域；否则每个文件恢复到元数据头中
+/// 保存的作用域。
 pub async fn import_scripts(
     store: &dyn ScriptStore,
     dir: &Path,

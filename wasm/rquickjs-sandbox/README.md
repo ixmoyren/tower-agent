@@ -58,9 +58,11 @@ WASI_SDK=~/.cache/wasi-sdk-34.0-x86_64-linux ./generate.sh
 **不需要 quickjs-ng 子模块，也不需要 vendor**：crates.io 上的 `rquickjs-sys` 0.14 **自带**那 4 个
 C 文件（`quickjs.c` / `libregexp.c` / `libunicode.c` / `dtoa.c`），实测直接编得过、跑得起来。
 
-产物：`dist/codemode.wasm`（ **796 KB**；`dist/`、`src/bindings.rs`、`target/` 都不入库）。
+产物：`crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`（约 796 KB）；
+`src/bindings.rs` 与 `target/` 不入库。
 
-## 下一步
+## 宿主实现
 
-宿主侧 `crates/tower-agent-plugin-rquickjs`：`bindgen!` 绑定 + 实现 `exec`（起 coreutils 组件、内存 stdio、
-设 `argv[0]`）+ 会话 preopen + 冒烟测试。trap 要当成「脚本失败」并 **丢弃实例**（trap 后不可复用）。
+宿主侧实现位于 `crates/tower-agent-plugin-rquickjs`：使用 `bindgen!` 绑定组件，实现
+`exec`（启动 coreutils 组件、内存 stdio、设置 `argv[0]`）、会话 preopen 和冒烟测试。
+Wasm trap 统一作为脚本失败处理，并丢弃对应实例，避免复用 trap 后的状态。

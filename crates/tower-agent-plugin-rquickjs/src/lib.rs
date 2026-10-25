@@ -595,8 +595,7 @@ impl CodemodeHost {
         Ok(host)
     }
 
-    /// Replace the runtime policy used for capabilities absent from the persisted
-    /// [`ScriptPermissions`].
+    /// 替换运行时权限策略，用于持久化 [`ScriptPermissions`] 中未声明的能力。
     pub fn set_permission_policy(&self, permission_policy: PermissionPolicy) {
         *self
             .backend
@@ -605,7 +604,7 @@ impl CodemodeHost {
             .expect("codemode permission policy poisoned") = permission_policy;
     }
 
-    /// Attach the session hook registry used by JavaScript `on(...)` registrations.
+    /// 接入 JavaScript `on(...)` 注册所使用的会话 Hook 注册表。
     pub fn set_hook_registry(&self, hook_registry: Arc<ScriptHookRegistry>) {
         *self
             .backend

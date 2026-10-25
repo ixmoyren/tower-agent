@@ -1,4 +1,4 @@
-//! Shared script hook registry for both codemode engines.
+//! 两个 codemode 解释器共用的脚本 Hook 注册表。
 
 use std::{
     collections::BTreeMap,
@@ -12,18 +12,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-/// Hook event exposed to scripts as `tool_call` or `tool_result`.
+/// 以 `tool_call` 或 `tool_result` 暴露给脚本的 Hook 事件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptHookEvent {
-    /// Runs before a tool call.
+    /// 在工具调用开始前运行。
     ToolCall,
-    /// Runs for each tool result.
+    /// 对每个工具结果运行。
     ToolResult,
 }
 
 impl ScriptHookEvent {
-    /// Stable script-facing wire name.
+    /// 脚本侧使用的稳定协议名称。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -32,7 +32,7 @@ impl ScriptHookEvent {
         }
     }
 
-    /// Parse a script-facing event name.
+    /// 解析脚本侧传入的事件名称。
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -49,9 +49,9 @@ impl fmt::Display for ScriptHookEvent {
     }
 }
 
-/// Engine adapter that invokes one script function.
+/// 调用一个脚本函数的解释器适配器。
 pub trait ScriptHookHandler: Send + Sync + 'static {
-    /// Invoke the script handler with a JSON payload.
+    /// 使用 JSON 载荷调用脚本处理器。
     fn invoke(
         &self,
         event: ScriptHookEvent,
@@ -59,45 +59,45 @@ pub trait ScriptHookHandler: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<Value, String>>;
 }
 
-/// Failure while invoking a registered script hook.
+/// 调用已注册脚本 Hook 时发生的失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScriptHookError {
-    /// The handler exceeded its wall-clock budget.
+    /// 处理器超过实际耗时预算。
     #[error("hook `{owner}` for `{event}` timed out after {timeout_ms} ms")]
     Timeout {
-        /// Registered script owner.
+        /// 注册 Hook 的脚本所有者。
         owner: String,
-        /// Hook event.
+        /// Hook 事件。
         event: ScriptHookEvent,
-        /// Configured timeout.
+        /// 配置的超时时间。
         timeout_ms: u64,
     },
-    /// The caller cancelled hook execution.
+    /// 调用方取消了 Hook 执行。
     #[error("hook `{owner}` for `{event}` was cancelled")]
     Cancelled {
-        /// Registered script owner.
+        /// 注册 Hook 的脚本所有者。
         owner: String,
-        /// Hook event.
+        /// Hook 事件。
         event: ScriptHookEvent,
     },
-    /// The engine/script returned an error.
+    /// 解释器或脚本返回错误。
     #[error("hook `{owner}` for `{event}` failed: {message}")]
     Failed {
-        /// Registered script owner.
+        /// 注册 Hook 的脚本所有者。
         owner: String,
-        /// Hook event.
+        /// Hook 事件。
         event: ScriptHookEvent,
-        /// Engine error text.
+        /// 解释器错误文本。
         message: String,
     },
 }
 
-/// One hook result, annotated with its registered owner.
+/// 一个 Hook 结果，并标记其注册所有者。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScriptHookResult {
-    /// Script owner (usually `engine:name`).
+    /// 脚本所有者，通常是 `engine:name`。
     pub owner: String,
-    /// JSON value returned by the script.
+    /// 脚本返回的 JSON 值。
     pub value: Result<Value, ScriptHookError>,
 }
 
@@ -111,7 +111,7 @@ struct RegistryInner {
     entries: BTreeMap<(String, ScriptHookEvent), HookEntry>,
 }
 
-/// Session-scoped registry shared by monty and JavaScript scripts.
+/// monty 与 JavaScript 脚本共用、作用域为会话的注册表。
 #[derive(Clone)]
 pub struct ScriptHookRegistry {
     inner: Arc<Mutex<RegistryInner>>,
@@ -130,20 +130,20 @@ impl Default for ScriptHookRegistry {
 }
 
 impl ScriptHookRegistry {
-    /// Construct an empty registry with the default 5 second per-hook timeout.
+    /// 构造空注册表，每个 Hook 默认超时 5 秒。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Replace the per-hook timeout.
+    /// 替换每个 Hook 的超时时间。
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Register or replace the handler for one script owner and event.
+    /// 为指定脚本所有者和事件注册或替换处理器。
     pub fn register(
         &self,
         owner: impl Into<String>,
@@ -157,7 +157,7 @@ impl ScriptHookRegistry {
             .insert((owner.into(), event), HookEntry { handler });
     }
 
-    /// Remove all hooks owned by one script. Returns the number removed.
+    /// 删除指定脚本拥有的全部 Hook，并返回删除数量。
     pub fn unregister_owner(&self, owner: &str) -> usize {
         let mut inner = self.inner.lock().expect("script hook registry poisoned");
         let before = inner.entries.len();
@@ -167,7 +167,7 @@ impl ScriptHookRegistry {
         before - inner.entries.len()
     }
 
-    /// Number of registered hooks.
+    /// 已注册 Hook 的数量。
     #[must_use]
     pub fn len(&self) -> usize {
         self.inner
@@ -177,13 +177,13 @@ impl ScriptHookRegistry {
             .len()
     }
 
-    /// Whether no hooks are registered.
+    /// 是否没有注册任何 Hook。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Invoke all hooks for `event` in stable owner order.
+    /// 按稳定所有者顺序调用 `event` 的全部 Hook。
     pub async fn invoke(
         &self,
         event: ScriptHookEvent,

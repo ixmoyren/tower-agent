@@ -1,4 +1,4 @@
-//! Tool capability coverage for the JavaScript codemode engine.
+//! JavaScript codemode 解释器的工具能力覆盖测试。
 
 use std::sync::{
     Arc,

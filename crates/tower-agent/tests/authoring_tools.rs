@@ -1,4 +1,4 @@
-//! Shared codemode authoring tools exposed to both script engines.
+//! 向两个脚本解释器暴露的共享 codemode 作者工具。
 
 #![cfg(all(feature = "monty", feature = "rquickjs"))]
 
