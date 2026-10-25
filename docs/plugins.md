@@ -93,7 +93,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 - 卸载安全：宿主以 `Arc<LoadedPlugin>` 持有模块，调用带引用计数； **存在 in-flight 调用时拒绝卸载**（`stop` 后等待归零）。
 - 大插件落在这里：`sandbox`（进程/权限隔离）、`memory`、`persist`（会话/向量/文件持久化）、`codemode`。
 
-> 实现状态（M2 已落地）：`tower-agent-plugin` 的 `dynamic` feature（=`dep:stabby` + `dep:libloading`）提供 `LoadedPlugin::load` / `call` / `stop` / `unload`，`#[repr(C)]` 的 `PluginVTable`（`manifest` / `init` / `call` / `shutdown`）与 stabby 的 ABI 清单（`AbiManifest` / `AbiCapability` / `AbiToolDescriptor` / `AbiVersion`）做 SDK ABI major 校验；`tower-agent-plugin-sdk` 的 `dynamic` feature 提供 `declare_dynamic_plugin!`。示例插件在 `examples/plugin-dyn`，实际动态工具见 `crates/tower-agent-plugin-shell`。
+> 实现状态（M2 已落地）：`tower-agent-plugin` 的 `dynamic` feature（=`dep:stabby` + `dep:libloading`）提供 `LoadedPlugin::load` / `call` / `stop` / `unload`，`#[repr(C)]` 的 `PluginVTable`（`manifest` / `init` / `call` / `shutdown`）与 stabby 的 ABI 清单（`AbiManifest` / `AbiCapability` / `AbiToolDescriptor` / `AbiVersion`）做 SDK ABI major 校验；`tower-agent-plugin-sdk` 的 `dynamic` feature 提供 `declare_dynamic_plugin!`。动态库的扫描 / 加载 / ABI 适配 / 工具包装由 `tower-agent-plugin` 的 `load_dynamic_plugins` 负责；宿主只需要提供 `HostDispatch` 并把返回的 `DynamicPlugin` 注册进自己的注册表。示例插件在 `examples/plugin-dyn`，实际动态工具见 `crates/tower-agent-plugin-shell`。
 
 ### 4.3 热重载插件（monty）
 
@@ -118,7 +118,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 >
 > **`protected` 标记与遮蔽规则**：`PluginManifest.protected` 的实现 **永不被遮蔽**——JIT 运行时（agent-monty）以一张 protected 插件清单注册（提供 `tool.jit_*` 与 `jit.run`），任何试图用同名插件/同名工具遮蔽它的插件会被 `ModManager` **阻断**并回滚。除它之外：JIT 可以遮蔽静态与动态插件， **JIT 之间也允许**，规则是「后写覆盖先写」，工具目录按名去重并登记 `ModManager::shadowed_tools()`。
 >
-> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 monty JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件仍从 `dirs::config_dir()/tower-agent/plugins` 加载。
+> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 monty JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件由 `tower-agent-plugin` 的加载器从 `dirs::config_dir()/tower-agent/plugins` 发现并加载；CLI 只提供宿主回调桥，ABI / dlopen 不在 CLI，也不在 monty 里。
 
 ## 5. 插件模型
 
@@ -344,7 +344,7 @@ crates/
 [features]
 default = ["static"]
 static = []
-dynamic = ["dep:stabby", "dep:libloading"]
+dynamic = ["dep:stabby", "dep:libloading", "dep:rkyv", "dep:serde_json", "dep:tokio"]
 # Provider 能力在 tower-agent-plugin-sdk 中：
 # provider = ["dep:tower-agent-provider", ...]
 # 热重载后端见 tower-agent-plugin-monty

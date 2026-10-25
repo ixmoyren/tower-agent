@@ -1,12 +1,11 @@
-//! 动态插件（stabby `cdylib`）接入：包成注册表载荷，并打通**宿主回调**。
+//! 动态插件加载：扫目录、`dlopen`、ABI 适配，并把插件包装成 [`StaticPlugin`] 载荷。
 //!
-//! 与宿主的交互走 rkyv 归档载荷（结构化、零反序列化）：宿主把 `AbiToolCall` 归档后交给
-//! 插件；插件通过 `HostVTable` 回调宿主函数（`tool_call` / `log` / `state_*` / `ui_*` …），
-//! 参数与结果同样是归档载荷。
+//! 这是**插件宿主核心**的一部分：上层（CLI / 服务端 / 测试）只负责提供
+//! [`HostDispatch`] 和最终把 [`DynamicPlugin`] 注册进自己的 [`PluginRegistry`]，
+//! 不重复实现 `.so` 扫描、ABI 调用与工具适配。
 //!
-//! 同步/异步桥：插件 `call` 与宿主回调都是同步 `extern "C"`，而宿主能力（`tool_call`）
-//! 是 async。这里把插件调用放进 `spawn_blocking`，回调里用 `Handle::block_on` 等异步派发
-//! 完成——因此需要**多线程 runtime**（`#[tokio::main(flavor = "multi_thread")]`）。
+//! 与插件的交互走 rkyv 归档载荷；插件调用是同步 `extern "C"`，这里用宿主 runtime
+//! 的 `spawn_blocking` 把它桥到 async 工具服务。
 
 use std::{
     collections::BTreeSet,
@@ -18,21 +17,44 @@ use std::{
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tower::Service;
-use tower_agent_core::{AgentError, AgentTool, AgentToolResult, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::{
-    AbiToolCall, AbiValue, ArchivedAbiToolResult, ArchivedAbiValue, HostDispatch, LoadedPlugin,
-    PluginContext, PluginError, PluginManifest, PluginRegistry, StaticPlugin,
+use tower_agent_runtime::{
+    AgentError, AgentTool, AgentToolResult, ToolCallRequest, ToolResultStream,
 };
 
-use crate::{host::HostCall, manager::ModManager};
+use crate::{
+    AbiToolCall, AbiValue, ArchivedAbiToolResult, HostDispatch, LoadedPlugin, PluginContext,
+    PluginError, PluginManifest, PluginRegistry, StaticPlugin,
+};
 
-/// 一个已加载动态插件的注册表载荷：把它的 `tool.<name>` 能力暴露成工具。
-pub struct LoadedPluginPayload {
+/// 一个已加载的动态插件，已经适配成注册表可接受的 [`StaticPlugin`]。
+pub struct DynamicPlugin {
     loaded: Arc<LoadedPlugin>,
     manifest: PluginManifest,
 }
 
-impl StaticPlugin for LoadedPluginPayload {
+impl DynamicPlugin {
+    /// 插件名。
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.manifest.name
+    }
+
+    /// 插件清单。
+    #[must_use]
+    pub fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    fn new(loaded: LoadedPlugin) -> Self {
+        let manifest = loaded.manifest().clone();
+        Self {
+            loaded: Arc::new(loaded),
+            manifest,
+        }
+    }
+}
+
+impl StaticPlugin for DynamicPlugin {
     fn manifest(&self) -> PluginManifest {
         self.manifest.clone()
     }
@@ -117,7 +139,7 @@ impl Service<ToolCallRequest> for DynamicTool {
                     ))));
                 }
             };
-            // 插件调用是同步的，放到阻塞线程；回调里再 block_on 宿主派发。
+            // 插件调用是同步的，放到阻塞线程；宿主回调在 runtime 上等待。
             let response =
                 tokio::task::spawn_blocking(move || loaded.call_archived(&request_bytes))
                     .await
@@ -152,86 +174,22 @@ impl Service<ToolCallRequest> for DynamicTool {
     }
 }
 
-/// 插件 -> 宿主的通道桥：回调在阻塞线程发请求，异步任务在 runtime 上派发。
+/// 从目录加载全部动态库，返回适配好的插件；失败的插件事务性返回错误。
 ///
-/// 这样与 runtime flavor 无关：插件线程阻塞等待时，runtime 仍在推进派发任务。
-type HostRequest = (
-    String,
-    AbiValue,
-    tokio::sync::oneshot::Sender<Result<AbiValue, String>>,
-);
-
-struct ChannelHost {
-    tx: tokio::sync::mpsc::UnboundedSender<HostRequest>,
-}
-
-impl HostDispatch for ChannelHost {
-    fn call(&self, function: &str, args: &ArchivedAbiValue) -> Result<AbiValue, String> {
-        let value = AbiValue::from_archived(args);
-        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        self.tx
-            .send((function.to_string(), value, reply_tx))
-            .map_err(|_| "mods host is gone".to_string())?;
-        // 安全说明（行为层面）：本方法运行在 `spawn_blocking` 线程上，阻塞是预期行为。
-        reply_rx
-            .blocking_recv()
-            .map_err(|_| "mods host is gone".to_string())?
-    }
-}
-
-/// 为某个插件建通道桥并启动异步派发任务；任务在通道关闭（插件释放）后自然结束。
-fn host_bridge(
-    manager: &Arc<ModManager>,
-    plugin: &str,
-    handle: &tokio::runtime::Handle,
-) -> Arc<dyn HostDispatch> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<HostRequest>();
-    let manager = Arc::clone(manager);
-    let plugin = plugin.to_string();
-    handle.spawn(async move {
-        while let Some((function, args, reply)) = rx.recv().await {
-            let result = manager
-                .dispatch(host_call(function, args, plugin.clone()))
-                .await
-                .map(|value| AbiValue::from_json(&value));
-            let _ = reply.send(result);
-        }
-    });
-    Arc::new(ChannelHost { tx })
-}
-
-/// 把插件的结构化调用转成宿主的 `HostCall`（对象参数 -> 关键字参数）。
-fn host_call(function: String, args: AbiValue, plugin: String) -> HostCall {
-    let json = args.to_json();
-    let (positional, kwargs) = match json {
-        Value::Object(map) => (Vec::new(), map),
-        other => (vec![other], serde_json::Map::new()),
-    };
-    HostCall {
-        function,
-        args: positional,
-        kwargs: kwargs.into_iter().collect(),
-        setup: false,
-        plugin,
-    }
-}
-
-/// 从目录加载动态库（`.so` / `.dll` / `.dylib`）并注册进注册表。返回加载的插件名。
+/// 目录不存在时返回空列表。同名插件只保留第一个。
 ///
 /// # Safety
 ///
-/// 目录里的库会被 dlopen 并执行，调用方必须保证它们可信。
+/// 目录里的库会被 `dlopen` 并执行，调用方必须保证它们可信。
 #[allow(unsafe_code)]
-pub unsafe fn load_from_dir(
-    registry: &mut PluginRegistry,
+pub unsafe fn load_dynamic_plugins(
     dir: impl AsRef<Path>,
-    manager: &Arc<ModManager>,
-) -> Result<Vec<String>, PluginError> {
+    host: impl Fn(&PluginManifest) -> Option<Arc<dyn HostDispatch>>,
+) -> Result<Vec<DynamicPlugin>, PluginError> {
     let dir = dir.as_ref();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
-    let handle = tokio::runtime::Handle::try_current().ok();
     let mut loaded = Vec::new();
     let mut seen = BTreeSet::new();
     for entry in entries.flatten() {
@@ -239,30 +197,38 @@ pub unsafe fn load_from_dir(
         if !is_library(&path) {
             continue;
         }
-        // 加载器先读清单，再按插件名构造宿主回调表（有 runtime 才建桥）。
-        let plugin = unsafe {
-            LoadedPlugin::load(&path, |manifest| {
-                handle
-                    .as_ref()
-                    .map(|handle| host_bridge(manager, &manifest.name, handle))
-            })
-        }?;
-        let manifest = plugin.manifest().clone();
-        let name = manifest.name.clone();
-        if !seen.insert(name.clone()) {
+        let plugin = unsafe { LoadedPlugin::load(&path, &host) }?;
+        let name = plugin.manifest().name.clone();
+        if !seen.insert(name) {
             continue;
         }
-        // 受保护的静态插件（monty 自己的地基、以及 codemode 这类宿主能力）
-        // **永不被遮蔽**：动态插件拿同名来顶替能力 → 像 JIT 那条路一样**响亮报错**，
-        // 而不是静默进入 `Resolution::shadows()`。
-        registry.ensure_not_protected(&name)?;
-        registry.register_plugin(Arc::new(LoadedPluginPayload {
-            loaded: Arc::new(plugin),
-            manifest,
-        }))?;
-        loaded.push(name);
+        loaded.push(DynamicPlugin::new(plugin));
     }
     Ok(loaded)
+}
+
+/// 加载并直接注册进 [`PluginRegistry`]；返回成功注册的插件名。
+///
+/// 注册前会拒绝遮蔽受保护插件，保持与其他插件形态一致的规则。
+///
+/// # Safety
+///
+/// 同 [`load_dynamic_plugins`]。
+#[allow(unsafe_code)]
+pub unsafe fn load_dynamic_plugins_into(
+    registry: &mut PluginRegistry,
+    dir: impl AsRef<Path>,
+    host: impl Fn(&PluginManifest) -> Option<Arc<dyn HostDispatch>>,
+) -> Result<Vec<String>, PluginError> {
+    let plugins = unsafe { load_dynamic_plugins(dir, host) }?;
+    let mut names = Vec::with_capacity(plugins.len());
+    for plugin in plugins {
+        let name = plugin.name().to_owned();
+        registry.ensure_not_protected(&name)?;
+        registry.register_plugin(Arc::new(plugin))?;
+        names.push(name);
+    }
+    Ok(names)
 }
 
 fn is_library(path: &Path) -> bool {
@@ -270,4 +236,30 @@ fn is_library(path: &Path) -> bool {
         path.extension().and_then(|ext| ext.to_str()),
         Some("so" | "dll" | "dylib")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_directory_loads_no_plugins() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        #[allow(unsafe_code)]
+        let loaded = unsafe { load_dynamic_plugins(dir.path(), |_| None) }.expect("scan dir");
+        assert!(loaded.is_empty());
+        std::fs::write(dir.path().join("note.txt"), "x").expect("write");
+        #[allow(unsafe_code)]
+        let loaded = unsafe { load_dynamic_plugins(dir.path(), |_| None) }.expect("scan dir");
+        assert!(loaded.is_empty());
+    }
+
+    #[test]
+    fn non_library_extensions_are_not_loaded() {
+        assert!(is_library(Path::new("plugin.so")));
+        assert!(is_library(Path::new("plugin.dll")));
+        assert!(is_library(Path::new("plugin.dylib")));
+        assert!(!is_library(Path::new("plugin.txt")));
+        assert!(!is_library(Path::new("plugin")));
+    }
 }

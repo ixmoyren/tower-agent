@@ -723,41 +723,13 @@ impl ModManager {
             .map_err(|error| mod_error(name, error.to_string()))
     }
 
-    /// 从目录加载动态插件（`.so` / `.dll` / `.dylib`）并注册进同一张注册表。
+    /// 在统一注册表上执行一次宿主操作（例如动态插件加载器直接注册插件）。
     ///
-    /// # Safety
-    ///
-    /// 目录里的库会被 dlopen 并执行，调用方必须保证它们可信。
-    #[allow(unsafe_code)]
-    pub unsafe fn load_dynamic_plugins(
-        self: &Arc<Self>,
-        dir: impl AsRef<Path>,
-    ) -> Result<Vec<String>, PluginError> {
-        self.ensure_open()?;
-        let loaded = {
-            let mut registry = self.registry.lock().expect("registry poisoned");
-            unsafe { crate::dynamic::load_from_dir(&mut registry, dir, self) }?
-        };
-        if !loaded.is_empty() {
-            self.resolve_and_apply()?;
-        }
-        Ok(loaded)
-    }
-
-    /// 从 `dirs` 的 config 目录（`tower-agent/plugins`）加载动态插件。
-    ///
-    /// # Safety
-    ///
-    /// 同上：库会被加载并执行。
-    #[allow(unsafe_code)]
-    pub unsafe fn load_dynamic_plugins_from_config(
-        self: &Arc<Self>,
-    ) -> Result<Vec<String>, PluginError> {
-        let Some(dir) = dirs::config_dir().map(|dir| dir.join("tower-agent").join("plugins"))
-        else {
-            return Ok(Vec::new());
-        };
-        unsafe { self.load_dynamic_plugins(dir) }
+    /// monty 不实现动态插件加载；它只把共享注册表借给宿主。调用方完成注册后
+    /// 应自行调用 [`Self::resolve_and_apply`]。
+    pub fn with_registry_mut<R>(&self, operation: impl FnOnce(&mut PluginRegistry) -> R) -> R {
+        let mut registry = self.registry.lock().expect("registry poisoned");
+        operation(&mut registry)
     }
 
     /// 设置某个 mod 的权限（默认在安装时写入）。
@@ -1258,7 +1230,7 @@ impl ModManager {
     }
 
     /// 派发一次宿主调用（由 [`ModHostAdapter`] 调用）。
-    pub(crate) async fn dispatch(&self, call: HostCall) -> Result<Value, String> {
+    pub async fn dispatch(&self, call: HostCall) -> Result<Value, String> {
         match call.function.as_str() {
             "exec" | "__codemode_exec" => {
                 self.authorize(&call.plugin, Capability::Exec)?;

@@ -15,6 +15,10 @@
 #[cfg(feature = "dynamic")]
 #[allow(unsafe_code)] // `libloading` 加载外部代码本质上需要 unsafe。
 pub mod dynamic;
+#[cfg(feature = "dynamic")]
+mod dynamic_loader;
+// 动态插件加载流程（目录扫描、dlopen、ABI 适配、工具包装）由本 crate 负责；
+// 宿主只提供 HostDispatch 并注册返回的 DynamicPlugin。
 mod error;
 mod host;
 pub mod layer;
@@ -30,6 +34,8 @@ pub use dynamic::{
     AbiToolCall, AbiToolDescriptor, AbiToolResult, AbiValue, AbiVersion, ArchivedAbiToolCall,
     ArchivedAbiToolResult, ArchivedAbiValue, HostDispatch, HostVTable, LoadedPlugin, PluginVTable,
 };
+#[cfg(feature = "dynamic")]
+pub use dynamic_loader::{DynamicPlugin, load_dynamic_plugins, load_dynamic_plugins_into};
 pub use error::PluginError;
 pub use host::{HostApi, PluginAccess};
 pub use layer::{

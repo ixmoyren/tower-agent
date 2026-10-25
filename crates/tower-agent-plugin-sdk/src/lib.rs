@@ -70,6 +70,8 @@ pub use tower_agent_plugin::dynamic::{
     ArchivedAbiHostResult, ArchivedAbiKind, ArchivedAbiNode, ArchivedAbiToolCall,
     ArchivedAbiToolResult, ArchivedAbiValue, HostDispatch, HostVTable, LoadedPlugin, PluginVTable,
 };
+#[cfg(feature = "dynamic")]
+pub use tower_agent_plugin::{DynamicPlugin, load_dynamic_plugins, load_dynamic_plugins_into};
 
 /// 导出动态插件的 `__tpa_plugin_entry`（`docs/plugins.md` 第 8.2 节）。
 ///

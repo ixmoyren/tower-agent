@@ -634,10 +634,10 @@ impl Session {
             let Some(mods) = &self.mods else {
                 return DynamicPluginLoad {
                     loaded: Vec::new(),
-                    error: Some("动态插件宿主未启用（需要 `monty` feature）".to_owned()),
+                    error: Some("动态插件加载需要统一插件注册表（`monty` feature）".to_owned()),
                 };
             };
-            match unsafe { mods.load_dynamic_plugins_from_config() } {
+            match unsafe { crate::dynamic_plugins::install_from_config_dir(mods) } {
                 Ok(loaded) => DynamicPluginLoad {
                     loaded,
                     error: None,
@@ -652,7 +652,7 @@ impl Session {
         {
             DynamicPluginLoad {
                 loaded: Vec::new(),
-                error: Some("动态插件宿主未启用（缺少 `monty` feature）".to_owned()),
+                error: Some("动态插件加载需要统一插件注册表（缺少 `monty` feature）".to_owned()),
             }
         }
     }

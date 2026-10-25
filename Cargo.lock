@@ -5325,6 +5325,7 @@ dependencies = [
  "semver",
  "serde_json",
  "stabby",
+ "tempfile",
  "tokio",
  "tower",
  "tower-agent-provider",
@@ -5353,11 +5354,9 @@ dependencies = [
 name = "tower-agent-plugin-monty"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "futures-util",
  "monty-fs",
  "monty-types",
- "rkyv",
  "schemars",
  "semver",
  "serde",

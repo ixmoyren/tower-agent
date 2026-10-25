@@ -22,6 +22,8 @@
 
 pub mod args;
 pub mod codemode_transfer;
+#[cfg(feature = "monty")]
+mod dynamic_plugins;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod provider;

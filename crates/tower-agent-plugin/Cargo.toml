@@ -15,14 +15,22 @@ semver = { workspace = true }
 stabby = { workspace = true, optional = true }
 rkyv = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+futures-util = { workspace = true }
+tokio = { workspace = true, optional = true }
 tower = { workspace = true }
 
 [features]
 default = ["static"]
 static = []
-dynamic = ["dep:stabby", "dep:libloading", "dep:rkyv", "dep:serde_json"]
+dynamic = [
+    "dep:stabby",
+    "dep:libloading",
+    "dep:rkyv",
+    "dep:serde_json",
+    "dep:tokio",
+]
 
 [dev-dependencies]
-futures-util = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true }
 tower-agent-provider.workspace = true
