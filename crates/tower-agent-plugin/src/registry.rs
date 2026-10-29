@@ -273,26 +273,57 @@ impl PluginRegistry {
 
     /// 停止所有活跃插件并运行它们的关闭逻辑。
     ///
+    /// 停机顺序与初始化顺序相反：**依赖方先停、被依赖方后停**，这样消费者在关闭
+    /// 过程中仍能访问提供者，动态库卸载时也不会留下指向已卸载代码的引用。
+    /// 被遮蔽 / 未激活的候选按注册逆序追加，保证每个载荷都被关闭。
+    ///
     /// 该操作幂等；重复调用不会再次停止插件。
     pub fn shutdown(&mut self) -> Vec<PluginShutdownFailure> {
         if self.shutdown_started.swap(true, Ordering::SeqCst) {
             return Vec::new();
         }
-        let failures = self
-            .candidates
-            .iter()
-            .filter_map(|candidate| {
-                candidate.payload.as_ref().and_then(|payload| {
-                    payload.shutdown().err().map(|error| PluginShutdownFailure {
-                        plugin: candidate.manifest.name.clone(),
-                        message: error.to_string(),
-                    })
-                })
-            })
-            .collect();
+        let mut failures = Vec::new();
+        for index in self.shutdown_order() {
+            let name = self.candidates[index].manifest.name.clone();
+            let Some(payload) = self.candidates[index].payload.take() else {
+                continue;
+            };
+            if let Err(error) = payload.shutdown() {
+                failures.push(PluginShutdownFailure {
+                    plugin: name,
+                    message: error.to_string(),
+                });
+            }
+            // 立刻释放载荷：动态插件在 `Drop` 里 `dlclose`，释放顺序必须和停机顺序
+            // 一致，不能留到 `candidates.clear()` 时按注册顺序批量释放。
+            drop(payload);
+        }
         self.candidates.clear();
         self.overrides.clear();
         failures
+    }
+
+    /// 停机顺序（依赖方在前）：解析顺序取反，再加未激活候选的注册逆序。
+    fn shutdown_order(&self) -> Vec<usize> {
+        let mut order = Vec::with_capacity(self.candidates.len());
+        if let Ok(resolution) = self.resolve() {
+            for plugin in resolution.plugins().iter().rev() {
+                if let Some(index) = self
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate.manifest.id() == plugin.id)
+                    && !order.contains(&index)
+                {
+                    order.push(index);
+                }
+            }
+        }
+        for index in (0..self.candidates.len()).rev() {
+            if !order.contains(&index) {
+                order.push(index);
+            }
+        }
+        order
     }
 
     fn ensure_running(&self) -> Result<(), PluginError> {

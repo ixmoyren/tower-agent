@@ -543,3 +543,123 @@ fn capability_override_cannot_redirect_a_protected_capability() {
         other => panic!("expected OverrideProtected, got {other:?}"),
     }
 }
+
+#[test]
+fn shutdown_runs_consumers_before_providers() {
+    use std::sync::{Arc, Mutex};
+
+    use tower_agent_plugin::{PluginContext, StaticPlugin};
+
+    struct Named {
+        manifest: PluginManifest,
+        name: &'static str,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl StaticPlugin for Named {
+        fn manifest(&self) -> PluginManifest {
+            self.manifest.clone()
+        }
+
+        fn install(&self, _context: &mut PluginContext) -> Result<(), PluginError> {
+            Ok(())
+        }
+
+        fn shutdown(&self) -> Result<(), PluginError> {
+            self.calls.lock().expect("calls").push(self.name);
+            Ok(())
+        }
+    }
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = PluginRegistry::new();
+    // 注册顺序与初始化顺序相反：先注册消费者，再注册提供者。
+    registry
+        .register_static(Arc::new(Named {
+            manifest: manifest("consumer", v(1, 0, 0), PluginKind::Static)
+                .requiring(cap("svc", "db"), req("^1.0.0")),
+            name: "consumer",
+            calls: Arc::clone(&calls),
+        }))
+        .unwrap();
+    registry
+        .register_static(Arc::new(Named {
+            manifest: manifest("provider", v(1, 0, 0), PluginKind::Static)
+                .providing(cap("svc", "db"), v(1, 0, 0)),
+            name: "provider",
+            calls: Arc::clone(&calls),
+        }))
+        .unwrap();
+
+    // 初始化顺序是「依赖在前」，与注册顺序无关。
+    let order: Vec<String> = registry
+        .resolve()
+        .unwrap()
+        .plugins()
+        .iter()
+        .map(|plugin| plugin.id.name.clone())
+        .collect();
+    assert_eq!(order, ["provider", "consumer"]);
+
+    assert!(registry.shutdown().is_empty());
+    assert_eq!(
+        *calls.lock().expect("calls"),
+        ["consumer", "provider"],
+        "停机必须按初始化顺序的逆序执行（依赖方先停）"
+    );
+}
+
+#[test]
+fn shutdown_closes_shadowed_plugins_too() {
+    use std::sync::{Arc, Mutex};
+
+    use tower_agent_plugin::{PluginContext, StaticPlugin};
+
+    struct Named {
+        manifest: PluginManifest,
+        name: &'static str,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl StaticPlugin for Named {
+        fn manifest(&self) -> PluginManifest {
+            self.manifest.clone()
+        }
+
+        fn install(&self, _context: &mut PluginContext) -> Result<(), PluginError> {
+            Ok(())
+        }
+
+        fn shutdown(&self) -> Result<(), PluginError> {
+            self.calls.lock().expect("calls").push(self.name);
+            Ok(())
+        }
+    }
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = PluginRegistry::new();
+    registry
+        .register_static(Arc::new(Named {
+            manifest: manifest("p", v(1, 0, 0), PluginKind::Static)
+                .providing(cap("tool", "x"), v(1, 0, 0)),
+            name: "shadowed",
+            calls: Arc::clone(&calls),
+        }))
+        .unwrap();
+    registry
+        .register_static(Arc::new(Named {
+            manifest: manifest("p", v(2, 0, 0), PluginKind::Dynamic)
+                .providing(cap("tool", "x"), v(2, 0, 0)),
+            name: "active",
+            calls: Arc::clone(&calls),
+        }))
+        .unwrap();
+
+    assert!(registry.shutdown().is_empty());
+    let closed = calls.lock().expect("calls").clone();
+    assert!(closed.contains(&"active"), "激活插件必须关闭: {closed:?}");
+    assert!(
+        closed.contains(&"shadowed"),
+        "被遮蔽插件也必须关闭: {closed:?}"
+    );
+}

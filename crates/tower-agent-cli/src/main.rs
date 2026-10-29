@@ -902,6 +902,7 @@ where
         let shutdown_options = ShutdownOptions {
             grace_period: Duration::from_secs(30),
             cancellation_timeout: Duration::from_secs(5),
+            hook_timeout: Duration::from_secs(5),
         };
         let drain = async {
             tokio::select! {
@@ -910,25 +911,41 @@ where
                 }
                 _ = shutdown.wait_for_shutdown_start() => {}
             }
-            shutdown.shutdown_with(shutdown_options).await
+            // 第一次信号之后继续监听：第二次信号把正常排空升级为强制取消，
+            // 避免某个挂死的 turn / Hook 让进程只能等 SIGKILL。
+            let escalation = {
+                let shutdown = shutdown.clone();
+                tokio::spawn(async move {
+                    cli_shutdown_signal().await;
+                    if shutdown.force_shutdown() {
+                        eprintln!("收到第二次停机信号：跳过宽限期并强制取消在途操作。");
+                    }
+                })
+            };
+            let report = shutdown.shutdown_with(shutdown_options).await;
+            escalation.abort();
+            report
         };
         tokio::pin!(operation, drain);
         tokio::select! {
             result = &mut operation => {
                 shutdown.begin_shutdown();
                 let report = shutdown.shutdown_with(shutdown_options).await;
-                log_shutdown_report(&report);
+                log_shutdown_report(&report, false);
                 result
             }
             report = &mut drain => {
-                log_shutdown_report(&report);
+                log_shutdown_report(&report, true);
+                let message = if report.forced && report.remaining_operations > 0 {
+                    "收到停机信号，CLI 到达停机上限并强制退出"
+                } else if report.forced {
+                    "收到停机信号，CLI 已强制取消在途操作并完成停机"
+                } else {
+                    "收到停机信号，CLI 已完成排空"
+                };
                 Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
-                    if report.drained {
-                        "收到停机信号，CLI 已完成排空"
-                    } else {
-                        "收到停机信号，CLI 到达停机上限并强制退出"
-                    },
+                    message,
                 ))
             }
         }
@@ -956,9 +973,21 @@ async fn cli_shutdown_signal() {
     }
 }
 
-fn log_shutdown_report(report: &tower_agent_runtime::ShutdownReport) {
+fn log_shutdown_report(report: &tower_agent_runtime::ShutdownReport, verbose: bool) {
+    // 信号触发的停机在 stderr 输出一行阶段耗时，便于排查停机卡点；正常跑完的
+    // 一次 CLI 调用保持安静，只在真的有问题时出声。
+    if verbose || report.forced || report.remaining_operations > 0 || !report.hook_errors.is_empty()
+    {
+        eprintln!(
+            "停机耗时：排空 {} ms，Hook {} ms（drained={}，forced={}）。",
+            report.drain_duration.as_millis(),
+            report.hooks_duration.as_millis(),
+            report.drained,
+            report.forced
+        );
+    }
     if report.forced {
-        eprintln!("优雅停机超过宽限期，已触发强制取消。");
+        eprintln!("已触发强制取消（宽限期耗尽或收到第二次停机信号）。");
     }
     if report.remaining_operations > 0 {
         eprintln!(

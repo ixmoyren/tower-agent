@@ -15,7 +15,7 @@ use std::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::{future::BoxFuture, future::join_all};
@@ -35,12 +35,18 @@ pub enum ShutdownState {
 }
 
 /// [`ShutdownCoordinator::shutdown_with`] 使用的等待时限。
+///
+/// 宿主应保证 `grace_period + cancellation_timeout + hook_timeout` 小于编排系统
+/// 下发的硬性终止预算（例如 Kubernetes 的 `terminationGracePeriodSeconds`），
+/// 否则进程会在协调器完成之前收到 `SIGKILL`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShutdownOptions {
     /// 在途操作自行完成的最长等待时间。
     pub grace_period: Duration,
-    /// 宽限期结束后，等待强制取消和停机 Hook 完成的最长时间。
+    /// 宽限期结束后，等待强制取消在途操作生效的最长时间。
     pub cancellation_timeout: Duration,
+    /// 单个资源 Hook 的独立超时；某个 Hook 挂死不会吃掉其他 Hook 的预算。
+    pub hook_timeout: Duration,
 }
 
 impl Default for ShutdownOptions {
@@ -48,6 +54,20 @@ impl Default for ShutdownOptions {
         Self {
             grace_period: Duration::from_secs(30),
             cancellation_timeout: Duration::from_secs(5),
+            hook_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+impl ShutdownOptions {
+    /// 快速失败模式：不等待在途操作，直接进入强制取消。
+    ///
+    /// 适用于节点缩容等「尽快释放资源」优先于「把在途请求做完」的场景。
+    #[must_use]
+    pub fn immediate() -> Self {
+        Self {
+            grace_period: Duration::ZERO,
+            ..Self::default()
         }
     }
 }
@@ -55,14 +75,19 @@ impl Default for ShutdownOptions {
 /// 一次停机流程的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShutdownReport {
-    /// 所有受跟踪操作是否在最终超时前结束。
+    /// 停机返回时是否已没有在途操作（宽限期耗尽后仍全部退出也算 `true`）。
     pub drained: bool,
-    /// 宽限期结束后是否触发了强制取消。
+    /// 是否触发了强制取消（宽限期耗尽，或宿主主动调用了
+    /// [`ShutdownCoordinator::force_shutdown`]）。
     pub forced: bool,
     /// 停机返回时仍未结束的操作数。
     pub remaining_operations: usize,
     /// 资源 Hook 的失败信息或超时诊断。
     pub hook_errors: Vec<String>,
+    /// 排空阶段（宽限期等待 + 强制取消等待）的实际耗时。
+    pub drain_duration: Duration,
+    /// 资源 Hook 阶段的实际耗时。
+    pub hooks_duration: Duration,
 }
 
 /// agent 请求排空后需要关闭的资源。
@@ -179,6 +204,25 @@ impl ShutdownCoordinator {
         true
     }
 
+    /// 跳过剩余宽限期，立即强制取消在途操作。
+    ///
+    /// 适合作为「第二次 SIGINT / SIGTERM」的升级动作：第一次信号走正常排空，
+    /// 第二次信号调用本方法后，[`ShutdownCoordinator::shutdown_with`] 会立刻结束
+    /// 宽限期等待，只保留 `cancellation_timeout` 让取消生效。
+    ///
+    /// 返回是否真正触发了新的强制取消（已停止或已强制取消时返回 `false`）。
+    pub fn force_shutdown(&self) -> bool {
+        if self.state() == ShutdownState::Stopped {
+            return false;
+        }
+        self.begin_shutdown();
+        if self.inner.force_signal.is_cancelled() {
+            return false;
+        }
+        self.inner.force_signal.cancel();
+        true
+    }
+
     /// 跟踪一个请求、工具任务或后台操作。
     pub fn track_operation(&self) -> Result<ShutdownGuard, AgentError> {
         let phase = self.inner.phase.lock().expect("shutdown phase poisoned");
@@ -256,12 +300,23 @@ impl ShutdownCoordinator {
         }
         self.begin_shutdown();
 
-        let mut drained = self.wait_until_zero(options.grace_period).await;
-        let forced = !drained;
-        if forced {
+        // 宿主可能在 `shutdown_with` 之前（或宽限期内）就通过第二次信号升级为强制取消。
+        let drain_started = Instant::now();
+        let mut forced = self.inner.force_signal.is_cancelled();
+        let zero_reached = if forced {
+            self.inflight() == 0
+        } else {
+            tokio::select! {
+                reached = self.wait_until_zero(options.grace_period) => reached,
+                _ = self.inner.force_signal.cancelled() => false,
+            }
+        };
+        if !zero_reached {
+            forced = true;
             self.inner.force_signal.cancel();
-            drained = self.wait_until_zero(options.cancellation_timeout).await;
+            let _ = self.wait_until_zero(options.cancellation_timeout).await;
         }
+        let drain_duration = drain_started.elapsed();
 
         let hooks = self
             .inner
@@ -270,31 +325,31 @@ impl ShutdownCoordinator {
             .expect("shutdown hooks poisoned")
             .drain(..)
             .collect::<Vec<_>>();
+        // 每个 Hook 单独计时：一个挂死的 Hook 只会记录自己的超时，不会吞掉其他
+        // Hook 的预算（此前是整个 `join_all` 共用一个超时）。
         let hook_futures = hooks.into_iter().map(|entry| async move {
             let name = entry.name;
-            match entry.hook.shutdown().await {
-                Ok(()) => None,
-                Err(error) => Some(format!("shutdown hook `{name}` failed: {error}")),
+            match tokio::time::timeout(options.hook_timeout, entry.hook.shutdown()).await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(format!("shutdown hook `{name}` failed: {error}")),
+                Err(_) => Some(format!(
+                    "shutdown hook `{name}` timed out after {} ms",
+                    options.hook_timeout.as_millis()
+                )),
             }
         });
-        let hook_errors = match tokio::time::timeout(
-            options.cancellation_timeout,
-            join_all(hook_futures),
-        )
-        .await
-        {
-            Ok(results) => results.into_iter().flatten().collect(),
-            Err(_) => vec![format!(
-                "shutdown hooks timed out after {} ms",
-                options.cancellation_timeout.as_millis()
-            )],
-        };
+        let hooks_started = Instant::now();
+        let hook_errors = join_all(hook_futures).await.into_iter().flatten().collect();
+        let hooks_duration = hooks_started.elapsed();
 
+        let remaining_operations = self.inflight();
         let report = ShutdownReport {
-            drained: drained && self.inflight() == 0,
+            drained: remaining_operations == 0,
             forced,
-            remaining_operations: self.inflight(),
+            remaining_operations,
             hook_errors,
+            drain_duration,
+            hooks_duration,
         };
         *self.inner.phase.lock().expect("shutdown phase poisoned") = Phase::Stopped(report.clone());
         self.inner.stopped.notify_waiters();
@@ -345,6 +400,18 @@ impl Drop for ShutdownGuard {
 mod tests {
     use super::*;
 
+    struct CountingHook(Arc<AtomicUsize>);
+
+    impl ShutdownHook for CountingHook {
+        fn shutdown(&self) -> BoxFuture<'static, Result<(), String>> {
+            let calls = Arc::clone(&self.0);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+
     #[tokio::test]
     async fn begins_by_rejecting_new_work() {
         let coordinator = ShutdownCoordinator::new();
@@ -370,6 +437,7 @@ mod tests {
             .shutdown_with(ShutdownOptions {
                 grace_period: Duration::from_secs(1),
                 cancellation_timeout: Duration::from_millis(100),
+                ..ShutdownOptions::default()
             })
             .await;
         release.await.expect("release task");
@@ -386,6 +454,7 @@ mod tests {
             .shutdown_with(ShutdownOptions {
                 grace_period: Duration::from_millis(10),
                 cancellation_timeout: Duration::from_millis(10),
+                ..ShutdownOptions::default()
             })
             .await;
         assert!(report.forced);
@@ -395,23 +464,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runs_shutdown_hooks() {
-        struct Hook(Arc<AtomicUsize>);
+    async fn force_shutdown_skips_the_remaining_grace_period() {
+        let coordinator = ShutdownCoordinator::new();
+        let _guard = coordinator.track_operation().expect("track");
 
-        impl ShutdownHook for Hook {
+        let escalation = {
+            let coordinator = coordinator.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                coordinator.force_shutdown()
+            })
+        };
+        let started = Instant::now();
+        let report = coordinator
+            .shutdown_with(ShutdownOptions {
+                // 若不升级，这里会等满 10 秒。
+                grace_period: Duration::from_secs(10),
+                cancellation_timeout: Duration::from_millis(50),
+                ..ShutdownOptions::default()
+            })
+            .await;
+        assert!(escalation.await.expect("escalation task"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(report.forced);
+        assert_eq!(report.remaining_operations, 1);
+        assert!(report.drain_duration < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn force_shutdown_before_drain_starts_immediately() {
+        let coordinator = ShutdownCoordinator::new();
+        assert!(coordinator.force_shutdown(), "first escalation wins");
+        assert!(!coordinator.force_shutdown(), "escalation is idempotent");
+        assert_eq!(coordinator.state(), ShutdownState::Draining);
+        assert!(coordinator.force_signal().is_cancelled());
+
+        let report = coordinator
+            .shutdown_with(ShutdownOptions {
+                grace_period: Duration::from_secs(10),
+                ..ShutdownOptions::default()
+            })
+            .await;
+        assert!(report.forced);
+        assert!(report.drained, "nothing was in flight");
+    }
+
+    #[tokio::test]
+    async fn reports_hook_timeouts_per_hook() {
+        struct Hung;
+
+        impl ShutdownHook for Hung {
             fn shutdown(&self) -> BoxFuture<'static, Result<(), String>> {
-                let calls = Arc::clone(&self.0);
-                Box::pin(async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                })
+                Box::pin(std::future::pending())
             }
         }
 
         let coordinator = ShutdownCoordinator::new();
+        coordinator
+            .register_hook("hung", Arc::new(Hung))
+            .expect("register hook");
+        coordinator
+            .register_hook("ok", Arc::new(CountingHook(Arc::new(AtomicUsize::new(0)))))
+            .expect("register hook");
+        let report = coordinator
+            .shutdown_with(ShutdownOptions {
+                hook_timeout: Duration::from_millis(30),
+                ..ShutdownOptions::default()
+            })
+            .await;
+        assert_eq!(report.hook_errors.len(), 1);
+        assert!(
+            report.hook_errors[0].contains("`hung`"),
+            "timeout must name the hook: {:?}",
+            report.hook_errors
+        );
+        assert!(report.hooks_duration < Duration::from_secs(2));
+        assert!(report.drained);
+    }
+
+    #[tokio::test]
+    async fn runs_shutdown_hooks() {
+        let coordinator = ShutdownCoordinator::new();
         let calls = Arc::new(AtomicUsize::new(0));
         coordinator
-            .register_hook("plugin", Arc::new(Hook(Arc::clone(&calls))))
+            .register_hook("plugin", Arc::new(CountingHook(Arc::clone(&calls))))
             .expect("register hook");
         let report = coordinator.shutdown().await;
         assert!(report.hook_errors.is_empty());

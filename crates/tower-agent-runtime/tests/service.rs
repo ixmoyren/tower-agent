@@ -155,6 +155,7 @@ async fn shutdown_rejects_new_requests_and_drains_active_work() {
                 .shutdown_with(ShutdownOptions {
                     grace_period: Duration::from_secs(1),
                     cancellation_timeout: Duration::from_millis(100),
+                    ..ShutdownOptions::default()
                 })
                 .await
         }

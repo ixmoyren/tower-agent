@@ -252,7 +252,10 @@ Discover ─▶ Load ─▶ Validate(manifest/ABI/权限) ─▶ Resolve(图/版
 
 > 实现状态：`tower_agent_plugin::Lifecycle` / `PluginState` / `InflightGuard` 已落地
 > （合法迁移、`Started ↔ Stopped` 供 JIT 重载、`Unload` 前要求 `Stopped` 且 in-flight
-> 归零，否则 `UnloadBusy`）。注册表提供的 `shutdown` 会停止全部候选插件并删除注册项。
+> 归零，否则 `UnloadBusy`）。注册表提供的 `shutdown` 会按**初始化顺序的逆序**（依赖方
+> 先停）关闭全部候选插件（含被遮蔽插件），逐个释放载荷并删除注册项；`StaticPlugin::shutdown`
+> 与动态 ABI 的 `shutdown` 都是同步接口，没有独立的 `drain` 阶段，需要排空的插件应
+> 自己持有取消令牌并在 `shutdown` 返回前结束后台任务。
 
 ## 8. 宿主 API / SDK
 
