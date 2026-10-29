@@ -1,24 +1,15 @@
-//! `tower-agent` — tower-agent 的命令行入口（对应 pi `packages/coding-agent`）。
+//! `tower-agent-cli` — 使用 `tower-agent` 作为核心来构建的命令行应用。
 //!
-//! 组装一次会话：内置工具 + agent 编排循环 + （TUI 或纯文本）事件渲染。
-//! provider 由 `--provider` / `--model` 选择，可接真实的 anthropic / openai / google /
-//! deepseek provider（凭据来自环境变量）；没显式指定时按环境里的凭据挑一个。
+//! 该应用可以组装一次会话，有内置工具，实现 agent 编排循环，提供 TUI 界面。
+//! 应用依赖的大模型 provider 由 `--provider` / `--model` 选择，内置了 anthropic/openai/google/deepseek 等 provider。
+//! 可以通过加载实现了 provider 能力的动态插件，接入其他的大模型。接入 provider 时需要提供凭证，没显式指定时，从环境变量中获取。
 //!
-//! 本 crate 负责会话入口与命令行解析，也是 workspace 里**唯一**的可执行入口
-//! （`src/main.rs`）：
-//!
-//! - [`session`]：会话入口，把 `tower_agent_runtime::Agent`、`tools` crate 的内置工具与事件流
-//!   （TUI 或纯文本）拼起来。
-//! - [`args`]：命令行参数解析（`clap` derive，帮助/版本/错误由 clap 生成）；[`provider`] 把
-//!   `--provider` / `--model` 映射到 `ai` crate 的真实 provider 栈
-//!   （anthropic / openai / deepseek / google）。测试用的离线 provider 在 `tower_agent_plugin_providers::provider::faux`
-//!   （`test-util` feature）里，不进这个二进制。
-//!
-//! 六个内置工具（`read` / `edit` / `write` / `grep` / `find` / `ls`）在独立的
-//! `tools` crate 中；`shell` 由动态插件 `tower-agent-plugin-shell` 提供。
-//!
-//! MCP client 由静态内置插件 `tower-agent-plugin-mcp` 提供；上下文压缩是核心能力
-//! （`tower_agent_runtime::Compactor`），由 agent 循环自动执行。
+//! 本 crate 负责解析命令行参数，提供会话入口，上下文压缩，加载插件，Wasmtime 沙箱，内置了六个核心工具（`read` / `edit` / `write` / `grep` / `find` / `ls`）。
+//! 通过动态插件提供 Shell 工具，并且 Shell 工具内置 Bash shell 和 CoreUtils 工具，不依赖系统提供的 Shell。
+//! 借助 Wasmtime 沙箱和 `tower-agent` 提供的拓展点，实现 codemode 和 jit 插件。
+//! 针对复杂任务，简单的工具调用，会频繁和大模型交互，导致上下文膨胀。可以使用大模型为这个复杂任务构建 `Python` 或者 `Javascript` 脚本，在 codemode 上运行，提升效能。
+//! 同样可以使用 codemode 让大模型编排 MCP 调用，解决单一工具或者脚本无法实现的能力。
+//! 当前 Agent 如果没有满足需求的插件，借助 `tower-agent` 提供的拓展点和 JIT 插件，可以让大模型按需生成插件，并且加载运行。
 
 pub mod args;
 pub mod codemode_transfer;
@@ -32,9 +23,9 @@ pub mod stack;
 pub mod storage_admin;
 pub mod store;
 
-use args::{CliArgs, CliCommand, ConfigScopeArg, parse};
+use args::{parse, CliArgs, CliCommand, ConfigScopeArg};
 use provider::ProviderStackOptions;
-use session::{Session, run_print, run_tui};
+use session::{run_print, run_tui, Session};
 use std::{
     future::Future,
     io::{IsTerminal as _, Read as _},
@@ -955,7 +946,7 @@ where
 async fn cli_shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
+        use tokio::signal::unix::{signal, SignalKind};
         if let Ok(mut terminate) = signal(SignalKind::terminate()) {
             tokio::select! {
                 result = tokio::signal::ctrl_c() => {
