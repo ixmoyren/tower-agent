@@ -25,6 +25,7 @@ use tower_agent_plugin_sdk::ProviderPluginRegistration;
 #[cfg(feature = "jit")]
 use tower_agent_plugin_sdk::jit::ScriptRuntimeCatalog;
 use tower_agent_provider::{ProviderPlugin, ProviderRegistry};
+use tower_agent_vfs::Workspace;
 
 #[cfg(feature = "codemode")]
 pub use tower_agent_plugin_sdk::codemode::{Mount, SessionRoot};
@@ -32,6 +33,7 @@ pub use tower_agent_plugin_sdk::codemode::{Mount, SessionRoot};
 /// 宿主静态插件集合的组装器。
 pub struct HostPlugins {
     cwd: PathBuf,
+    workspace: Workspace,
     extra: Vec<Arc<dyn StaticPlugin>>,
     excluded_plugins: BTreeSet<String>,
     #[cfg(feature = "rquickjs")]
@@ -60,15 +62,40 @@ struct CodemodeSetup {
 
 impl HostPlugins {
     /// 以工作目录新建：默认只包含内置工具与 provider 插件。
+    ///
+    /// 工作目录会映射成一个本地 VFS（OpenDAL `services::Fs`，root = cwd）。
     #[must_use]
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        let cwd = cwd.into();
+        let workspace = Workspace::local(&cwd)
+            .expect("HostPlugins::new: local workspace must be constructible");
         Self {
-            cwd: cwd.into(),
+            cwd,
+            workspace,
             extra: Vec::new(),
             excluded_plugins: BTreeSet::new(),
             #[cfg(feature = "rquickjs")]
             codemode: None,
         }
+    }
+
+    /// 用已有工作区新建。
+    ///
+    /// 当前 codemode 的 wasmtime 挂载仍需要一个宿主根，因此只接受本地 Fs 工作区；
+    /// 纯 Memory / S3 工作区的 materializer 接通后再放开。
+    pub fn with_workspace(workspace: Workspace) -> Result<Self, PluginError> {
+        let cwd = workspace.host_root().ok_or_else(|| PluginError::Load {
+            plugin: "workspace".to_owned(),
+            message: "codemode materializer is not wired yet; pass a local workspace".to_owned(),
+        })?;
+        Ok(Self {
+            cwd: cwd.to_path_buf(),
+            workspace,
+            extra: Vec::new(),
+            excluded_plugins: BTreeSet::new(),
+            #[cfg(feature = "rquickjs")]
+            codemode: None,
+        })
     }
 
     /// 向模型声明的解释器目录。
@@ -142,7 +169,9 @@ impl HostPlugins {
     #[must_use]
     pub fn registry(self) -> PluginRegistry {
         let mut registry = PluginRegistry::new();
-        for plugin in tower_agent_plugin_tools::builtin_plugins(&self.cwd) {
+        for plugin in
+            tower_agent_plugin_tools::builtin_plugins_with_workspace(self.workspace.clone())
+        {
             registry
                 .register_plugin(plugin)
                 .expect("内置工具插件清单固定且自洽");

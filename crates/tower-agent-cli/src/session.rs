@@ -210,9 +210,9 @@ impl Session {
             let codemode =
                 tower_agent_plugin_rquickjs::CodemodeHost::new(options, Arc::clone(&self.host))
                     .map_err(|error| error.to_string())?;
-            jit.register_runtime(tower_agent_plugin_rquickjs::RquickjsRuntime::new(Arc::clone(
-                &codemode,
-            )))
+            jit.register_runtime(tower_agent_plugin_rquickjs::RquickjsRuntime::new(
+                Arc::clone(&codemode),
+            ))
             .map_err(|error| error.to_string())?;
             shared = Some(codemode);
         }
@@ -2216,12 +2216,8 @@ tool_register("js_parity", "js_parity", "", { type: "object" });
             .into_iter()
             .find(|tool| tool.name() == "js_parity")
             .expect("restored JavaScript JIT tool");
-        let text = call_codemode_tool(
-            &restored,
-            "js_parity",
-            serde_json::json!({ "text": "ok" }),
-        )
-        .await;
+        let text =
+            call_codemode_tool(&restored, "js_parity", serde_json::json!({ "text": "ok" })).await;
         assert_eq!(text, "js:ok");
     }
 

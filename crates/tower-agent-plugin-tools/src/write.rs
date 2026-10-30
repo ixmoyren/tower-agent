@@ -2,7 +2,6 @@
 
 use std::{
     path::Path,
-    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -10,10 +9,10 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, ToolCallRequest, ToolResultStream};
+use tower_agent_vfs::{Workspace, WriteOptions};
 
 use super::{
     layer::ToolNotFound,
-    path_utils::resolve_to_cwd,
     queue::FileMutationQueue,
     support::{ToolFuture, error_result, once, text_result},
 };
@@ -28,20 +27,28 @@ pub struct WriteToolOptions {
 /// 创建/覆盖文件的工具。
 #[derive(Clone)]
 pub struct WriteTool {
-    cwd: Arc<Path>,
+    workspace: Workspace,
     queue: FileMutationQueue,
 }
 
 impl WriteTool {
     /// 用工作目录构造。
     pub fn new(cwd: impl AsRef<Path>) -> Self {
-        Self::with_options(cwd, WriteToolOptions::default())
+        Self::from_workspace(
+            Workspace::local(cwd).expect("write tool: local workspace must be constructible"),
+        )
     }
 
-    /// 用工作目录与选项构造。
-    pub fn with_options(cwd: impl AsRef<Path>, options: WriteToolOptions) -> Self {
+    /// 用已有工作区构造。
+    #[must_use]
+    pub fn from_workspace(workspace: Workspace) -> Self {
+        Self::with_options(workspace, WriteToolOptions::default())
+    }
+
+    /// 用已有工作区与选项构造。
+    pub fn with_options(workspace: Workspace, options: WriteToolOptions) -> Self {
         Self {
-            cwd: Arc::from(cwd.as_ref()),
+            workspace,
             queue: options.queue.unwrap_or_default(),
         }
     }
@@ -89,23 +96,34 @@ impl Service<ToolCallRequest> for WriteTool {
                 Err(message) => return Ok(once(error_result(message))),
             };
             let signal = request.signal.clone();
-            let absolute = resolve_to_cwd(&path, &tool.cwd);
+            let absolute = match tool.workspace.resolve(&path) {
+                Ok(path) => path,
+                Err(error) => {
+                    return Ok(once(error_result(format!(
+                        "Could not write to {path}: {error}."
+                    ))));
+                }
+            };
 
             let result = tool
                 .queue
-                .run(&absolute, || async {
+                .run_vfs(&absolute, || async {
                     if cancelled(&signal) {
                         return error_result("Operation aborted");
                     }
-                    if let Some(parent) = absolute.parent()
-                        && let Err(error) = tokio::fs::create_dir_all(parent).await
+                    if let Err(error) = tool
+                        .workspace
+                        .write_with(
+                            &absolute,
+                            content.as_bytes(),
+                            WriteOptions {
+                                create_parent: true,
+                                overwrite: true,
+                                atomic: true,
+                            },
+                        )
+                        .await
                     {
-                        return error_result(format!("Could not write to {path}: {error}."));
-                    }
-                    if cancelled(&signal) {
-                        return error_result("Operation aborted");
-                    }
-                    if let Err(error) = tokio::fs::write(&absolute, content.as_bytes()).await {
                         return error_result(format!("Could not write to {path}: {error}."));
                     }
                     if cancelled(&signal) {
@@ -129,7 +147,14 @@ fn cancelled(signal: &Option<CancellationToken>) -> bool {
 
 /// 供测试与内部使用：直接构造一个 `write` 服务。
 pub fn create_write_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentTool {
-    let tool = WriteTool::new(cwd);
+    create_write_tool_with_workspace(
+        Workspace::local(cwd).expect("write tool: local workspace must be constructible"),
+    )
+}
+
+/// 用已有工作区构造 `write` 服务。
+pub fn create_write_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
+    let tool = WriteTool::from_workspace(workspace);
     tower_agent_runtime::AgentTool::new(WriteTool::NAME, tool.layer(ToolNotFound))
         .label(WriteTool::NAME)
         .description(WriteTool::DESCRIPTION)

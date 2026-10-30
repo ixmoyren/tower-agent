@@ -93,7 +93,7 @@ def parity(args):
     log("info", "parity")
     return {{"command": command, "filesystem": filesystem, "host": host, "state": state}}
 "#,
-        path = serde_json::to_string(&note.display().to_string()).expect("path literal")
+        path = serde_json::to_string("/note.txt").expect("path literal")
     );
     jit.write(
         "parity",
@@ -175,7 +175,7 @@ ui_status("parity-status", "ready", "green", 1);
 ui_panel("parity-panel", "Parity", ["ready"]);
 return {{ command, filesystem, host, state }};
 "#,
-        serde_json::json!(note)
+        serde_json::json!("/note.txt")
     );
     let result = codemode.run_async(&code, None).await.expect("run matrix");
     let result: Value =

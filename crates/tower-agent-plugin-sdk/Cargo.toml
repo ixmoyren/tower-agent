@@ -9,22 +9,22 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-tower-agent-runtime = { workspace = true }
-tower-agent-plugin = { workspace = true }
-semver = { workspace = true }
-stabby = { workspace = true, optional = true }
+dirs = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+schemars.workspace = true
 rkyv = { workspace = true, optional = true }
+semver = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
-schemars.workspace = true
-tower-agent-provider = { workspace = true, optional = true }
-futures-util = { workspace = true, optional = true }
+stabby = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 tower-agent-core = { workspace = true, optional = true }
+tower-agent-plugin = { workspace = true }
+tower-agent-provider = { workspace = true, optional = true }
+tower-agent-runtime = { workspace = true }
 thiserror = { workspace = true, optional = true }
-dirs = { workspace = true, optional = true }
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
 

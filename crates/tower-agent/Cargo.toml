@@ -40,6 +40,7 @@ tower-agent-plugin-host = { workspace = true }
 tower-agent-runtime = { workspace = true }
 tower-agent-provider = { workspace = true }
 tower-agent-plugin-tools = { workspace = true }
+tower-agent-vfs = { workspace = true }
 tower-agent-plugin = { workspace = true }
 tower-agent-plugin-rquickjs = { workspace = true, optional = true }
 tower-agent-plugin-monty = { workspace = true, optional = true }

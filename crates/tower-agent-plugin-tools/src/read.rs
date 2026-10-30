@@ -6,7 +6,6 @@
 
 use std::{
     path::Path,
-    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -15,29 +14,32 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::{Arguments, ContentBlock, ImageContent};
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
+use tower_agent_vfs::{VfsError, VfsPath, Workspace};
 
 use super::{
     layer::ToolNotFound,
-    path_utils::resolve_read_path,
     support::{ToolFuture, error_result, once, text_content, text_result},
     truncate::{DEFAULT_MAX_BYTES, format_size, truncate_head},
 };
 
-/// 图片嗅探读取的字节数（pi `IMAGE_TYPE_SNIFF_BYTES`）。
-const IMAGE_TYPE_SNIFF_BYTES: usize = 4100;
-
 /// `read` 工具。
 #[derive(Clone)]
 pub struct ReadTool {
-    cwd: Arc<Path>,
+    workspace: Workspace,
 }
 
 impl ReadTool {
-    /// 用工作目录构造。
+    /// 用工作目录构造（OpenDAL Fs 后端）。
     pub fn new(cwd: impl AsRef<Path>) -> Self {
-        Self {
-            cwd: Arc::from(cwd.as_ref()),
-        }
+        Self::from_workspace(
+            Workspace::local(cwd).expect("read tool: local workspace must be constructible"),
+        )
+    }
+
+    /// 用已有工作区构造。
+    #[must_use]
+    pub fn from_workspace(workspace: Workspace) -> Self {
+        Self { workspace }
     }
 
     /// 工具名。
@@ -86,26 +88,18 @@ impl ReadTool {
             Err(message) => return error_result(message),
         };
 
-        let absolute = resolve_read_path(&path, &self.cwd);
+        let (_, bytes) = match self.read_with_variants(&path).await {
+            Ok(found) => found,
+            Err(error) => return error_result(format!("Could not read file: {path}. {error}")),
+        };
         if cancelled(signal) {
             return error_result("Operation aborted");
         }
-        if tokio::fs::metadata(&absolute).await.is_err() {
-            return error_result(format!("Could not read file: {path}."));
+
+        if let Some(mime_type) = detect_supported_image_mime_type(&bytes) {
+            return self.read_image(&bytes, mime_type, signal).await;
         }
 
-        let sniff = match read_sniff(&absolute).await {
-            Ok(bytes) => bytes,
-            Err(error) => return error_result(format!("Could not read file: {path}. {error}")),
-        };
-        if let Some(mime_type) = detect_supported_image_mime_type(&sniff) {
-            return self.read_image(&absolute, &path, mime_type, signal).await;
-        }
-
-        let bytes = match tokio::fs::read(&absolute).await {
-            Ok(bytes) => bytes,
-            Err(error) => return error_result(format!("Could not read file: {path}. {error}")),
-        };
         if cancelled(signal) {
             return error_result("Operation aborted");
         }
@@ -179,21 +173,35 @@ impl ReadTool {
         result
     }
 
+    async fn read_with_variants(&self, input: &str) -> Result<(VfsPath, Vec<u8>), VfsError> {
+        let base = self.workspace.resolve(input)?;
+        match self.workspace.read(&base).await {
+            Ok(bytes) => Ok((base, bytes)),
+            Err(VfsError::NotFound(_)) => {
+                for variant in path_variants(input) {
+                    let Ok(path) = self.workspace.resolve(&variant) else {
+                        continue;
+                    };
+                    if let Ok(bytes) = self.workspace.read(&path).await {
+                        return Ok((path, bytes));
+                    }
+                }
+                Err(VfsError::NotFound(input.to_owned()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     async fn read_image(
         &self,
-        absolute: &std::path::Path,
-        path: &str,
+        bytes: &[u8],
         mime_type: &str,
         signal: &Option<CancellationToken>,
     ) -> AgentToolResult {
-        let bytes = match tokio::fs::read(absolute).await {
-            Ok(bytes) => bytes,
-            Err(error) => return error_result(format!("Could not read file: {path}. {error}")),
-        };
         if cancelled(signal) {
             return error_result("Operation aborted");
         }
-        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         AgentToolResult {
             content: vec![
                 text_content(format!("Read image file [{mime_type}]")),
@@ -235,13 +243,21 @@ fn cancelled(signal: &Option<CancellationToken>) -> bool {
     signal.as_ref().is_some_and(CancellationToken::is_cancelled)
 }
 
-async fn read_sniff(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt as _;
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut buffer = vec![0u8; IMAGE_TYPE_SNIFF_BYTES];
-    let read = file.read(&mut buffer).await?;
-    buffer.truncate(read);
-    Ok(buffer)
+fn path_variants(input: &str) -> Vec<String> {
+    let mut variants = Vec::new();
+    // macOS 截图文件名用窄不换行空格（U+202F）而非普通空格。
+    let narrow = input
+        .replace(" AM.", "\u{202F}AM.")
+        .replace(" PM.", "\u{202F}PM.");
+    if narrow != input {
+        variants.push(narrow);
+    }
+    // macOS 截图名里用 U+2019 弯引号，而用户通常输入直引号。
+    let curly = input.replace('\'', "\u{2019}");
+    if curly != input {
+        variants.push(curly);
+    }
+    variants
 }
 
 /// pi `detectSupportedImageMimeType`。
@@ -310,7 +326,14 @@ fn is_bmp(buffer: &[u8]) -> bool {
 
 /// 构造 `read` 工具。
 pub fn create_read_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentTool {
-    let tool = ReadTool::new(cwd);
+    create_read_tool_with_workspace(
+        Workspace::local(cwd).expect("read tool: local workspace must be constructible"),
+    )
+}
+
+/// 用已有工作区构造 `read` 工具。
+pub fn create_read_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
+    let tool = ReadTool::from_workspace(workspace);
     tower_agent_runtime::AgentTool::new(ReadTool::NAME, tool.layer(ToolNotFound))
         .label(ReadTool::NAME)
         .description(ReadTool::description())

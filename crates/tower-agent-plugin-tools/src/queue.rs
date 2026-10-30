@@ -11,6 +11,7 @@ use std::{
 };
 
 use tokio::sync::Mutex as AsyncMutex;
+use tower_agent_vfs::VfsPath;
 
 /// 按文件串行化的修改队列。
 #[derive(Clone, Default)]
@@ -30,6 +31,15 @@ impl FileMutationQueue {
         Self::default()
     }
 
+    /// 在队列中执行 `f`，保证同一虚拟路径上的修改互不并发。
+    pub async fn run_vfs<F, Fut, T>(&self, path: &VfsPath, f: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T>,
+    {
+        self.run_with_key(format!("vfs:{}", path.as_str()), f).await
+    }
+
     /// 在队列中执行 `f`，保证同一文件上的修改互不并发。
     pub async fn run<F, Fut, T>(&self, path: &Path, f: F) -> T
     where
@@ -37,11 +47,20 @@ impl FileMutationQueue {
         Fut: Future<Output = T>,
     {
         let key = queue_key(path).await;
+        self.run_with_key(key.to_string_lossy().into_owned(), f)
+            .await
+    }
+
+    async fn run_with_key<F, Fut, T>(&self, key: String, f: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T>,
+    {
         let lock = {
             let mut queues = self.queues.lock().expect("file mutation queue poisoned");
             Arc::clone(
                 queues
-                    .entry(key.clone())
+                    .entry(PathBuf::from(&key))
                     .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
             )
         };
@@ -52,11 +71,11 @@ impl FileMutationQueue {
 
         // 没有等待者时清掉条目，避免长期运行的进程里不断堆积路径。
         let mut queues = self.queues.lock().expect("file mutation queue poisoned");
-        if let Some(existing) = queues.get(&key)
+        if let Some(existing) = queues.get(PathBuf::from(&key).as_path())
             && Arc::ptr_eq(existing, &lock)
             && Arc::strong_count(existing) <= 2
         {
-            queues.remove(&key);
+            queues.remove(PathBuf::from(&key).as_path());
         }
         result
     }

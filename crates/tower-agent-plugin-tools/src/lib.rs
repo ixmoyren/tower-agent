@@ -26,20 +26,21 @@ pub mod queue;
 pub mod support;
 pub mod truncate;
 
-pub use edit::{EditTool, EditToolOptions, create_edit_tool};
+pub use edit::{EditTool, EditToolOptions, create_edit_tool, create_edit_tool_with_workspace};
 pub use edit_diff::{Edit, LineEnding};
-pub use find::{FindTool, create_find_tool};
-pub use grep::{GrepTool, create_grep_tool};
+pub use find::{FindTool, create_find_tool, create_find_tool_with_workspace};
+pub use grep::{GrepTool, create_grep_tool, create_grep_tool_with_workspace};
 pub use layer::{ToolNotFound, ToolRoute};
-pub use ls::{LsTool, create_ls_tool};
+pub use ls::{LsTool, create_ls_tool, create_ls_tool_with_workspace};
 pub use plugin::{
     DEFAULT_TOOL_NAMES, EditPlugin, FindPlugin, GrepPlugin, LsPlugin, ReadPlugin, WritePlugin,
-    builtin_plugins,
+    builtin_plugins, builtin_plugins_with_workspace,
 };
 pub use queue::FileMutationQueue;
-pub use read::{ReadTool, create_read_tool};
+pub use read::{ReadTool, create_read_tool, create_read_tool_with_workspace};
+pub use tower_agent_vfs::{VfsPath, Workspace};
 pub use truncate::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, TruncatedBy, TruncationOptions, TruncationResult,
     format_size, truncate_head, truncate_line, truncate_tail,
 };
-pub use write::{WriteTool, WriteToolOptions, create_write_tool};
+pub use write::{WriteTool, WriteToolOptions, create_write_tool, create_write_tool_with_workspace};

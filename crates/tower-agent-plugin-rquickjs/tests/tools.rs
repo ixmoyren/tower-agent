@@ -75,10 +75,9 @@ async fn js_tool_call_reads_a_host_tool() {
     let codemode = CodemodeHost::with_permissions(options, host, ScriptPermissions::default())
         .expect("codemode host");
 
-    let note = workspace.path().join("note.txt");
     let code = format!(
         "return await tool_call(\"read\", {});",
-        serde_json::json!({ "path": note })
+        serde_json::json!({ "path": "/note.txt" })
     );
     let result = codemode.run_async(&code, None).await.expect("run script");
     assert!(

@@ -6,7 +6,6 @@
 
 use std::{
     path::Path,
-    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -16,10 +15,10 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
+use tower_agent_vfs::{VfsKind, Workspace};
 
 use super::{
     layer::ToolNotFound,
-    path_utils::resolve_to_cwd,
     support::{ToolFuture, error_result, once, text_result},
     truncate::{DEFAULT_MAX_BYTES, TruncationOptions, format_size, truncate_head},
 };
@@ -30,15 +29,21 @@ const DEFAULT_LIMIT: u64 = 1000;
 /// 按 glob 查找文件的工具。
 #[derive(Clone)]
 pub struct FindTool {
-    cwd: Arc<Path>,
+    workspace: Workspace,
 }
 
 impl FindTool {
     /// 用工作目录构造。
     pub fn new(cwd: impl AsRef<Path>) -> Self {
-        Self {
-            cwd: Arc::from(cwd.as_ref()),
-        }
+        Self::from_workspace(
+            Workspace::local(cwd).expect("find tool: local workspace must be constructible"),
+        )
+    }
+
+    /// 用已有工作区构造。
+    #[must_use]
+    pub fn from_workspace(workspace: Workspace) -> Self {
+        Self { workspace }
     }
 
     /// 工具名。
@@ -92,9 +97,12 @@ impl FindTool {
             return error_result("Operation aborted");
         }
 
-        let search_path = resolve_to_cwd(&search_dir, &self.cwd);
-        if !search_path.exists() {
-            return error_result(format!("Path not found: {}", search_path.display()));
+        let search_path = match self.workspace.resolve(&search_dir) {
+            Ok(path) => path,
+            Err(error) => return error_result(format!("Path not found: {search_dir}. {error}")),
+        };
+        if self.workspace.stat(&search_path).await.is_err() {
+            return error_result(format!("Path not found: {search_dir}"));
         }
 
         let matcher = match build_matcher(&pattern) {
@@ -103,42 +111,74 @@ impl FindTool {
         };
         let match_full_path = pattern.contains('/');
 
-        // pi 在非 git 仓库里加 `--no-require-git`，让 .gitignore 也生效。
-        let inside_git_repo = inside_git_repo(&search_path);
-
         let mut results: Vec<String> = Vec::new();
-        let walker = WalkBuilder::new(&search_path)
-            .hidden(false)
-            .require_git(!inside_git_repo)
-            .build();
-
-        for entry in walker {
-            if cancelled(signal) {
-                return error_result("Operation aborted");
+        if let Some(host_search) = self.workspace.host_path(&search_path) {
+            // 本地 Fs：保留 `ignore` 的 .gitignore 语义。
+            let inside_git_repo = inside_git_repo(&host_search);
+            let walker = WalkBuilder::new(&host_search)
+                .hidden(false)
+                .require_git(!inside_git_repo)
+                .build();
+            for entry in walker {
+                if cancelled(signal) {
+                    return error_result("Operation aborted");
+                }
+                if results.len() as u64 >= limit {
+                    break;
+                }
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let path = entry.path();
+                if path == host_search {
+                    continue;
+                }
+                let relative = relative_posix(path, &host_search);
+                let candidate = if match_full_path {
+                    relative.as_str()
+                } else {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default()
+                };
+                if matcher.is_match(candidate) {
+                    results.push(relative);
+                }
             }
-            // 与 `fd --max-results` 相同：收满 limit 条就停。
-            if results.len() as u64 >= limit {
-                break;
-            }
-            let Ok(entry) = entry else {
-                continue;
+        } else {
+            let entries = match self.workspace.list(&search_path, true).await {
+                Ok(entries) => entries,
+                Err(error) => return error_result(format!("Cannot search directory: {error}")),
             };
-            let path = entry.path();
-            if path == search_path {
-                continue;
+            for entry in entries {
+                if cancelled(signal) {
+                    return error_result("Operation aborted");
+                }
+                if results.len() as u64 >= limit {
+                    break;
+                }
+                if entry.kind != VfsKind::File {
+                    continue;
+                }
+                let relative = entry
+                    .path
+                    .as_str()
+                    .strip_prefix(search_path.as_str())
+                    .unwrap_or(entry.path.as_str())
+                    .trim_start_matches('/')
+                    .to_owned();
+                if relative.is_empty() {
+                    continue;
+                }
+                let candidate = if match_full_path {
+                    relative.as_str()
+                } else {
+                    entry.path.file_name().unwrap_or_default()
+                };
+                if matcher.is_match(candidate) {
+                    results.push(relative);
+                }
             }
-            let relative = relative_posix(path, &search_path);
-            let candidate = if match_full_path {
-                relative.as_str()
-            } else {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default()
-            };
-            if !matcher.is_match(candidate) {
-                continue;
-            }
-            results.push(relative);
         }
 
         // pi 用 `results.length >= limit` 判断是否触顶（fd 会在 limit 处截断）。
@@ -254,7 +294,14 @@ fn inside_git_repo(search_path: &Path) -> bool {
 
 /// 构造 `find` 工具。
 pub fn create_find_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentTool {
-    let tool = FindTool::new(cwd);
+    create_find_tool_with_workspace(
+        Workspace::local(cwd).expect("find tool: local workspace must be constructible"),
+    )
+}
+
+/// 用已有工作区构造 `find` 工具。
+pub fn create_find_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
+    let tool = FindTool::from_workspace(workspace);
     tower_agent_runtime::AgentTool::new(FindTool::NAME, tool.layer(ToolNotFound))
         .label(FindTool::NAME)
         .description(FindTool::description())

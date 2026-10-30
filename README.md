@@ -60,11 +60,12 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-runtime`          | **运行时**：`Agent` 编排循环、队列、事件总线；无状态 / 池化 Service 适配                                           |
 | `tower-agent-provider`         | **Provider 协议**：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约；不含具体厂商实现               |
 | `tower-agent-plugin-providers` | **具体 Provider 实现与插件集合**：Anthropic/OpenAI/Google、兼容配置与 sidecar，通过 SDK 注册 Provider 能力         |
-| `tower-agent-plugin-tools`     | **内置工具与插件合集**：六个静态工具实现及独立的插件声明                                                           |
+| `tower-agent-plugin-tools`     | **内置工具与插件合集**：六个静态工具实现及独立的插件声明（工作区通过 `tower-agent-vfs` 访问）                       |
+| `tower-agent-vfs`              | **工作区虚拟文件系统**：OpenDAL 挂载、虚拟路径、能力查询；CLI 默认 Fs，axum 可用 Memory/S3                         |
 | `tower-agent-plugin-shell`     | **动态 shell 插件**：brush 持久会话，通过 stabby `cdylib` ABI 提供 `tool.shell`                                    |
 | `tower-agent-plugin-mcp`       | **MCP client 静态插件**：管理多个 MCP server，发现并调用远端工具                                                   |
 | `tower-agent-plugin`           | **通用插件宿主**：注册表、解析、生命周期、HostApi、权限和 extension slot；只由 SDK 直接依赖                        |
-| `tower-agent-host`             | **宿主能力中心**：注册表 + 工具目录 + UI + exec + 权限 + Hook + 动态插件桥；CLI / axum 等宿主共用                    |
+| `tower-agent-plugin-host`      | **宿主能力中心**：注册表 + 工具目录 + UI + exec + 权限 + Hook + 动态插件桥；CLI / axum 等宿主共用                    |
 | `tower-agent-plugin-sdk`       | **插件能力 SDK**：依赖 plugin 并再导出宿主 API；所有 `plugin-*` 实现只依赖 SDK                                     |
 | `tower-agent-plugin-turso`     | **默认存储插件**：实现 SDK 通用命名空间 storage 能力的嵌入式 Turso 后端                                            |
 | `tower-agent-plugin-ui`        | **前端无关 UI 后端**：事件归约、会话视图、斜杠命令、静态 UI 插件；可被 GUI / axum 直接消费                         |

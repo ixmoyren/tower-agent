@@ -2,13 +2,13 @@
 
 use std::{
     path::Path,
-    sync::Arc,
     task::{Context, Poll},
 };
 use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::{Arguments, JsonObject, JsonValue};
 use tower_agent_runtime::{AgentError, ToolCallRequest, ToolResultStream};
+use tower_agent_vfs::{VfsError, Workspace};
 
 use super::{
     edit_diff::{
@@ -16,7 +16,6 @@ use super::{
         generate_unified_patch, normalize_to_lf, restore_line_endings, split_bom,
     },
     layer::ToolNotFound,
-    path_utils::resolve_to_cwd,
     queue::FileMutationQueue,
     support::{ToolFuture, error_result, once, text_result},
 };
@@ -31,20 +30,28 @@ pub struct EditToolOptions {
 /// 精确文本替换工具。
 #[derive(Clone)]
 pub struct EditTool {
-    cwd: Arc<Path>,
+    workspace: Workspace,
     queue: FileMutationQueue,
 }
 
 impl EditTool {
     /// 用工作目录构造。
     pub fn new(cwd: impl AsRef<Path>) -> Self {
-        Self::with_options(cwd, EditToolOptions::default())
+        Self::from_workspace(
+            Workspace::local(cwd).expect("edit tool: local workspace must be constructible"),
+        )
     }
 
-    /// 用工作目录与选项构造。
-    pub fn with_options(cwd: impl AsRef<Path>, options: EditToolOptions) -> Self {
+    /// 用已有工作区构造。
+    #[must_use]
+    pub fn from_workspace(workspace: Workspace) -> Self {
+        Self::with_options(workspace, EditToolOptions::default())
+    }
+
+    /// 用已有工作区与选项构造。
+    pub fn with_options(workspace: Workspace, options: EditToolOptions) -> Self {
         Self {
-            cwd: Arc::from(cwd.as_ref()),
+            workspace,
             queue: options.queue.unwrap_or_default(),
         }
     }
@@ -103,23 +110,23 @@ impl EditTool {
             );
         }
 
-        let absolute = resolve_to_cwd(&path, &self.cwd);
+        let absolute = match self.workspace.resolve(&path) {
+            Ok(path) => path,
+            Err(error) => return error_result(format!("Could not edit file: {path}. {error}")),
+        };
         let signal = signal.clone();
         self.queue
-            .run(&absolute, || async {
+            .run_vfs(&absolute, || async {
                 if cancelled(&signal) {
                     return error_result("Operation aborted");
                 }
-                if let Err(error) = tokio::fs::metadata(&absolute).await {
-                    return error_result(format!(
-                        "Could not edit file: {path}. Error code: {}.",
-                        error_code(&error)
-                    ));
-                }
-                let raw = match tokio::fs::read(&absolute).await {
+                let raw = match self.workspace.read(&absolute).await {
                     Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                     Err(error) => {
-                        return error_result(format!("Could not edit file: {path}. {error}"));
+                        return error_result(format!(
+                            "Could not edit file: {path}. Error code: {}.",
+                            error_code(&error)
+                        ));
                     }
                 };
                 if cancelled(&signal) {
@@ -139,7 +146,11 @@ impl EditTool {
                     "{bom}{}",
                     restore_line_endings(&new_content, original_ending)
                 );
-                if let Err(error) = tokio::fs::write(&absolute, final_content.as_bytes()).await {
+                if let Err(error) = self
+                    .workspace
+                    .write(&absolute, final_content.as_bytes())
+                    .await
+                {
                     return error_result(format!("Could not edit file: {path}. {error}"));
                 }
                 if cancelled(&signal) {
@@ -187,10 +198,15 @@ fn cancelled(signal: &Option<CancellationToken>) -> bool {
     signal.as_ref().is_some_and(CancellationToken::is_cancelled)
 }
 
-fn error_code(error: &std::io::Error) -> String {
-    error
-        .raw_os_error()
-        .map_or_else(|| error.kind().to_string(), |code| code.to_string())
+fn error_code(error: &VfsError) -> String {
+    match error {
+        VfsError::NotFound(_) => "ENOENT".to_owned(),
+        VfsError::PermissionDenied(_) | VfsError::ReadOnly(_) => "EACCES".to_owned(),
+        VfsError::InvalidPath(_) => "EINVAL".to_owned(),
+        VfsError::Unsupported { .. } => "ENOTSUP".to_owned(),
+        VfsError::QuotaExceeded => "EDQUOT".to_owned(),
+        VfsError::Backend(_) | VfsError::InvalidMount(_) => "EIO".to_owned(),
+    }
 }
 
 /// 从入参读取 `edits`（pi `validateEditInput`）。
@@ -257,7 +273,14 @@ pub fn prepare_edit_arguments(mut args: JsonObject) -> JsonObject {
 
 /// 构造 `edit` 工具。
 pub fn create_edit_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentTool {
-    let tool = EditTool::new(cwd);
+    create_edit_tool_with_workspace(
+        Workspace::local(cwd).expect("edit tool: local workspace must be constructible"),
+    )
+}
+
+/// 用已有工作区构造 `edit` 工具。
+pub fn create_edit_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
+    let tool = EditTool::from_workspace(workspace);
     tower_agent_runtime::AgentTool::new(EditTool::NAME, tool.layer(ToolNotFound))
         .label(EditTool::NAME)
         .description(EditTool::DESCRIPTION)

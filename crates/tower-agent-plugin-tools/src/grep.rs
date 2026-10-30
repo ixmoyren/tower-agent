@@ -7,7 +7,6 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -18,10 +17,10 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
+use tower_agent_vfs::{VfsKind, VfsPath, Workspace};
 
 use super::{
     layer::ToolNotFound,
-    path_utils::resolve_to_cwd,
     support::{ToolFuture, error_result, once, text_result},
     truncate::{
         DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, TruncationOptions, format_size, truncate_head,
@@ -35,15 +34,21 @@ const DEFAULT_LIMIT: u64 = 100;
 /// 在文件内容里搜索的工具。
 #[derive(Clone)]
 pub struct GrepTool {
-    cwd: Arc<Path>,
+    workspace: Workspace,
 }
 
 impl GrepTool {
     /// 用工作目录构造。
     pub fn new(cwd: impl AsRef<Path>) -> Self {
-        Self {
-            cwd: Arc::from(cwd.as_ref()),
-        }
+        Self::from_workspace(
+            Workspace::local(cwd).expect("grep tool: local workspace must be constructible"),
+        )
+    }
+
+    /// 用已有工作区构造。
+    #[must_use]
+    pub fn from_workspace(workspace: Workspace) -> Self {
+        Self { workspace }
     }
 
     /// 工具名。
@@ -129,20 +134,56 @@ impl GrepTool {
             Err(error) => return error_result(format!("Invalid regex pattern: {error}")),
         };
 
-        let search_path = resolve_to_cwd(&search_dir, &self.cwd);
-        let metadata = match tokio::fs::metadata(&search_path).await {
-            Ok(metadata) => metadata,
-            Err(_) => return error_result(format!("Path not found: {}", search_path.display())),
+        let search_path = match self.workspace.resolve(&search_dir) {
+            Ok(path) => path,
+            Err(error) => return error_result(format!("Path not found: {search_dir}. {error}")),
         };
-        let is_directory = metadata.is_dir();
+        let is_directory = match self.workspace.stat(&search_path).await {
+            Ok(metadata) => metadata.kind == VfsKind::Directory,
+            Err(_) => return error_result(format!("Path not found: {search_dir}")),
+        };
         let glob_filter = match glob.as_deref().map(build_glob_filter).transpose() {
             Ok(filter) => filter,
             Err(message) => return error_result(message),
         };
 
-        let files = match collect_files(&search_path, is_directory, glob_filter.as_ref()) {
-            Ok(files) => files,
-            Err(message) => return error_result(message),
+        let files = if let Some(host_search) = self.workspace.host_path(&search_path) {
+            let host_files = match collect_files(&host_search, is_directory, glob_filter.as_ref()) {
+                Ok(files) => files,
+                Err(message) => return error_result(message),
+            };
+            host_files
+                .into_iter()
+                .filter_map(|file| {
+                    let relative = file.strip_prefix(&host_search).ok()?;
+                    let relative = relative.to_string_lossy().replace('\\', "/");
+                    search_path.join(&relative).ok()
+                })
+                .collect::<Vec<_>>()
+        } else if is_directory {
+            let entries = match self.workspace.list(&search_path, true).await {
+                Ok(entries) => entries,
+                Err(error) => return error_result(format!("Cannot search directory: {error}")),
+            };
+            entries
+                .into_iter()
+                .filter(|entry| entry.kind == VfsKind::File)
+                .filter(|entry| {
+                    let Some(filter) = glob_filter.as_ref() else {
+                        return true;
+                    };
+                    let relative = entry
+                        .path
+                        .as_str()
+                        .strip_prefix(search_path.as_str())
+                        .unwrap_or(entry.path.as_str())
+                        .trim_start_matches('/');
+                    filter.is_match(relative, entry.path.file_name().unwrap_or_default())
+                })
+                .map(|entry| entry.path)
+                .collect::<Vec<_>>()
+        } else {
+            vec![search_path.clone()]
         };
 
         let mut matches: Vec<Match> = Vec::new();
@@ -150,7 +191,7 @@ impl GrepTool {
             if cancelled(signal) {
                 return error_result("Operation aborted");
             }
-            let Ok(bytes) = tokio::fs::read(&file).await else {
+            let Ok(bytes) = self.workspace.read(&file).await else {
                 continue;
             };
             // 与 rg 的默认行为一致：跳过二进制文件。
@@ -161,6 +202,7 @@ impl GrepTool {
                 .replace("\r\n", "\n")
                 .replace('\r', "\n");
             let lines: Vec<&str> = content.split('\n').collect();
+            let context_content = (context > 0).then(|| content.clone());
             for (index, line) in lines.iter().enumerate() {
                 if !regex.is_match(line) {
                     continue;
@@ -169,6 +211,7 @@ impl GrepTool {
                     file: file.clone(),
                     line_number: index + 1,
                     line_text: Some((*line).to_string()),
+                    content: context_content.clone(),
                 });
                 // 与 `rg` 在命中数达到 limit 时被杀掉一致。
                 if matches.len() as u64 >= limit {
@@ -263,10 +306,12 @@ impl Service<ToolCallRequest> for GrepTool {
 
 /// 一条命中（已附带命中行文本，避免格式化时重复读文件）。
 struct Match {
-    file: PathBuf,
+    file: VfsPath,
     line_number: usize,
     /// 命中行原文；上下文模式需要重新读整文件，所以只在无上下文时缓存。
     line_text: Option<String>,
+    /// 上下文模式下的整文件内容（避免之后再做 I/O）。
+    content: Option<String>,
 }
 
 fn cancelled(signal: &Option<CancellationToken>) -> bool {
@@ -337,17 +382,19 @@ fn collect_files(
 }
 
 /// 输出里的文件路径：目录搜索时用相对路径，否则只用文件名（pi `formatPath`）。
-fn display_path(file: &Path, search_path: &Path, is_directory: bool) -> String {
-    if is_directory && let Ok(relative) = file.strip_prefix(search_path) {
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        if !relative.is_empty() && !relative.starts_with("..") {
-            return relative;
-        }
+fn display_path(file: &VfsPath, search_path: &VfsPath, is_directory: bool) -> String {
+    if is_directory
+        && let Some(relative) = file
+            .as_str()
+            .strip_prefix(search_path.as_str())
+            .map(|rest| rest.trim_start_matches('/'))
+        && !relative.is_empty()
+        && !relative.starts_with("..")
+    {
+        return relative.to_owned();
     }
-    file.file_name().map_or_else(
-        || file.to_string_lossy().into_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    )
+    file.file_name()
+        .map_or_else(|| file.to_string(), str::to_owned)
 }
 
 /// 生成带上下文的输出块（pi `formatBlock`）。
@@ -357,15 +404,12 @@ fn format_block(
     context: u64,
     lines_truncated: &mut bool,
 ) -> Vec<String> {
-    let Ok(bytes) = std::fs::read(&matched.file) else {
+    let Some(content) = matched.content.as_deref() else {
         return vec![format!(
             "{display}:{}: (unable to read file)",
             matched.line_number
         )];
     };
-    let content = String::from_utf8_lossy(&bytes)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
     let lines: Vec<&str> = content.split('\n').collect();
     if lines.is_empty() {
         return vec![format!(
@@ -393,7 +437,14 @@ fn format_block(
 
 /// 构造 `grep` 工具。
 pub fn create_grep_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentTool {
-    let tool = GrepTool::new(cwd);
+    create_grep_tool_with_workspace(
+        Workspace::local(cwd).expect("grep tool: local workspace must be constructible"),
+    )
+}
+
+/// 用已有工作区构造 `grep` 工具。
+pub fn create_grep_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
+    let tool = GrepTool::from_workspace(workspace);
     tower_agent_runtime::AgentTool::new(GrepTool::NAME, tool.layer(ToolNotFound))
         .label(GrepTool::NAME)
         .description(GrepTool::description())
@@ -425,11 +476,9 @@ mod tests {
 
     #[test]
     fn display_path_is_relative_inside_a_directory_search() {
-        let file = Path::new("/tmp/root/src/main.rs");
-        assert_eq!(
-            display_path(file, Path::new("/tmp/root"), true),
-            "src/main.rs"
-        );
-        assert_eq!(display_path(file, Path::new("/tmp/root"), false), "main.rs");
+        let file = VfsPath::parse("/tmp/root/src/main.rs").expect("path");
+        let root = VfsPath::parse("/tmp/root").expect("root");
+        assert_eq!(display_path(&file, &root, true), "src/main.rs");
+        assert_eq!(display_path(&file, &root, false), "main.rs");
     }
 }

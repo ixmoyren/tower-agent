@@ -3,15 +3,13 @@
 //! 每个内置工具都是拥有稳定插件名和对应 `tool.<name>` 能力的独立插件。注册、解析
 //! 和装配由宿主负责；本模块只提供插件实例。
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use semver::Version;
 use tower_agent_plugin_sdk::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
 };
+use tower_agent_vfs::Workspace;
 
 /// 内置静态工具插件的版本。
 const BUILTIN_VERSION: Version = Version::new(1, 0, 0);
@@ -31,14 +29,14 @@ macro_rules! define_tool_plugin {
         #[doc = concat!("内置 `", $name, "` 工具的静态插件。")]
         #[derive(Debug, Clone)]
         pub struct $plugin {
-            cwd: PathBuf,
+            workspace: Workspace,
         }
 
         impl $plugin {
             #[doc = concat!("为指定工作区构造 `", $name, "` 插件。")]
             #[must_use]
-            pub fn new(cwd: impl Into<PathBuf>) -> Self {
-                Self { cwd: cwd.into() }
+            pub fn new(workspace: Workspace) -> Self {
+                Self { workspace }
             }
         }
 
@@ -49,34 +47,45 @@ macro_rules! define_tool_plugin {
             }
 
             fn install(&self, context: &mut PluginContext) -> Result<(), PluginError> {
-                context.register_tool($build(&self.cwd));
+                context.register_tool($build(self.workspace.clone()));
                 Ok(())
             }
         }
     };
 }
 
-define_tool_plugin!(ReadPlugin, "read", crate::create_read_tool);
-define_tool_plugin!(EditPlugin, "edit", crate::create_edit_tool);
-define_tool_plugin!(WritePlugin, "write", crate::create_write_tool);
-define_tool_plugin!(GrepPlugin, "grep", crate::create_grep_tool);
-define_tool_plugin!(FindPlugin, "find", crate::create_find_tool);
-define_tool_plugin!(LsPlugin, "ls", crate::create_ls_tool);
+define_tool_plugin!(ReadPlugin, "read", crate::create_read_tool_with_workspace);
+define_tool_plugin!(EditPlugin, "edit", crate::create_edit_tool_with_workspace);
+define_tool_plugin!(
+    WritePlugin,
+    "write",
+    crate::create_write_tool_with_workspace
+);
+define_tool_plugin!(GrepPlugin, "grep", crate::create_grep_tool_with_workspace);
+define_tool_plugin!(FindPlugin, "find", crate::create_find_tool_with_workspace);
+define_tool_plugin!(LsPlugin, "ls", crate::create_ls_tool_with_workspace);
 
 /// 构造内置插件实例，但不注册它们。
 ///
 /// 宿主装配层负责将这些值注册到 [`tower_agent_plugin_sdk::PluginRegistry`]，
 /// 解析并安装它们的工具。
 #[must_use]
-pub fn builtin_plugins(cwd: impl AsRef<Path>) -> Vec<Arc<dyn StaticPlugin>> {
-    let cwd = cwd.as_ref();
+pub fn builtin_plugins(cwd: impl AsRef<std::path::Path>) -> Vec<Arc<dyn StaticPlugin>> {
+    let workspace = Workspace::local(cwd.as_ref())
+        .expect("builtin tool plugins: local workspace must be constructible");
+    builtin_plugins_with_workspace(workspace)
+}
+
+/// 用已有工作区构造内置插件实例。
+#[must_use]
+pub fn builtin_plugins_with_workspace(workspace: Workspace) -> Vec<Arc<dyn StaticPlugin>> {
     vec![
-        Arc::new(ReadPlugin::new(cwd)),
-        Arc::new(EditPlugin::new(cwd)),
-        Arc::new(WritePlugin::new(cwd)),
-        Arc::new(GrepPlugin::new(cwd)),
-        Arc::new(FindPlugin::new(cwd)),
-        Arc::new(LsPlugin::new(cwd)),
+        Arc::new(ReadPlugin::new(workspace.clone())),
+        Arc::new(EditPlugin::new(workspace.clone())),
+        Arc::new(WritePlugin::new(workspace.clone())),
+        Arc::new(GrepPlugin::new(workspace.clone())),
+        Arc::new(FindPlugin::new(workspace.clone())),
+        Arc::new(LsPlugin::new(workspace)),
     ]
 }
 

@@ -125,6 +125,29 @@ async fn ls_sorts_marks_directories_and_reports_limits() {
 }
 
 #[tokio::test]
+async fn tools_can_run_on_a_memory_workspace() {
+    let workspace = tower_agent_plugin_tools::Workspace::memory().expect("memory workspace");
+    let note = workspace.resolve("/note.txt").expect("path");
+    workspace
+        .write(&note, b"in memory")
+        .await
+        .expect("seed note");
+
+    let read = tower_agent_plugin_tools::create_read_tool_with_workspace(workspace.clone());
+    let results = run_tool(&read, serde_json::json!({ "path": "/note.txt" })).await;
+    assert_eq!(first_text(&results[0]), "in memory");
+
+    let write = tower_agent_plugin_tools::create_write_tool_with_workspace(workspace.clone());
+    run_tool(
+        &write,
+        serde_json::json!({ "path": "/out.txt", "content": "written" }),
+    )
+    .await;
+    let out = workspace.resolve("/out.txt").expect("out path");
+    assert_eq!(workspace.read(&out).await.expect("read out"), b"written");
+}
+
+#[tokio::test]
 async fn find_matches_globs_and_respects_gitignore() {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(dir.path().join(".git")).unwrap();

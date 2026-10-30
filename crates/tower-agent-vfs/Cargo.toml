@@ -1,0 +1,18 @@
+[package]
+name = "tower-agent-vfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Workspace virtual filesystem for tower-agent, backed by Apache OpenDAL."
+
+[dependencies]
+opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"] }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

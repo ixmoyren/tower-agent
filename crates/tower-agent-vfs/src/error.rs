@@ -1,0 +1,37 @@
+//! VFS 错误。
+
+use thiserror::Error;
+
+/// 工作区文件操作错误。
+#[derive(Debug, Error)]
+pub enum VfsError {
+    /// 路径不合法（越根、含 NUL 等）。
+    #[error("invalid virtual path: {0}")]
+    InvalidPath(String),
+    /// 文件或目录不存在。
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// 权限不足或只读挂载。
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+    /// 挂载点是只读的。
+    #[error("read-only mount: {0}")]
+    ReadOnly(String),
+    /// 后端不支持该操作。
+    #[error("unsupported operation `{operation}`: {message}")]
+    Unsupported {
+        /// 操作名。
+        operation: String,
+        /// 后端说明。
+        message: String,
+    },
+    /// 工作区配额超限。
+    #[error("workspace quota exceeded")]
+    QuotaExceeded,
+    /// 底层 OpenDAL / 服务错误。
+    #[error("storage backend error: {0}")]
+    Backend(String),
+    /// 挂载表配置错误。
+    #[error("invalid mount: {0}")]
+    InvalidMount(String),
+}

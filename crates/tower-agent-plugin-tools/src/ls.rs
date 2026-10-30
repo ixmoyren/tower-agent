@@ -2,7 +2,6 @@
 
 use std::{
     path::Path,
-    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -10,10 +9,10 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
+use tower_agent_vfs::{VfsKind, Workspace};
 
 use super::{
     layer::ToolNotFound,
-    path_utils::resolve_to_cwd,
     support::{ToolFuture, error_result, once, text_result},
     truncate::{DEFAULT_MAX_BYTES, TruncationOptions, format_size, truncate_head},
 };
@@ -24,15 +23,21 @@ const DEFAULT_LIMIT: u64 = 500;
 /// 列目录工具。
 #[derive(Clone)]
 pub struct LsTool {
-    cwd: Arc<Path>,
+    workspace: Workspace,
 }
 
 impl LsTool {
     /// 用工作目录构造。
     pub fn new(cwd: impl AsRef<Path>) -> Self {
-        Self {
-            cwd: Arc::from(cwd.as_ref()),
-        }
+        Self::from_workspace(
+            Workspace::local(cwd).expect("ls tool: local workspace must be constructible"),
+        )
+    }
+
+    /// 用已有工作区构造。
+    #[must_use]
+    pub fn from_workspace(workspace: Workspace) -> Self {
+        Self { workspace }
     }
 
     /// 工具名。
@@ -77,50 +82,43 @@ impl LsTool {
             return error_result("Operation aborted");
         }
 
-        let dir_path = resolve_to_cwd(&path, &self.cwd);
-        let metadata = match tokio::fs::metadata(&dir_path).await {
-            Ok(metadata) => metadata,
-            Err(_) => return error_result(format!("Path not found: {}", dir_path.display())),
+        let dir_path = match self.workspace.resolve(&path) {
+            Ok(path) => path,
+            Err(error) => return error_result(format!("Path not found: {path}. {error}")),
         };
-        if !metadata.is_dir() {
-            return error_result(format!("Not a directory: {}", dir_path.display()));
+        match self.workspace.stat(&dir_path).await {
+            Ok(metadata) if metadata.kind == VfsKind::Directory => {}
+            Ok(_) => return error_result(format!("Not a directory: {path}")),
+            Err(_) if dir_path.is_root() => {}
+            Err(_) => return error_result(format!("Path not found: {path}")),
         }
 
-        let mut entries = match tokio::fs::read_dir(&dir_path).await {
-            Ok(mut read_dir) => {
-                let mut names = Vec::new();
-                while let Ok(Some(entry)) = read_dir.next_entry().await {
-                    names.push(entry.file_name().to_string_lossy().into_owned());
-                }
-                names
-            }
-            Err(error) => {
-                return error_result(format!("Cannot read directory: {error}"));
-            }
+        let entries = match self.workspace.list(&dir_path, false).await {
+            Ok(entries) => entries,
+            Err(error) => return error_result(format!("Cannot read directory: {error}")),
         };
         if cancelled(signal) {
             return error_result("Operation aborted");
         }
 
+        let mut names: Vec<(String, bool)> = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let name = entry.path.file_name()?.to_owned();
+                Some((name, entry.kind == VfsKind::Directory))
+            })
+            .collect();
         // 与 pi 一致：大小写不敏感排序。
-        entries.sort_by_key(|name| name.to_lowercase());
+        names.sort_by_key(|(name, _)| name.to_lowercase());
 
         let mut results: Vec<String> = Vec::new();
         let mut entry_limit_reached = false;
-        for entry in entries {
+        for (name, is_dir) in names {
             if results.len() as u64 >= limit {
                 entry_limit_reached = true;
                 break;
             }
-            let full_path = dir_path.join(&entry);
-            match tokio::fs::metadata(&full_path).await {
-                // 无法 stat 的条目跳过（与 pi 一致）。
-                Err(_) => continue,
-                Ok(entry_metadata) => {
-                    let suffix = if entry_metadata.is_dir() { "/" } else { "" };
-                    results.push(format!("{entry}{suffix}"));
-                }
-            }
+            results.push(format!("{name}{}", if is_dir { "/" } else { "" }));
         }
 
         if results.is_empty() {
@@ -189,7 +187,14 @@ fn cancelled(signal: &Option<CancellationToken>) -> bool {
 
 /// 构造 `ls` 工具。
 pub fn create_ls_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentTool {
-    let tool = LsTool::new(cwd);
+    create_ls_tool_with_workspace(
+        Workspace::local(cwd).expect("ls tool: local workspace must be constructible"),
+    )
+}
+
+/// 用已有工作区构造 `ls` 工具。
+pub fn create_ls_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
+    let tool = LsTool::from_workspace(workspace);
     tower_agent_runtime::AgentTool::new(LsTool::NAME, tool.layer(ToolNotFound))
         .label(LsTool::NAME)
         .description(LsTool::description())
