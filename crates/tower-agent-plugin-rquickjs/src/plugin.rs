@@ -17,7 +17,7 @@ use tower_agent_plugin_sdk::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
 };
 
-use crate::{CodemodeError, CodemodeTool, Mount, SessionRoot};
+use crate::{CodemodeError, CodemodeHost, CodemodeTool, Mount, SessionRoot};
 
 /// 插件名（受保护，不可被遮蔽）。
 pub const PLUGIN_NAME: &str = "codemode";
@@ -35,6 +35,8 @@ pub struct CodemodePlugin {
     /// 注册表每次 `resolve` 都会调用 `install`，所以这里只编译一次、之后 clone；
     /// `AgentTool` 非 `Sync`，用 `Mutex` 包一层让它能进 `StaticPlugin`。
     tool: Mutex<Option<AgentTool>>,
+    /// 与 JS JIT 共享的已编译 codemode 宿主；设置后不再自己编译组件。
+    codemode: Option<Arc<CodemodeHost>>,
 }
 
 impl CodemodePlugin {
@@ -48,7 +50,15 @@ impl CodemodePlugin {
             permissions: ScriptPermissions::default(),
             host,
             tool: Mutex::new(None),
+            codemode: None,
         }
+    }
+
+    /// 复用已编译的 codemode 宿主（JS JIT 与工具共享同一份 wasm 组件）。
+    #[must_use]
+    pub fn with_codemode_host(mut self, host: Arc<CodemodeHost>) -> Self {
+        self.codemode = Some(host);
+        self
     }
 
     /// 追加额外挂载。
@@ -80,13 +90,16 @@ impl StaticPlugin for CodemodePlugin {
             message: "codemode plugin mutex poisoned".to_owned(),
         })?;
         if cached.is_none() {
-            let tool = CodemodeTool::for_workspace_with(
-                &self.cwd,
-                self.session.clone(),
-                &self.mounts,
-                Arc::clone(&self.host),
-                self.permissions,
-            )
+            let tool = match &self.codemode {
+                Some(host) => CodemodeTool::from_host(Arc::clone(host)),
+                None => CodemodeTool::for_workspace_with(
+                    &self.cwd,
+                    self.session.clone(),
+                    &self.mounts,
+                    Arc::clone(&self.host),
+                    self.permissions,
+                ),
+            }
             .map_err(|error: CodemodeError| PluginError::Install {
                 plugin: PLUGIN_NAME.to_owned(),
                 message: error.to_string(),

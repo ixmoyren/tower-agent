@@ -175,6 +175,38 @@ impl CodemodeTool {
         })
     }
 
+    /// 在**已编译**的 [`CodemodeHost`] 上起 worker：与 JS JIT 运行时共享同一个沙箱宿主，
+    /// 避免为 `codemode` 工具和 JIT 各编译一遍组件。
+    pub fn from_host(host: Arc<CodemodeHost>) -> Result<Self, CodemodeError> {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+        std::thread::Builder::new()
+            .name("codemode".to_owned())
+            .stack_size(WORKER_STACK)
+            .spawn(move || {
+                while let Some(job) = rx.blocking_recv() {
+                    let updates = job.updates.clone();
+                    crate::exec::set_progress_sink(Some(Box::new(move |name, args| {
+                        let _ = updates.send(command_started(name, args));
+                    })));
+                    let started = Instant::now();
+                    let result = host.run(&job.code, job.timeout_ms);
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    crate::exec::set_progress_sink(None);
+                    let _ = job.reply.send(Outcome {
+                        result,
+                        duration_ms,
+                    });
+                }
+            })
+            .map_err(|error| CodemodeError::Worker(error.to_string()))?;
+        Ok(Self {
+            tx,
+            description: Arc::new(tool_description()),
+            parameters: Arc::new(tool_parameters()),
+            session: None,
+        })
+    }
+
     /// 默认布局：**临时会话根**（可写，映射成 guest 的 `/`）+ **工作区只读挂载**到 `/work`。
     ///
     /// 也就是「模型能读工作区、但改不到工作区」；要写就写会话根，而会话根随工具销毁即删

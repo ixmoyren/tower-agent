@@ -271,29 +271,4 @@ impl HostPlugins {
         host.resolve_and_apply()?;
         Ok((host, jit))
     }
-
-    /// 组装宿主中心并建 JIT mods 运行时（feature `monty`）。
-    ///
-    /// 只为兼容测试/旧宿主返回 `ModManager`；新代码应使用
-    /// [`HostPlugins::host_and_jit`] 并持有 SDK 的 `JitHost`。
-    #[cfg(feature = "monty")]
-    pub fn mods(
-        self,
-        ui: UiState,
-    ) -> Result<Arc<tower_agent_plugin_monty::ModManager>, PluginError> {
-        let host = self.host(ui)?;
-        let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
-        let jit = tower_agent_plugin_sdk::jit_host::JitHost::new(Arc::clone(&services));
-        let manager = tower_agent_plugin_monty::ModManager::runtime(services);
-        let runtime = tower_agent_plugin_monty::MontyRuntime::new(Arc::clone(&manager));
-        jit.register_runtime(runtime)
-            .map_err(|error| PluginError::Load {
-                plugin: "agent-jit".to_owned(),
-                message: error.to_string(),
-            })?;
-        jit.register_authoring_plugin()?;
-        manager.attach_jit(jit);
-        host.resolve_and_apply()?;
-        Ok(manager)
-    }
 }

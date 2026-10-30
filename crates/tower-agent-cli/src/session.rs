@@ -198,6 +198,10 @@ impl Session {
             }
         };
         #[cfg(feature = "monty")]
+        let mut shared: Option<Arc<tower_agent_plugin_rquickjs::CodemodeHost>> = None;
+        #[cfg(not(feature = "monty"))]
+        let shared: Option<Arc<tower_agent_plugin_rquickjs::CodemodeHost>> = None;
+        #[cfg(feature = "monty")]
         if let (Some(jit), tower_agent_plugin_sdk::codemode::SessionRoot::Persistent(dir)) =
             (&self.jit, &root)
         {
@@ -206,19 +210,25 @@ impl Session {
             let codemode =
                 tower_agent_plugin_rquickjs::CodemodeHost::new(options, Arc::clone(&self.host))
                     .map_err(|error| error.to_string())?;
-            jit.register_runtime(tower_agent_plugin_rquickjs::RquickjsRuntime::new(codemode))
-                .map_err(|error| error.to_string())?;
+            jit.register_runtime(tower_agent_plugin_rquickjs::RquickjsRuntime::new(Arc::clone(
+                &codemode,
+            )))
+            .map_err(|error| error.to_string())?;
+            shared = Some(codemode);
         }
         let surface =
             tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(root.clone(), parsed.clone())
                 .map_err(|error| error.to_string())?;
         self.host.set_capability_surface(Arc::new(surface));
-        let plugin = tower_agent_plugin_rquickjs::CodemodePlugin::new(
+        let mut plugin = tower_agent_plugin_rquickjs::CodemodePlugin::new(
             workspace,
             root,
             Arc::clone(&self.host),
         )
         .with_mounts(parsed);
+        if let Some(codemode) = shared {
+            plugin = plugin.with_codemode_host(codemode);
+        }
         self.install_static_plugin(Arc::new(plugin))?;
         Ok(())
     }

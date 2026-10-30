@@ -285,6 +285,9 @@ pub struct CodemodeHost {
     backend: Arc<HostBackend>,
     root: PathBuf,
     mounts: Vec<Mount>,
+    /// 同一宿主可能被 codemode 工具与 JS JIT 共享；串行化脚本执行，避免
+    /// `current_source` / `script_tools` 交叉污染。
+    run_lock: tokio::sync::Mutex<()>,
 }
 
 impl CodemodeHost {
@@ -535,6 +538,7 @@ impl CodemodeHost {
             backend: Arc::clone(&backend),
             root: options.session_root,
             mounts: options.mounts,
+            run_lock: tokio::sync::Mutex::new(()),
         });
         *backend.this.lock().expect("codemode host weak poisoned") = Arc::downgrade(&host);
         Ok(host)
@@ -577,6 +581,17 @@ impl CodemodeHost {
     }
 
     async fn run_async_with_source(
+        &self,
+        code: &str,
+        timeout_ms: Option<u32>,
+        source_context: &str,
+    ) -> Result<RunResult, CodemodeError> {
+        let _run = self.run_lock.lock().await;
+        self.run_async_unlocked(code, timeout_ms, source_context)
+            .await
+    }
+
+    async fn run_async_unlocked(
         &self,
         code: &str,
         timeout_ms: Option<u32>,
@@ -1030,7 +1045,7 @@ impl CodemodeHost {
         let args = serde_json::to_string(&args).map_err(|error| error.to_string())?;
         let code = format!("{source}\n\nreturn await {function}({args});");
         let result = self
-            .run_async_with_source(&code, None, source)
+            .run_async_unlocked(&code, None, source)
             .await
             .map_err(|error| error.to_string())?;
         let value = result.value.unwrap_or_else(|| "null".to_owned());

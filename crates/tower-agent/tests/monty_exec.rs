@@ -6,8 +6,9 @@ use futures_util::StreamExt as _;
 use tower::ServiceExt as _;
 use tower_agent::assembly::{HostPlugins, Mount, SessionRoot};
 use tower_agent::core::{ToolCallRequest, ToolResultStream, UiState};
-use tower_agent::monty::{ModManager, ModOptions, ModPermissions};
+use tower_agent::monty::{ModOptions, ModPermissions};
 use tower_agent::provider::ToolCall;
+use tower_agent_plugin_sdk::jit_host::JitHost;
 
 async fn first_text(stream: ToolResultStream) -> String {
     let results: Vec<_> = stream.collect().await;
@@ -21,8 +22,8 @@ async fn first_text(stream: ToolResultStream) -> String {
         .collect()
 }
 
-async fn call_tool(manager: &ModManager, name: &str) -> String {
-    let tool = manager
+async fn call_tool(jit: &JitHost, name: &str) -> String {
+    let tool = jit
         .tools()
         .into_iter()
         .find(|tool| tool.name() == name)
@@ -49,13 +50,13 @@ async fn monty_exec_runs_coreutils_and_enforces_permission() {
     std::fs::write(workspace.path().join("note.txt"), "hello from coreutils\n")
         .expect("write note");
 
-    let manager = HostPlugins::new(workspace.path())
+    let (_host, jit) = HostPlugins::new(workspace.path())
         .with_codemode(
             SessionRoot::Ephemeral,
             vec![Mount::read_only(workspace.path(), "/work")],
         )
-        .mods(UiState::new())
-        .expect("mods host");
+        .host_and_jit(UiState::new())
+        .expect("JIT host");
 
     let code = "\
 tool_register(\"read_note\", \"read_note\", \"\", {\"type\": \"object\"})
@@ -67,12 +68,11 @@ def read_note(args):
 def count_note(args):
     return exec(\"wc\", [\"-l\", \"/work/note.txt\"])[\"stdout\"]
 ";
-    manager.write("exec_reader", code).await.expect("write mod");
-    assert_eq!(
-        call_tool(&manager, "read_note").await,
-        "hello from coreutils\n"
-    );
-    let count = call_tool(&manager, "count_note").await;
+    jit.write_code("exec_reader", code)
+        .await
+        .expect("write mod");
+    assert_eq!(call_tool(&jit, "read_note").await, "hello from coreutils\n");
+    let count = call_tool(&jit, "count_note").await;
     assert!(count.contains('1'), "wc output: {count}");
 
     let blocked = "\
@@ -81,21 +81,20 @@ tool_register(\"blocked_exec\", \"blocked_exec\", \"\", {\"type\": \"object\"})
 def blocked_exec(args):
     return exec(\"cat\", [\"/work/note.txt\"])
 ";
-    manager
-        .write_with_options(
-            "exec_locked",
-            blocked,
-            ModOptions {
-                permissions: Some(ModPermissions {
-                    exec: false,
-                    ..ModPermissions::default()
-                }),
-                ..ModOptions::default()
-            },
-        )
-        .await
-        .expect("write locked mod");
-    let denied = call_tool(&manager, "blocked_exec").await;
+    jit.write(
+        "exec_locked",
+        blocked,
+        ModOptions {
+            permissions: Some(ModPermissions {
+                exec: false,
+                ..ModPermissions::default()
+            }),
+            ..ModOptions::default()
+        },
+    )
+    .await
+    .expect("write locked mod");
+    let denied = call_tool(&jit, "blocked_exec").await;
     assert!(denied.contains("unauthorized"), "actual: {denied}");
     assert!(
         denied.contains("\"capability\":\"exec\""),

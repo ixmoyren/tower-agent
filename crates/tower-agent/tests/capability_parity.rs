@@ -66,15 +66,14 @@ async fn python_engine_capability_matrix() {
     let note = workspace.path().join("note.txt");
     std::fs::write(&note, "matrix-note\n").expect("write note");
     let ui = UiState::new();
-    let manager = HostPlugins::new(workspace.path())
+    let (_host, jit) = HostPlugins::new(workspace.path())
         .with_codemode(
             SessionRoot::Ephemeral,
             vec![Mount::read_only(workspace.path(), "/work")],
         )
-        .mods(ui.clone())
-        .expect("mods host");
-    manager
-        .mount_readonly("/work", workspace.path())
+        .host_and_jit(ui.clone())
+        .expect("JIT host");
+    jit.mount_readonly("/work", workspace.path())
         .expect("mount workspace for monty");
 
     let code = format!(
@@ -96,19 +95,18 @@ def parity(args):
 "#,
         path = serde_json::to_string(&note.display().to_string()).expect("path literal")
     );
-    manager
-        .write_with_options(
-            "parity",
-            &code,
-            ModOptions {
-                permissions: Some(ModPermissions::default()),
-                ..ModOptions::default()
-            },
-        )
-        .await
-        .expect("write parity mod");
+    jit.write(
+        "parity",
+        &code,
+        ModOptions {
+            permissions: Some(ModPermissions::default()),
+            ..ModOptions::default()
+        },
+    )
+    .await
+    .expect("write parity mod");
 
-    let tool = manager
+    let tool = jit
         .tools()
         .into_iter()
         .find(|tool| tool.name() == "parity")

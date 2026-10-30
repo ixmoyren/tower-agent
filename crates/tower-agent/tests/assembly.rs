@@ -208,11 +208,11 @@ fn codemode_is_registered_and_protected() {
 
 #[cfg(feature = "monty")]
 #[test]
-fn mods_host_is_assembled_on_top_of_the_plugins() {
-    let manager = tower_agent::assembly::HostPlugins::new(".")
-        .mods(tower_agent::core::UiState::new())
-        .expect("build mods host");
-    let tools = manager.tools();
+fn jit_host_is_assembled_on_top_of_the_plugins() {
+    let (_host, jit) = tower_agent::assembly::HostPlugins::new(".")
+        .host_and_jit(tower_agent::core::UiState::new())
+        .expect("build JIT host");
+    let tools = jit.tools();
     let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
     for expected in tower_agent::monty::RESERVED_NAMES {
         assert!(
