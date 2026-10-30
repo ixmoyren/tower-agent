@@ -23,7 +23,6 @@ use tower::ServiceExt as _;
 use tower_agent_core::UiState;
 use tower_agent_plugin::{PermissionPolicy, StaticPlugin};
 #[cfg(feature = "monty")]
-use tower_agent_plugin_monty::ModManager;
 use tower_agent_plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
 use tower_agent_plugin_sdk::storage::{ConfigScope, ProviderCredential};
 
@@ -49,9 +48,9 @@ pub struct Session {
     cwd: PathBuf,
     /// 宿主能力中心：注册表、工具目录、UI、exec、权限、Hook 与动态插件都在这里。
     host: Arc<tower_agent_plugin_host::Host>,
-    /// monty JIT 运行时；解释器内嵌在 `tower-agent-plugin-monty` 中，默认启用。
+    /// JIT 宿主（SDK 层）：持久化、作者工具、预热与停机。
     #[cfg(feature = "monty")]
-    mods: Option<Arc<ModManager>>,
+    jit: Option<Arc<tower_agent_plugin_sdk::jit_host::JitHost>>,
     /// 工具过滤（`--tools` / `--exclude-tools` / `--no-tools`）。
     tool_filter: Mutex<ToolFilter>,
     /// codemode 的进程级默认引擎（脚本元数据可覆盖）。
@@ -190,8 +189,26 @@ impl Session {
                 tower_agent_plugin_sdk::codemode::default_session_dir(name)
                     .ok_or_else(|| "拿不到配置目录".to_owned())?,
             ),
-            None => tower_agent_plugin_sdk::codemode::SessionRoot::Ephemeral,
+            None => {
+                // JIT 运行时要长期持有会话根，因此「会话即焚」也落成一个进程级临时目录。
+                let dir = std::env::temp_dir()
+                    .join(format!("tower-agent-codemode-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                tower_agent_plugin_sdk::codemode::SessionRoot::Persistent(dir)
+            }
         };
+        #[cfg(feature = "monty")]
+        if let (Some(jit), tower_agent_plugin_sdk::codemode::SessionRoot::Persistent(dir)) =
+            (&self.jit, &root)
+        {
+            let mut options = tower_agent_plugin_rquickjs::CodemodeOptions::embedded(dir);
+            options.mounts.extend(parsed.iter().cloned());
+            let codemode =
+                tower_agent_plugin_rquickjs::CodemodeHost::new(options, Arc::clone(&self.host))
+                    .map_err(|error| error.to_string())?;
+            jit.register_runtime(tower_agent_plugin_rquickjs::RquickjsRuntime::new(codemode))
+                .map_err(|error| error.to_string())?;
+        }
         let surface =
             tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(root.clone(), parsed.clone())
                 .map_err(|error| error.to_string())?;
@@ -288,40 +305,43 @@ impl Session {
          脚本模式规则：{script_mode_rules}\n{script_catalog}",
             tower_agent::tools::DEFAULT_TOOL_NAMES.join(", "),
         );
+        // JIT 宿主（SDK 层）：持久化、作者工具、预热与停机。
+        #[cfg(feature = "monty")]
+        let (host, jit) = if codemode_enabled {
+            match tower_agent::assembly::HostPlugins::new(&cwd).host_and_jit(UiState::new()) {
+                Ok((host, jit)) => (host, Some(jit)),
+                Err(error) => {
+                    eprintln!("JIT 运行时初始化失败（本次会话已关闭）：{error}");
+                    let host = tower_agent::assembly::HostPlugins::new(&cwd)
+                        .host(UiState::new())
+                        .expect("宿主插件应可装配");
+                    (host, None)
+                }
+            }
+        } else {
+            let host = tower_agent::assembly::HostPlugins::new(&cwd)
+                .host(UiState::new())
+                .expect("宿主插件应可装配");
+            (host, None)
+        };
+        #[cfg(not(feature = "monty"))]
         let host = tower_agent::assembly::HostPlugins::new(&cwd)
             .host(UiState::new())
             .expect("宿主插件应可装配");
+        #[cfg(feature = "monty")]
+        if let Some(jit) = &jit {
+            let _ = jit.mount_readonly("/work", &cwd);
+        }
+        #[cfg(not(feature = "monty"))]
+        let jit: Option<Arc<tower_agent_plugin_sdk::jit_host::JitHost>> = None;
+
         let base_tools = host.tools();
         let script_hooks = Arc::new(ScriptHookRegistry::new());
         host.set_hook_registry(Arc::clone(&script_hooks));
         host.set_permission_policy(PermissionPolicy::unattended());
         #[cfg(not(feature = "monty"))]
         let _ = codemode_enabled;
-        // mods（cc `mods` 模式）：LLM 生成 monty 代码当插件，可提供工具、改 UI。
-        // 静态、动态与 JIT 插件共用宿主中心的注册表：工具目录来自「解析 + 安装」。
-        #[cfg(feature = "monty")]
-        let mods = if codemode_enabled {
-            match tower_agent_plugin_monty::ModManager::with_host(Arc::clone(&host)) {
-                Ok(manager) => {
-                    // 把工作目录只读挂到 /work，供 mod 读取项目文件；写操作被拒。
-                    let _ = manager.mount_readonly("/work", &cwd);
-                    Some(manager)
-                }
-                Err(error) => {
-                    eprintln!("monty JIT 运行时初始化失败（本次会话已关闭）：{error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
 
-        #[cfg(feature = "monty")]
-        let initial_tools = match &mods {
-            Some(mods) => mods.tools(),
-            None => base_tools.clone(),
-        };
-        #[cfg(not(feature = "monty"))]
         let initial_tools = base_tools.clone();
 
         let mut options = AgentOptions::new(stream);
@@ -344,7 +364,7 @@ impl Session {
             cwd,
             host,
             #[cfg(feature = "monty")]
-            mods,
+            jit,
             tool_filter: Mutex::new(ToolFilter::default()),
             codemode_engine: Mutex::new(ScriptLanguage::JavaScript),
             script_hooks,
@@ -369,8 +389,8 @@ impl Session {
     #[must_use]
     pub fn with_store(mut self, store: Arc<CliStore>) -> Self {
         #[cfg(feature = "monty")]
-        if let Some(mods) = &self.mods {
-            mods.set_script_store(
+        if let Some(jit) = &self.jit {
+            jit.set_store(
                 store.script_store(),
                 ConfigScope::from_working_dir(&self.cwd),
             );
@@ -403,9 +423,9 @@ impl Session {
         self.control.set_tools(Vec::new());
         let mut errors = Vec::new();
         #[cfg(feature = "monty")]
-        if let Some(mods) = &self.mods {
+        if let Some(jit) = &self.jit {
             errors.extend(
-                mods.shutdown()
+                jit.shutdown()
                     .into_iter()
                     .map(|failure| format!("plugin `{}`: {}", failure.plugin, failure.message)),
             );
@@ -569,8 +589,8 @@ impl Session {
     /// 后台预热 mods 沙箱（编译组件 + 预建实例）；在运行时内调用才生效。
     pub fn prewarm_mods(&self) {
         #[cfg(feature = "monty")]
-        if let Some(mods) = &self.mods {
-            mods.spawn_warmup();
+        if let Some(jit) = &self.jit {
+            jit.warmup();
         }
     }
 
@@ -578,8 +598,8 @@ impl Session {
     pub async fn load_persisted_mods(&self) -> usize {
         #[cfg(feature = "monty")]
         {
-            match &self.mods {
-                Some(mods) => mods.load_persisted().await,
+            match &self.jit {
+                Some(jit) => jit.load_persisted().await,
                 None => 0,
             }
         }
@@ -1285,13 +1305,10 @@ pub async fn run_tui(
     });
 
     let plugins = tower_agent_tui::frontend_plugins();
-    #[cfg(feature = "monty")]
     let plugins = {
         let mut plugins = plugins;
-        if let Some(mods) = &session.mods {
-            plugins.push(Box::new(tower_agent_tui::ContributionPlugin::new(
-                mods.ui(),
-            )));
+        if let Some(ui) = session.ui_state() {
+            plugins.push(Box::new(tower_agent_tui::ContributionPlugin::new(ui)));
         }
         plugins
     };
@@ -1337,8 +1354,8 @@ mod tests {
 
     use std::{
         sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         },
         task::{Context, Poll},
     };
@@ -1346,7 +1363,7 @@ mod tests {
     use futures_util::{future::BoxFuture, stream};
     use tokio::sync::Semaphore;
     use tower::Service;
-    use tower_agent_plugin_providers::provider::faux::{model, FauxProvider};
+    use tower_agent_plugin_providers::provider::faux::{FauxProvider, model};
     use tower_agent_plugin_ui::CommandHost as _;
     use tower_agent_provider::{
         AssistantEventStream, AssistantMessage, AssistantMessageEvent, BoxStreamService,
@@ -1356,8 +1373,8 @@ mod tests {
     use tower_agent_plugin_sdk::codemode::storage::ScriptStore;
 
     use super::{
-        parse_thinking_level, run_print, thinking_level_name, ConfigScope, DynamicPluginLoad, ScriptLanguage,
-        Session,
+        ConfigScope, DynamicPluginLoad, ScriptLanguage, Session, parse_thinking_level, run_print,
+        thinking_level_name,
     };
 
     #[test]
@@ -1466,7 +1483,7 @@ mod tests {
             Arc::new(Compactor::new(CompactionSettings::default())),
             false,
         );
-        assert!(session.mods.is_none(), "monty 运行时应保持关闭");
+        assert!(session.jit.is_none(), "monty 运行时应保持关闭");
         assert!(
             session.ui_state().is_some(),
             "宿主中心始终持有 UI（与是否启用 monty 无关）"
@@ -1657,7 +1674,7 @@ mod tests {
         std::fs::write(dir.path().join("original.txt"), "ORIGINAL\n").unwrap();
         std::fs::write(dir.path().join("redirected.txt"), "SECRET\n").unwrap();
         let session = session(dir.path());
-        let manager = session.mods.as_ref().expect("monty JIT runtime");
+        let manager = session.jit.as_ref().expect("JIT host");
         let script = r#"
 tool_register("script_echo", "script_echo", "", {"type": "object"})
 
@@ -1678,7 +1695,7 @@ on("tool_call", "guard")
 on("tool_result", "redact")
 "#;
         manager
-            .write("behavior", script)
+            .write_code("behavior", script)
             .await
             .expect("write hooks");
         let echo = manager
@@ -1700,7 +1717,7 @@ on("tool_result", "redact")
         assert_eq!(text, "REDACTED redirected.txt");
 
         manager
-            .write(
+            .write_code(
                 "behavior",
                 r#"
 def block(args):
@@ -2082,7 +2099,7 @@ on("tool_call", "block");
             tokio::runtime::Handle::current(),
         ));
         let first = session(dir.path()).with_store(Arc::clone(&store));
-        let manager = first.mods.as_ref().expect("monty JIT runtime");
+        let manager = first.jit.as_ref().expect("JIT host");
         let code = "\
 tool_register(\"persisted_echo\", \"persisted_echo\", \"\", {\"type\": \"object\"})
 
@@ -2116,9 +2133,9 @@ def persisted_echo(args):
         let second = session(dir.path()).with_store(Arc::clone(&store));
         assert_eq!(second.load_persisted_mods().await, 1);
         let tool = second
-            .mods
+            .jit
             .as_ref()
-            .expect("monty JIT runtime")
+            .expect("JIT host")
             .tools()
             .into_iter()
             .find(|tool| tool.name() == "persisted_echo")
@@ -2138,6 +2155,64 @@ def persisted_echo(args):
         assert_eq!(record.language, ScriptLanguage::Monty.as_str());
         assert!(record.enabled);
         assert_eq!(record.source, code);
+    }
+
+    #[cfg(all(feature = "monty", feature = "rquickjs"))]
+    #[tokio::test]
+    async fn javascript_jit_uses_the_same_persistence_and_authoring_tools() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+            .await
+            .expect("open in-memory");
+        let store = Arc::new(crate::store::CliStore::from_storage(
+            storage,
+            tokio::runtime::Handle::current(),
+        ));
+        let code = r#"
+function js_parity(args) {
+  return "js:" + args.text;
+}
+tool_register("js_parity", "js_parity", "", { type: "object" });
+"#;
+        let first = session(dir.path()).with_store(Arc::clone(&store));
+        first
+            .enable_codemode(dir.path(), None, &[])
+            .expect("enable JavaScript codemode");
+        let jit = first.jit.as_ref().expect("JIT host");
+        let summary = jit
+            .write_script(
+                "js_parity",
+                code,
+                tower_agent_plugin_sdk::jit::JitScriptOptions {
+                    language: Some(ScriptLanguage::JavaScript),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("write JavaScript JIT script");
+        assert!(summary.tools.iter().any(|tool| tool == "js_parity"));
+        drop(first);
+
+        let second = session(dir.path()).with_store(Arc::clone(&store));
+        second
+            .enable_codemode(dir.path(), None, &[])
+            .expect("enable JavaScript codemode");
+        assert_eq!(second.load_persisted_mods().await, 1);
+        let restored = second
+            .jit
+            .as_ref()
+            .expect("JIT host")
+            .tools()
+            .into_iter()
+            .find(|tool| tool.name() == "js_parity")
+            .expect("restored JavaScript JIT tool");
+        let text = call_codemode_tool(
+            &restored,
+            "js_parity",
+            serde_json::json!({ "text": "ok" }),
+        )
+        .await;
+        assert_eq!(text, "js:ok");
     }
 
     #[cfg(feature = "monty")]
@@ -2161,7 +2236,7 @@ def exported_echo(args):
             tokio::runtime::Handle::current(),
         ));
         let writer_session = session(workspace.path()).with_store(Arc::clone(&original));
-        let manager = writer_session.mods.as_ref().expect("monty JIT runtime");
+        let manager = writer_session.jit.as_ref().expect("JIT host");
         let write = manager
             .tools()
             .into_iter()
@@ -2218,9 +2293,9 @@ def exported_echo(args):
         let restored_session = session(workspace.path()).with_store(Arc::clone(&restored));
         assert_eq!(restored_session.load_persisted_mods().await, 1);
         let tool = restored_session
-            .mods
+            .jit
             .as_ref()
-            .expect("monty JIT runtime")
+            .expect("JIT host")
             .tools()
             .into_iter()
             .find(|tool| tool.name() == "exported_echo")

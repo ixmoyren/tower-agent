@@ -7,7 +7,7 @@ use std::sync::{
 
 use futures_util::StreamExt as _;
 use tower_agent_core::{AgentTool, ToolCallRequest, UiState};
-use tower_agent_host::Host;
+use tower_agent_plugin_host::Host;
 use tower_agent_plugin_rquickjs::{CodemodeHost, CodemodeOptions, Mount};
 use tower_agent_plugin_sdk::PluginRegistry;
 use tower_agent_plugin_sdk::codemode::{ScriptHookEvent, ScriptHookRegistry, ScriptPermissions};

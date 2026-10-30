@@ -60,7 +60,7 @@ impl ScriptLanguage {
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name {
-            "monty" => Some(Self::Monty),
+            "monty" | "python" => Some(Self::Monty),
             "javascript" | "js" => Some(Self::JavaScript),
             _ => None,
         }

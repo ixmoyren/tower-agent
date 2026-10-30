@@ -8,11 +8,11 @@ use std::{
 use futures_util::future::BoxFuture;
 use tower_agent_plugin_sdk::codemode::{
     CodemodeExecutor, CodemodeRequest, CodemodeResult, InterpreterDescriptor, ScriptInterpreter,
-    ScriptLanguage, ScriptMode, ScriptRuntimeError,
+    ScriptMode, ScriptRuntimeError,
 };
 use tower_agent_plugin_sdk::jit::{JitRequest, JitResult, JitRuntime};
 
-use crate::{ModManager, ScriptWriteOptions};
+use crate::ModManager;
 
 const INTERPRETER_ID: &str = "monty";
 const LANGUAGE: &str = "python";
@@ -46,37 +46,6 @@ impl MontyRuntime {
     #[must_use]
     pub fn manager(&self) -> &Arc<ModManager> {
         &self.manager
-    }
-
-    async fn write(
-        &self,
-        request: JitRequest,
-        generation: u64,
-    ) -> Result<JitResult, ScriptRuntimeError> {
-        let summary = self
-            .manager
-            .write_script(
-                &request.name,
-                &request.source,
-                ScriptWriteOptions {
-                    permissions: Some(request.permissions),
-                    requires: request.requires,
-                    language: Some(ScriptLanguage::Monty),
-                    enabled: Some(true),
-                    scope: None,
-                },
-            )
-            .await
-            .map_err(failure)?;
-        self.generations
-            .lock()
-            .expect("monty generation state poisoned")
-            .insert(request.name.clone(), generation);
-        Ok(JitResult {
-            name: request.name,
-            generation,
-            tools: summary.tools,
-        })
     }
 }
 
@@ -112,7 +81,20 @@ impl JitRuntime for MontyRuntime {
                     request.name
                 )));
             }
-            self.write(request, 1).await
+            let tools = self
+                .manager
+                .load_script(&request.name, &request.source, request.requires)
+                .await
+                .map_err(failure)?;
+            self.generations
+                .lock()
+                .expect("monty generation state poisoned")
+                .insert(request.name.clone(), 1);
+            Ok(JitResult {
+                name: request.name,
+                generation: 1,
+                tools,
+            })
         })
     }
 
@@ -130,24 +112,59 @@ impl JitRuntime for MontyRuntime {
                 .get(&name)
                 .map(|generation| generation + 1)
                 .ok_or_else(|| failure(format!("unknown JIT plugin `{name}`")))?;
-            self.write(request, generation).await
+            let tools = self
+                .manager
+                .reload_script(&name, &request.source)
+                .await
+                .map_err(failure)?;
+            self.generations
+                .lock()
+                .expect("monty generation state poisoned")
+                .insert(name.clone(), generation);
+            Ok(JitResult {
+                name,
+                generation,
+                tools,
+            })
         })
     }
 
     fn unload_jit(&self, name: &str) -> BoxFuture<'_, Result<bool, ScriptRuntimeError>> {
         let name = name.to_owned();
         Box::pin(async move {
-            let removed = self
-                .manager
-                .remove_script(&name, None)
-                .await
-                .map_err(failure)?;
+            let removed = self.manager.unload_script(&name).map_err(failure)?;
             self.generations
                 .lock()
                 .expect("monty generation state poisoned")
                 .remove(&name);
             Ok(removed)
         })
+    }
+
+    fn plugin_payload(&self, name: &str) -> Option<Arc<dyn tower_agent_plugin_sdk::StaticPlugin>> {
+        self.manager.plugin_payload(name)
+    }
+
+    fn tools(&self, name: &str) -> Vec<String> {
+        self.manager.tools_for(name)
+    }
+
+    fn warmup(&self) {
+        self.manager.spawn_warmup();
+    }
+
+    fn mount_readonly(
+        &self,
+        virtual_path: &str,
+        host_path: &std::path::Path,
+    ) -> Result<(), String> {
+        self.manager
+            .mount_readonly(virtual_path, host_path)
+            .map_err(|error| error.to_string())
+    }
+
+    fn shutdown(&self) {
+        let _ = self.manager.shutdown_runtime();
     }
 }
 

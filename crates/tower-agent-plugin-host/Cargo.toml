@@ -12,7 +12,7 @@ workspace = true
 tower-agent-core = { workspace = true }
 tower-agent-runtime = { workspace = true }
 tower-agent-plugin = { workspace = true, features = ["dynamic"] }
-tower-agent-plugin-sdk = { workspace = true, features = ["codemode"] }
+tower-agent-plugin-sdk = { workspace = true, features = ["jit"] }
 tower-agent-provider = { workspace = true }
 futures-util = { workspace = true }
 semver = { workspace = true }

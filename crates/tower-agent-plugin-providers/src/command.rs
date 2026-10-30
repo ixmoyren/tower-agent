@@ -270,12 +270,17 @@ impl Drop for SidecarState {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use futures_util::StreamExt as _;
+    #[cfg(unix)]
     use tower::ServiceExt as _;
+    #[cfg(unix)]
     use tower_agent_provider::{AssistantMessageEvent, ContentBlock, Message, TextContent};
 
+    #[cfg(unix)]
     use super::*;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn command_provider_reads_jsonl_events() {
         let plugin = CommandProviderPlugin::new(
@@ -326,6 +331,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn command_provider_times_out_a_hung_sidecar() {
         let plugin = CommandProviderPlugin::new(

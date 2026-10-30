@@ -6,12 +6,16 @@ use std::{
 };
 
 use futures_util::future::BoxFuture;
+use semver::{Version, VersionReq};
 use serde_json::{Value, json};
 use tower_agent_plugin_sdk::codemode::{
     CodemodeExecutor, CodemodeRequest, CodemodeResult, InterpreterDescriptor, ScriptInterpreter,
     ScriptMode, ScriptRuntimeError,
 };
 use tower_agent_plugin_sdk::jit::{JitRequest, JitResult, JitRuntime};
+use tower_agent_plugin_sdk::{
+    CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
+};
 
 use crate::CodemodeHost;
 
@@ -27,6 +31,7 @@ pub struct RquickjsRuntime {
 struct JitState {
     generation: u64,
     tools: BTreeSet<String>,
+    requires: Vec<String>,
 }
 
 impl RquickjsRuntime {
@@ -122,6 +127,7 @@ impl RquickjsRuntime {
                 JitState {
                     generation: 1,
                     tools,
+                    requires: request.requires.clone(),
                 },
             );
         Ok(JitResult {
@@ -162,6 +168,7 @@ impl JitRuntime for RquickjsRuntime {
     ) -> BoxFuture<'_, Result<JitResult, ScriptRuntimeError>> {
         let name = name.to_owned();
         Box::pin(async move {
+            let requires = request.requires.clone();
             let generation = self
                 .plugins
                 .lock()
@@ -201,6 +208,7 @@ impl JitRuntime for RquickjsRuntime {
                     JitState {
                         generation,
                         tools: tools.clone(),
+                        requires,
                     },
                 );
             Ok(JitResult {
@@ -228,6 +236,66 @@ impl JitRuntime for RquickjsRuntime {
             Ok(true)
         })
     }
+
+    fn plugin_payload(&self, name: &str) -> Option<Arc<dyn StaticPlugin>> {
+        let (requires, tools) = {
+            let plugins = self.plugins.lock().expect("rquickjs JIT state poisoned");
+            let state = plugins.get(name)?;
+            (
+                state.requires.clone(),
+                state.tools.iter().cloned().collect::<Vec<_>>(),
+            )
+        };
+        Some(Arc::new(RquickjsJitPlugin {
+            manifest: jit_manifest(name, &requires, &tools),
+            host: Arc::clone(&self.host),
+            tools,
+        }))
+    }
+
+    fn tools(&self, name: &str) -> Vec<String> {
+        self.plugins
+            .lock()
+            .expect("rquickjs JIT state poisoned")
+            .get(name)
+            .map(|state| state.tools.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+struct RquickjsJitPlugin {
+    manifest: PluginManifest,
+    host: Arc<CodemodeHost>,
+    tools: Vec<String>,
+}
+
+impl StaticPlugin for RquickjsJitPlugin {
+    fn manifest(&self) -> PluginManifest {
+        self.manifest.clone()
+    }
+
+    fn install(&self, context: &mut PluginContext) -> Result<(), PluginError> {
+        for name in &self.tools {
+            if let Some(tool) = self.host.host_api().tool(name) {
+                context.register_tool(tool);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn jit_manifest(name: &str, requires: &[String], tools: &[String]) -> PluginManifest {
+    let version = Version::new(1, 0, 0);
+    let mut manifest = PluginManifest::new(name, version.clone(), PluginKind::Jit);
+    for tool in tools {
+        manifest = manifest.providing(CapabilityId::new("tool", tool.clone()), version.clone());
+    }
+    for required in requires {
+        if let Some(capability) = CapabilityId::parse(required) {
+            manifest = manifest.requiring(capability, VersionReq::STAR);
+        }
+    }
+    manifest
 }
 
 fn failure(message: impl Into<String>) -> ScriptRuntimeError {
@@ -255,7 +323,7 @@ mod tests {
         let root = tempfile::tempdir().expect("session root");
         let host = CodemodeHost::new(
             crate::CodemodeOptions::embedded(root.path()),
-            tower_agent_host::Host::new(
+            tower_agent_plugin_host::Host::new(
                 tower_agent_core::UiState::new(),
                 tower_agent_plugin_sdk::PluginRegistry::new(),
             ),

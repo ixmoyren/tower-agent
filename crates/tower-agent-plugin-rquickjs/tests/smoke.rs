@@ -9,7 +9,7 @@ use std::{pin::Pin, sync::Arc};
 use futures_util::StreamExt;
 use tower::ServiceExt;
 use tower_agent_core::{AgentToolResult, ToolCallRequest, UiState};
-use tower_agent_host::Host;
+use tower_agent_plugin_host::Host;
 use tower_agent_plugin_rquickjs::{
     COMMANDS, CodemodeError, CodemodeHost, CodemodeOptions, CodemodeTool, Mount, TOOL_NAME,
     tool_parameters,

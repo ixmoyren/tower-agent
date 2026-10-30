@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use tower_agent_core::UiState;
-use tower_agent_host::Host;
+use tower_agent_plugin_host::Host;
 use tower_agent_plugin_rquickjs::{CodemodePlugin, SessionRoot};
 use tower_agent_plugin_sdk::{CapabilityId, PluginContext, PluginRegistry, StaticPlugin as _};
 

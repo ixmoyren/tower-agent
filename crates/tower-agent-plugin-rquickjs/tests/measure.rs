@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use tower_agent_core::UiState;
-use tower_agent_host::Host;
+use tower_agent_plugin_host::Host;
 use tower_agent_plugin_rquickjs::{CodemodeHost, CodemodeOptions};
 use tower_agent_plugin_sdk::PluginRegistry;
 

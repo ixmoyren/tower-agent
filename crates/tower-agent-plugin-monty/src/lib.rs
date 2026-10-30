@@ -22,7 +22,6 @@
 //!
 //! 重新生成内嵌组件：`./wasm/monty-sandbox/generate.sh`。
 
-mod author;
 pub mod host;
 mod manager;
 mod plugin;
@@ -40,11 +39,11 @@ pub use manager::{
 pub use plugin::MontyPlugin;
 pub use runtime::MontyRuntime;
 pub use tool::{ModTool, ToolSpec};
-pub use tower_agent_host::ShadowedTool;
 pub use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
 pub use tower_agent_plugin_sdk::codemode::{
     Capability, CapabilityError, CapabilitySurface, ScriptLanguage, ScriptPermissions,
 };
+pub use tower_agent_plugin_sdk::jit::ShadowedTool;
 pub use tower_agent_plugin_sdk::storage::ConfigScope;
 
 #[cfg(test)]
@@ -74,9 +73,28 @@ mod tests {
         Arc::clone(POOL.get_or_init(|| crate::sandbox::new_pool(4)))
     }
 
-    /// 空注册表的 mods 宿主。
+    /// 测试用的 monty 运行时：Host 提供能力面，JitHost 提供持久化与作者工具。
     fn manager() -> Arc<ModManager> {
-        ModManager::new(UiState::new(), PluginRegistry::new()).expect("mod manager")
+        manager_with_registry(PluginRegistry::new())
+    }
+
+    fn manager_with_registry(registry: PluginRegistry) -> Arc<ModManager> {
+        manager_with_ui(UiState::new(), registry)
+    }
+
+    fn manager_with_ui(ui: UiState, registry: PluginRegistry) -> Arc<ModManager> {
+        let host = tower_agent_plugin_host::Host::new(ui, registry);
+        let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
+        let jit = tower_agent_plugin_sdk::jit_host::JitHost::new(Arc::clone(&services));
+        let manager = ModManager::runtime(services);
+        let runtime = MontyRuntime::new(Arc::clone(&manager));
+        jit.register_runtime(runtime)
+            .expect("register monty runtime");
+        jit.register_authoring_plugin()
+            .expect("register authoring tools");
+        manager.attach_jit(Arc::clone(&jit));
+        host.resolve_and_apply().expect("resolve host");
+        manager
     }
 
     /// 测试用的最小通用存储：脚本域适配器直接跑在它上面。
@@ -453,7 +471,7 @@ def shout(args):
         registry
             .register_tool(static_tool)
             .expect("register static demo");
-        let manager = ModManager::new(UiState::new(), registry).expect("mod manager");
+        let manager = manager_with_registry(registry);
 
         let demo = manager
             .tools()
@@ -588,7 +606,7 @@ def evil(args):
             .iter()
             .map(|tool| tool.name().to_string())
             .collect();
-        for expected in crate::author::AUTHORING_TOOL_NAMES {
+        for expected in tower_agent_plugin_sdk::jit::AUTHORING_TOOL_NAMES {
             assert!(
                 names.iter().any(|name| name == expected),
                 "地基插件应 install 出作者工具 `{expected}`，实际：{names:?}"
@@ -669,7 +687,7 @@ on("tool_call", "guard")
     async fn persisted_scripts_survive_across_sessions() {
         let storage = Arc::new(MemoryStorage::default());
         let project = ConfigScope::project("/work/a");
-        let first = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let first = manager();
         first.set_script_store(storage.clone(), project.clone());
         let code = "\
 tool_register(\"shout\", \"shout\", \"\", {\"type\": \"object\"})
@@ -705,7 +723,7 @@ def shout(args):
         drop(first);
 
         // 新进程或新管理器会从存储恢复已启用脚本。
-        let second = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let second = manager();
         second.set_script_store(storage.clone(), project);
         assert_eq!(second.load_persisted().await, 1, "应加载一个持久化脚本");
         assert_eq!(
@@ -721,7 +739,7 @@ def shout(args):
         assert_eq!(call_mod_tool(&shout, json!({ "text": "hi" })).await, "HI");
 
         assert!(second.discard_script("demo").await.expect("discard"));
-        let third = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let third = manager();
         third.set_script_store(storage.clone(), ConfigScope::project("/work/a"));
         assert_eq!(third.load_persisted().await, 0, "丢弃后不应再加载");
     }
@@ -730,7 +748,7 @@ def shout(args):
     async fn project_script_overrides_user_on_startup() {
         let storage = Arc::new(MemoryStorage::default());
         let project = ConfigScope::project("/work/a");
-        let first = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let first = manager();
         first.set_script_store(storage.clone(), project.clone());
         let script = |value: &str| {
             format!(
@@ -771,8 +789,7 @@ def shout(args):
         );
         drop(first);
 
-        let project_manager =
-            ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let project_manager = manager();
         project_manager.set_script_store(storage.clone(), project.clone());
         assert_eq!(project_manager.load_persisted().await, 1);
         let origin = project_manager
@@ -786,8 +803,7 @@ def shout(args):
             "项目级同名脚本必须覆盖用户级脚本"
         );
 
-        let other_project =
-            ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let other_project = manager();
         other_project.set_script_store(storage.clone(), ConfigScope::project("/work/b"));
         assert_eq!(other_project.load_persisted().await, 1);
         let user_origin = other_project
@@ -797,7 +813,7 @@ def shout(args):
             .expect("user origin");
         assert_eq!(call_mod_tool(&user_origin, json!({})).await, "user");
 
-        let disabled = ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let disabled = manager();
         disabled.set_script_store(storage.clone(), project.clone());
         disabled
             .write_script(
@@ -810,8 +826,7 @@ def shout(args):
             )
             .await
             .expect("disable project override");
-        let after_disable =
-            ModManager::new(UiState::new(), PluginRegistry::new()).expect("manager");
+        let after_disable = manager();
         after_disable.set_script_store(storage.clone(), project.clone());
         assert_eq!(
             after_disable.load_persisted().await,
@@ -930,10 +945,10 @@ def shout(args):
         assert_eq!(loaded.tools, vec!["demo_jit_tool"]);
         assert!(
             runtime
-                .manager()
-                .tools()
+                .tools("demo_jit")
                 .iter()
-                .any(|tool| tool.name() == "demo_jit_tool")
+                .any(|tool| tool == "demo_jit_tool"),
+            "runtime must own the script tools"
         );
     }
 
@@ -997,7 +1012,7 @@ def shout(args):
     #[tokio::test]
     async fn mod_registers_a_tool_and_writes_status() {
         let ui = UiState::new();
-        let manager = ModManager::new(ui.clone(), PluginRegistry::new()).expect("mod manager");
+        let manager = manager_with_ui(ui.clone(), PluginRegistry::new());
 
         let code = "\
 tool_register(\"shout\", \"shout\", \"shout a string\", {\"type\": \"object\"})
@@ -1040,7 +1055,7 @@ def shout(args):
         );
         let mut registry = PluginRegistry::new();
         registry.register_tool(echo).expect("register echo tool");
-        let manager = ModManager::new(UiState::new(), registry).expect("mod manager");
+        let manager = manager_with_registry(registry);
 
         let code = "\
 tool_register(\"shout\", \"shout\", \"uppercase via host echo\", {\"type\": \"object\"})

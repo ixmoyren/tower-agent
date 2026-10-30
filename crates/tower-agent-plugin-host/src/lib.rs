@@ -11,7 +11,7 @@
 //! 通过 [`Host`] 暴露的能力面回调宿主；CLI、axum 以及任何 tower 宿主共享同一份实现。
 //!
 //! ```no_run
-//! use tower_agent_host::{Host, HostCall};
+//! use tower_agent_plugin_host::{Host, HostCall};
 //!
 //! # async fn demo() {
 //! let host = Host::new(tower_agent_core::UiState::new(), tower_agent_plugin::PluginRegistry::new());

@@ -15,9 +15,9 @@ use std::{
 
 use futures_core::Stream;
 use futures_util::future::BoxFuture;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
-use tower::{util::BoxCloneService, Service};
+use tower::{Service, util::BoxCloneService};
 use tower_agent_core::{AgentError, AgentTool, AgentToolResult, ToolCallRequest, ToolResultStream};
 use tower_agent_plugin_host::Host;
 use tower_agent_plugin_sdk::codemode::{ScriptPermissions, SessionRoot};

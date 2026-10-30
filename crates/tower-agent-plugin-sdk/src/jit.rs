@@ -8,18 +8,184 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tower_agent_core::{AgentTool, UiState};
+use tower_agent_plugin::{
+    HostApi, PermissionPolicy, PluginError, PluginId, ShadowedPlugin, StaticPlugin,
+};
 
 use crate::codemode::{
-    CodemodeRegistry, InterpreterDescriptor, ScriptInterpreter, ScriptMode, ScriptPermissions,
-    ScriptRuntimeError,
+    Capability, CodemodeRegistry, InterpreterDescriptor, ScriptHookRegistry, ScriptInterpreter,
+    ScriptMode, ScriptPermissions, ScriptRuntimeError,
 };
+use crate::storage::ConfigScope;
 
 /// JIT 脚本持久化沿用 codemode 的 `codemode.scripts.*` 命名空间。
 pub mod storage {
     pub use crate::codemode::storage::*;
 }
 
+pub mod author;
+
 pub use crate::codemode::storage::{SCRIPT_NAMESPACE, ScriptRecord, ScriptStore, script_namespace};
+pub use author::AUTHORING_TOOL_NAMES;
+
+/// 一次来自插件（沙箱脚本或动态库）的宿主调用。
+#[derive(Debug, Clone)]
+pub struct HostCall {
+    /// 被调用的函数名（插件里写的名字）。
+    pub function: String,
+    /// 位置参数。
+    pub args: Vec<Value>,
+    /// 关键字参数。
+    pub kwargs: BTreeMap<String, Value>,
+    /// 是否处于插件安装阶段（只有此时 `tool_register` 等生效）。
+    pub setup: bool,
+    /// 发起调用的插件名。
+    pub plugin: String,
+}
+
+impl HostCall {
+    /// 取第 `index` 个位置参数。
+    #[must_use]
+    pub fn arg(&self, index: usize) -> Option<&Value> {
+        self.args.get(index)
+    }
+
+    /// 取名为 `name` 的关键字参数。
+    #[must_use]
+    pub fn kwarg(&self, name: &str) -> Option<&Value> {
+        self.kwargs.get(name)
+    }
+
+    /// 位置参数或同名关键字参数。
+    #[must_use]
+    pub fn positional_or_kwarg(&self, index: usize, name: &str) -> Option<&Value> {
+        self.arg(index).or_else(|| self.kwarg(name))
+    }
+}
+
+/// 一条工具级遮蔽记录（不同插件提供同名工具时）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShadowedTool {
+    /// 被覆盖的工具名。
+    pub tool: String,
+    /// 原提供者。
+    pub provider: PluginId,
+    /// 覆盖者。
+    pub shadowed_by: PluginId,
+}
+
+/// 一个已加载 JIT 脚本的摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JitSummary {
+    /// 脚本名。
+    pub name: String,
+    /// 该脚本当前提供的工具名（按字典序）。
+    pub tools: Vec<String>,
+    /// 源码字节数。
+    pub code_len: usize,
+}
+
+/// 一项生效的持久化脚本，包括其当前是否已加载。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptSummary {
+    /// 脚本名称。
+    pub name: String,
+    /// 脚本声明的解释器。
+    pub language: crate::codemode::ScriptLanguage,
+    /// 用户或项目存储作用域。
+    pub scope: ConfigScope,
+    /// 启动时是否加载该脚本。
+    pub enabled: bool,
+    /// 源码大小，单位为字节。
+    pub code_len: usize,
+    /// 当前进程是否已加载该脚本。
+    pub loaded: bool,
+    /// 已加载脚本当前提供的工具。
+    pub tools: Vec<String>,
+}
+
+/// 写入 JIT 脚本的选项。
+#[derive(Debug, Clone, Default)]
+pub struct JitWriteOptions {
+    /// 权限（缺省用默认权限）。
+    pub permissions: Option<ScriptPermissions>,
+    /// 依赖的宿主能力，形如 `tool.read`。
+    pub requires: Vec<String>,
+}
+
+/// 将 JIT 脚本写入持久存储的选项。
+#[derive(Debug, Clone, Default)]
+pub struct JitScriptOptions {
+    /// 随脚本持久化的权限。
+    pub permissions: Option<ScriptPermissions>,
+    /// 脚本依赖的宿主能力。
+    pub requires: Vec<String>,
+    /// 脚本语言；`None` 表示由运行时按请求选择。
+    pub language: Option<crate::codemode::ScriptLanguage>,
+    /// 启动时是否加载该脚本。
+    pub enabled: Option<bool>,
+    /// 显式存储作用域；默认使用宿主的项目作用域。
+    pub scope: Option<ConfigScope>,
+}
+
+/// JIT 宿主提供给解释器的宿主能力端口。
+pub trait JitHostServices: Send + Sync + 'static {
+    /// 宿主能力表。
+    fn host_api(&self) -> HostApi;
+    /// 共享 UI 状态。
+    fn ui(&self) -> UiState;
+    /// 会话脚本 Hook 注册表。
+    fn hook_registry(&self) -> Option<Arc<ScriptHookRegistry>>;
+    /// 接入会话脚本 Hook 注册表。
+    fn set_hook_registry(&self, registry: Arc<ScriptHookRegistry>);
+    /// 注入两个脚本引擎共用的宿主能力面（exec 路由）。
+    fn set_capability_surface(&self, surface: Arc<dyn crate::codemode::CapabilitySurface>);
+    /// 移除宿主能力面。
+    fn clear_capability_surface(&self);
+    /// 读插件 KV 状态。
+    fn state_get(&self, key: &str) -> Value;
+    /// 写插件 KV 状态。
+    fn state_set(&self, key: &str, value: Value);
+    /// 用显式权限集检查能力。
+    fn authorize_with(
+        &self,
+        plugin: &str,
+        permissions: &ScriptPermissions,
+        capability: Capability,
+    ) -> Result<(), String>;
+    /// 设置某个插件的权限。
+    fn set_permissions(&self, name: &str, permissions: ScriptPermissions);
+    /// 移除某个插件的权限记录。
+    fn remove_permissions(&self, name: &str);
+    /// 注册一个静态插件。
+    fn register_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), PluginError>;
+    /// 注册一个静态插件并立即解析安装（含回滚）。
+    fn register_static_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), PluginError>;
+    /// 在统一注册表上执行一次操作。
+    fn with_registry(&self, operation: &mut dyn FnMut(&mut tower_agent_plugin::PluginRegistry));
+    /// 从注册表移除插件。
+    fn remove_plugin(&self, name: &str) -> usize;
+    /// 解析并安装注册表，返回工具目录。
+    fn resolve_and_apply(&self) -> Result<Vec<AgentTool>, PluginError>;
+    /// 当前工具目录。
+    fn tools(&self) -> Vec<AgentTool>;
+    /// 插件级遮蔽记录。
+    fn shadows(&self) -> Vec<ShadowedPlugin>;
+    /// 工具级遮蔽记录。
+    fn shadowed_tools(&self) -> Vec<ShadowedTool>;
+    /// 某个插件的权限（未记录时为默认权限）。
+    fn permissions(&self, name: &str) -> ScriptPermissions;
+    /// 替换会话权限策略。
+    fn set_permission_policy(&self, policy: PermissionPolicy);
+    /// 受保护插件提供的工具名。
+    fn protected_tool_names(&self) -> Vec<String>;
+    /// 确保插件名未被受保护插件占用。
+    fn ensure_not_protected(&self, name: &str) -> Result<(), PluginError>;
+    /// 派发一次宿主调用。
+    fn dispatch(&self, call: HostCall) -> BoxFuture<'_, Result<Value, String>>;
+}
 
 /// 将生成源码安装为 JIT 插件的请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +258,34 @@ pub trait JitRuntime: ScriptInterpreter {
 
     /// 卸载并注销一个插件。
     fn unload_jit(&self, name: &str) -> BoxFuture<'_, Result<bool, ScriptRuntimeError>>;
+
+    /// 安装后的注册表载荷：让 JIT 插件进入统一注册表。
+    fn plugin_payload(&self, name: &str) -> Option<Arc<dyn StaticPlugin>> {
+        let _ = name;
+        None
+    }
+
+    /// 该插件当前提供的工具名。
+    fn tools(&self, name: &str) -> Vec<String> {
+        let _ = name;
+        Vec::new()
+    }
+
+    /// 预热解释器（可选）。
+    fn warmup(&self) {}
+
+    /// 只读挂载一个宿主目录到脚本虚拟路径（可选）。
+    fn mount_readonly(
+        &self,
+        virtual_path: &str,
+        host_path: &std::path::Path,
+    ) -> Result<(), String> {
+        let _ = (virtual_path, host_path);
+        Err("this JIT runtime does not support mounts".to_owned())
+    }
+
+    /// 停机：停止/卸载所有由该解释器加载的插件。
+    fn shutdown(&self) {}
 }
 
 /// 具体 JIT 运行时的注册表。

@@ -6,11 +6,11 @@
 //! 每次 mod 增删改都会通过 `Host` 重新解析并回写工具表与工具目录。
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering}, Arc, Mutex, OnceLock,
-        Weak,
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -18,14 +18,17 @@ use futures_util::future::BoxFuture;
 use monty_fs::{MountCallOutcome, MountMode, MountTable};
 use monty_types::OsFunctionCall;
 use semver::{Version, VersionReq};
-use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
+use serde_json::{Value, json};
+
 use tower_agent_core::{AgentTool, UiState};
-use tower_agent_plugin_host::{Host, HostCall, ShadowedTool};
-use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
+use tower_agent_plugin_sdk::jit::{
+    HostCall, JitHostServices, JitScriptOptions, JitSummary, JitWriteOptions, ShadowedTool,
+};
+use tower_agent_plugin_sdk::jit_host::JitHost;
+
 use tower_agent_plugin_sdk::codemode::{
-    Capability, CapabilitySurface, CodemodeRequest, CodemodeResult, ScriptHookEvent,
-    ScriptHookHandler, ScriptHookRegistry, ScriptLanguage, ScriptPermissions, ScriptRuntimeError,
+    Capability, CodemodeRequest, CodemodeResult, ScriptHookEvent, ScriptHookHandler,
+    ScriptHookRegistry, ScriptPermissions, ScriptRuntimeError,
 };
 use tower_agent_plugin_sdk::storage::{ConfigScope, Storage};
 use tower_agent_plugin_sdk::{
@@ -45,12 +48,11 @@ use crate::{
 const DEFAULT_POOL_SIZE: usize = 4;
 static CODEMODE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// JIT 运行时的保留名字（mods 作者工具）：作为整个 JIT 插件体系的地基，**不允许**
-/// 被任何 JIT 插件遮蔽——出现这种插件直接阻断。
-pub const RESERVED_NAMES: [&str; 6] = crate::author::AUTHORING_TOOL_NAMES;
+/// JIT 运行时的保留名字（`jit_*` 作者工具，来自 SDK 的 JIT 宿主）。
+pub const RESERVED_NAMES: [&str; 6] = tower_agent_plugin_sdk::jit::AUTHORING_TOOL_NAMES;
 
-/// JIT 运行时地基的插件名（注册表里带 `protected` 标记）。
-pub const JIT_RUNTIME_PLUGIN: &str = "agent-monty";
+/// JIT 宿主地基的插件名（注册表里带 `protected` 标记）。
+pub const JIT_RUNTIME_PLUGIN: &str = "agent-jit";
 
 /// 名字是否被 JIT 运行时保留。
 #[must_use]
@@ -58,98 +60,38 @@ pub fn is_reserved_name(name: &str) -> bool {
     RESERVED_NAMES.contains(&name)
 }
 
-/// JIT 运行时地基的清单：protected，提供 `tool.mod_*` 与 `jit.run`。
+/// JIT 宿主地基的清单：protected，提供 `tool.jit_*` 与 `jit.run`。
 #[must_use]
 pub fn jit_runtime_manifest() -> PluginManifest {
-    let mut manifest = PluginManifest::new(
-        JIT_RUNTIME_PLUGIN,
-        Version::new(1, 0, 0),
-        PluginKind::Static,
-    )
-    .protected()
-    .providing(CapabilityId::new("jit", "run"), Version::new(1, 0, 0));
-    for name in crate::author::AUTHORING_TOOL_NAMES {
-        manifest = manifest.providing(CapabilityId::new("tool", name), Version::new(1, 0, 0));
-    }
-    manifest
+    tower_agent_plugin_sdk::jit_host::authoring_manifest()
 }
 
 /// 一个 mod 的权限（共享能力层里的 `ScriptPermissions`）。
 pub type ModPermissions = ScriptPermissions;
 
-/// 写一个 mod 时的选项。
-#[derive(Debug, Clone, Default)]
-pub struct ModOptions {
-    /// 权限（缺省用默认权限）。
-    pub permissions: Option<ModPermissions>,
-    /// 依赖的宿主能力，形如 `tool.read`（进注册表做依赖校验/拓扑排序）。
-    pub requires: Vec<String>,
-}
+/// 写一个 mod 时的选项（语言无关）。
+pub type ModOptions = JitWriteOptions;
 
 /// 将 JIT 插件写入持久存储的选项。
-#[derive(Debug, Clone, Default)]
-pub struct ScriptWriteOptions {
-    /// 随脚本持久化的权限。
-    pub permissions: Option<ScriptPermissions>,
-    /// 脚本依赖的宿主能力。
-    pub requires: Vec<String>,
-    /// 脚本语言。当前 Python 管理器只接受 [`ScriptLanguage::Monty`]。
-    pub language: Option<ScriptLanguage>,
-    /// 启动时是否加载该脚本。
-    pub enabled: Option<bool>,
-    /// 显式存储作用域；默认使用管理器的项目作用域。
-    pub scope: Option<ConfigScope>,
-}
+pub type ScriptWriteOptions = JitScriptOptions;
 
-/// 一个已加载 JIT 脚本的摘要（用于 `jit_list` / UI 展示）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModSummary {
-    /// mod 名。
-    pub name: String,
-    /// 该 mod 当前提供的工具名（按字典序）。
-    pub tools: Vec<String>,
-    /// 源码字节数。
-    pub code_len: usize,
-}
+/// 一个已加载 JIT 脚本的摘要。
+pub type ModSummary = JitSummary;
 
-/// 一项生效的持久化脚本，包括其当前是否已加载。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScriptSummary {
-    /// 脚本名称。
-    pub name: String,
-    /// 脚本声明的解释器。
-    pub language: ScriptLanguage,
-    /// 用户或项目存储作用域。
-    pub scope: ConfigScope,
-    /// 启动时是否加载该脚本。
-    pub enabled: bool,
-    /// 源码大小，单位为字节。
-    pub code_len: usize,
-    /// 当前进程是否已加载该脚本。
-    pub loaded: bool,
-    /// 已加载脚本当前提供的工具。
-    pub tools: Vec<String>,
-}
-
-#[derive(Clone)]
-struct ScriptStorage {
-    store: Arc<dyn Storage>,
-    project: ConfigScope,
-}
-
+/// 一项生效的持久化脚本。
+pub type ScriptSummary = tower_agent_plugin_sdk::jit::ScriptSummary;
 /// monty 运行时：沙箱池、JIT 脚本生命周期与持久化，以及 monty 专有的宿主函数。
 ///
 /// 宿主能力（工具表、UI、exec、权限、Hook、KV、动态插件）全部在 [`Host`] 里；本类型
 /// 通过组合共享它，因此 CLI / axum 等宿主只需要一个 `Arc<Host>`。
 pub struct ModManager {
-    host: Arc<Host>,
+    services: Arc<dyn JitHostServices>,
+    jit: OnceLock<Arc<JitHost>>,
     pool: Arc<SandboxPool>,
     mounts: Mutex<MountTable>,
     mods: Mutex<BTreeMap<String, Arc<MontyPlugin>>>,
     specs: Mutex<BTreeMap<String, Vec<ToolSpec>>>,
     requires: Mutex<BTreeMap<String, Vec<String>>>,
-    /// 持久 JIT 插件存储及当前项目作用域。
-    script_storage: Mutex<Option<ScriptStorage>>,
     closed: AtomicBool,
     self_weak: OnceLock<Weak<ModManager>>,
 }
@@ -207,102 +149,97 @@ impl ModManager {
         };
         let _ = plugin.stop();
         let _ = plugin.unload();
-        self.host.remove_permissions(&name);
+        self.services.remove_permissions(&name);
         result.map(|value| CodemodeResult {
             value,
             diagnostics: Vec::new(),
         })
     }
 
-    /// 用共享 UI 状态与初始注册表构造：内部新建宿主中心，并叠加 monty 运行时地基。
+    /// 在宿主能力端口上构造 monty 运行时。
     ///
-    /// 需要与其它解释器共享宿主（推荐）时用 [`ModManager::with_host`]。
-    pub fn new(ui: UiState, registry: PluginRegistry) -> Result<Arc<Self>, PluginError> {
-        Self::with_host(Host::new(ui, registry))
-    }
-
-    /// 在已有宿主中心上叠加 monty 运行时地基。
-    ///
-    /// 宿主中心负责工具表、UI、exec、权限、Hook、KV 与注册表；本类型只再注册自己的
-    /// `protected` 地基插件（作者工具）并解析一次。
-    pub fn with_host(host: Arc<Host>) -> Result<Arc<Self>, PluginError> {
+    /// JIT 宿主（持久化 / 作者工具 / 注册表）由 [`JitHost`] 提供；调用方随后用
+    /// [`ModManager::attach_jit`] 接上，并把本运行时注册进 JIT 宿主。
+    #[must_use]
+    pub fn runtime(services: Arc<dyn JitHostServices>) -> Arc<Self> {
         let manager = Arc::new(Self {
-            host: Arc::clone(&host),
+            services,
+            jit: OnceLock::new(),
             pool: crate::sandbox::new_pool(DEFAULT_POOL_SIZE),
             mounts: Mutex::new(MountTable::new()),
             mods: Mutex::new(BTreeMap::new()),
             specs: Mutex::new(BTreeMap::new()),
             requires: Mutex::new(BTreeMap::new()),
-            script_storage: Mutex::new(None),
             closed: AtomicBool::new(false),
             self_weak: OnceLock::new(),
         });
         let _ = manager.self_weak.set(Arc::downgrade(&manager));
-        // JIT 运行时以 protected 载荷注册，并在 install 时把作者工具装进工具目录。
-        // 工具句柄用 Weak 指回本管理器，避免强引用环。
-        let foundation = FoundationPlugin {
-            manifest: jit_runtime_manifest(),
-            tools: Mutex::new(crate::author::authoring_tools(Arc::downgrade(&manager))),
-        };
-        host.with_registry_mut(|registry| registry.register_plugin(Arc::new(foundation)))?;
-        host.resolve_and_apply()?;
-        Ok(manager)
+        manager
     }
 
-    /// 共享宿主中心。
-    #[must_use]
-    pub fn host(&self) -> &Arc<Host> {
-        &self.host
+    /// 接上共享 JIT 宿主。
+    pub fn attach_jit(&self, jit: Arc<JitHost>) {
+        let _ = self.jit.set(jit);
+    }
+
+    fn jit(&self) -> Arc<JitHost> {
+        self.jit
+            .get()
+            .cloned()
+            .expect("monty runtime is not attached to a JIT host")
     }
 
     /// 注册一个静态插件并立刻重新解析安装（宿主中心负责回滚与工具目录回写）。
     pub fn register_static_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), PluginError> {
-        self.host.register_static_plugin(plugin)
+        self.services.register_static_plugin(plugin)
     }
 
     /// 共享的 UI 状态（前端据此渲染插件贡献）。
     #[must_use]
     pub fn ui(&self) -> UiState {
-        self.host.ui()
+        self.services.ui()
     }
 
     /// 宿主能力表（含内置工具与解析出来的插件工具）。
     #[must_use]
-    pub fn host_api(&self) -> &HostApi {
-        self.host.host_api()
+    pub fn host_api(&self) -> HostApi {
+        self.services.host_api()
     }
 
     /// 注入两个脚本引擎共用的宿主能力面。
-    pub fn set_capability_surface(&self, surface: Arc<dyn CapabilitySurface>) {
-        self.host.set_capability_surface(surface);
+    pub fn set_capability_surface(
+        &self,
+        surface: Arc<dyn tower_agent_plugin_sdk::codemode::CapabilitySurface>,
+    ) {
+        self.services.set_capability_surface(surface);
     }
 
-    /// 移除当前注入的宿主能力面（后续能力调用会明确失败）。
+    /// 移除当前注入的宿主能力面。
     pub fn clear_capability_surface(&self) {
-        self.host.clear_capability_surface();
+        self.services.clear_capability_surface();
     }
 
     /// 解析并安装当前注册表：回写工具表与工具目录，返回工具集。
     pub fn resolve_and_apply(&self) -> Result<Vec<AgentTool>, PluginError> {
-        self.host.resolve_and_apply()
+        self.services.resolve_and_apply()
     }
 
     /// 当前工具目录（最近一次成功解析 + 安装的结果）。
     #[must_use]
     pub fn tools(&self) -> Vec<AgentTool> {
-        self.host.tools()
+        self.services.tools()
     }
 
     /// 当前解析产生的遮蔽记录（诊断 `/plugins` 用）。
     #[must_use]
     pub fn shadows(&self) -> Vec<ShadowedPlugin> {
-        self.host.shadows()
+        self.services.shadows()
     }
 
     /// 当前解析产生的**工具级**遮蔽记录（同名工具被覆盖）。
     #[must_use]
     pub fn shadowed_tools(&self) -> Vec<ShadowedTool> {
-        self.host.shadowed_tools()
+        self.services.shadowed_tools()
     }
 
     /// 挂载一个宿主目录到沙箱虚拟路径。
@@ -369,85 +306,23 @@ impl ModManager {
 
     /// 接入持久脚本存储及当前项目作用域。
     pub fn set_script_store(&self, store: Arc<dyn Storage>, project: ConfigScope) {
-        *self.script_storage.lock().expect("script storage poisoned") =
-            Some(ScriptStorage { store, project });
+        self.jit().set_store(store, project);
     }
 
     /// 断开持久脚本存储；此后脚本只存在于当前进程中。
     pub fn clear_script_store(&self) {
-        *self.script_storage.lock().expect("script storage poisoned") = None;
-    }
-
-    fn script_storage(&self) -> Option<ScriptStorage> {
-        self.script_storage
-            .lock()
-            .expect("script storage poisoned")
-            .clone()
+        self.jit().clear_store();
     }
 
     /// 接入存储后供作者工具使用的当前项目作用域。
     #[must_use]
     pub fn script_project_scope(&self) -> Option<ConfigScope> {
-        self.script_storage().map(|storage| storage.project)
+        self.jit().script_project_scope()
     }
 
     /// 列出生效的已存储脚本以及仅存在于当前进程的脚本。
     pub async fn list_scripts(&self) -> Result<Vec<ScriptSummary>, PluginError> {
-        let loaded = self.list();
-        let Some(storage) = self.script_storage() else {
-            return Ok(loaded
-                .into_iter()
-                .map(|summary| ScriptSummary {
-                    name: summary.name,
-                    language: ScriptLanguage::Monty,
-                    scope: ConfigScope::User,
-                    enabled: true,
-                    code_len: summary.code_len,
-                    loaded: true,
-                    tools: summary.tools,
-                })
-                .collect());
-        };
-        let records = effective_script_records(&storage).await?;
-        let mut summaries = BTreeMap::new();
-        for record in records {
-            let Some(language) = ScriptLanguage::parse(&record.language) else {
-                eprintln!(
-                    "跳过 codemode 脚本 `{}`：未知语言 `{}`",
-                    record.name, record.language
-                );
-                continue;
-            };
-            let summary = loaded.iter().find(|summary| summary.name == record.name);
-            summaries.insert(
-                record.name.clone(),
-                ScriptSummary {
-                    name: record.name,
-                    language,
-                    scope: record.scope,
-                    enabled: record.enabled,
-                    code_len: record.source.len(),
-                    loaded: summary.is_some(),
-                    tools: summary
-                        .map(|summary| summary.tools.clone())
-                        .unwrap_or_default(),
-                },
-            );
-        }
-        for summary in loaded {
-            summaries
-                .entry(summary.name.clone())
-                .or_insert(ScriptSummary {
-                    name: summary.name,
-                    language: ScriptLanguage::Monty,
-                    scope: storage.project.clone(),
-                    enabled: true,
-                    code_len: summary.code_len,
-                    loaded: true,
-                    tools: summary.tools,
-                });
-        }
-        Ok(summaries.into_values().collect())
+        self.jit().list_scripts().await
     }
 
     /// 将已加载脚本标记为在持久存储中启用。
@@ -456,35 +331,7 @@ impl ModManager {
         name: &str,
         scope: Option<ConfigScope>,
     ) -> Result<(), PluginError> {
-        let Some(storage) = self.script_storage() else {
-            return Err(mod_error(name, "script storage is not configured"));
-        };
-        let plugin = self
-            .mods
-            .lock()
-            .expect("mods poisoned")
-            .get(name)
-            .cloned()
-            .ok_or_else(|| mod_error(name, "unknown mod"))?;
-        let requires = self
-            .requires
-            .lock()
-            .expect("mod requires poisoned")
-            .get(name)
-            .cloned()
-            .unwrap_or_default();
-        let scope = scope.unwrap_or(storage.project.clone());
-        self.persist_script_record(
-            &storage,
-            scope,
-            name,
-            &plugin.code(),
-            self.permissions(name),
-            requires,
-            ScriptLanguage::Monty,
-            true,
-        )
-        .await
+        self.jit().persist_script(name, scope).await
     }
 
     /// 从选定作用域删除脚本并卸载它。
@@ -493,190 +340,62 @@ impl ModManager {
         name: &str,
         scope: Option<ConfigScope>,
     ) -> Result<bool, PluginError> {
-        let removed = self.remove(name)?;
-        let Some(storage) = self.script_storage() else {
-            return Ok(removed);
-        };
-        let scope = scope.unwrap_or(storage.project);
-        let existed = storage
-            .store
-            .get_script(&scope, name)
-            .await
-            .map_err(|error| mod_error(name, error.to_string()))?
-            .is_some();
-        if existed {
-            storage
-                .store
-                .delete_script(&scope, name)
-                .await
-                .map_err(|error| mod_error(name, error.to_string()))?;
-        }
-        Ok(removed || existed)
+        self.jit().remove_script(name, scope).await
     }
 
     /// 丢弃当前项目中的脚本并卸载它。
     pub async fn discard_script(&self, name: &str) -> Result<bool, PluginError> {
-        self.remove_script(name, None).await
+        self.jit().discard_script(name).await
     }
 
     /// 从存储加载已启用脚本，项目记录覆盖用户记录。
     pub async fn load_persisted(self: &Arc<Self>) -> usize {
-        if self.closed.load(Ordering::SeqCst) {
-            return 0;
-        }
-        let Some(storage) = self.script_storage() else {
-            return 0;
-        };
-        let records = match effective_script_records(&storage).await {
-            Ok(records) => records,
-            Err(error) => {
-                eprintln!("加载 codemode 脚本失败：{error}");
-                return 0;
-            }
-        };
-        let mut loaded = 0;
-        for record in records {
-            if !record.enabled {
-                continue;
-            }
-            let Some(language) = ScriptLanguage::parse(&record.language) else {
-                eprintln!(
-                    "跳过 codemode 脚本 `{}`：未知语言 `{}`",
-                    record.name, record.language
-                );
-                continue;
-            };
-            if language != ScriptLanguage::Monty {
-                eprintln!(
-                    "跳过 codemode 脚本 `{}`：Python 宿主不支持 {}",
-                    record.name, language
-                );
-                continue;
-            }
-            let permissions =
-                match serde_json::from_value::<ScriptPermissions>(record.permissions.clone()) {
-                    Ok(permissions) => permissions,
-                    Err(error) => {
-                        eprintln!(
-                            "跳过 codemode 脚本 `{}`：权限元数据无效：{error}",
-                            record.name
-                        );
-                        continue;
-                    }
-                };
-            if self
-                .mods
-                .lock()
-                .expect("mods poisoned")
-                .contains_key(&record.name)
-            {
-                continue;
-            }
-            self.set_permissions(&record.name, permissions);
-            let requires = requires_from_record(&record);
-            let options = ModOptions {
-                permissions: Some(permissions),
-                requires,
-            };
-            match self
-                .write_with_options(&record.name, &record.source, options)
-                .await
-            {
-                Ok(_) => loaded += 1,
-                Err(error) => eprintln!("加载 codemode 脚本 `{}` 失败：{error}", record.name),
-            }
-        }
-        loaded
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn persist_script_record(
-        &self,
-        storage: &ScriptStorage,
-        scope: ConfigScope,
-        name: &str,
-        source: &str,
-        permissions: ScriptPermissions,
-        requires: Vec<String>,
-        language: ScriptLanguage,
-        enabled: bool,
-    ) -> Result<(), PluginError> {
-        let existing = storage
-            .store
-            .get_script(&scope, name)
-            .await
-            .map_err(|error| mod_error(name, error.to_string()))?;
-        let now = tower_agent_runtime::agent_loop::now_ms();
-        let mut metadata = existing
-            .as_ref()
-            .map(|record| record.metadata.clone())
-            .unwrap_or_else(|| json!({}));
-        if !metadata.is_object() {
-            metadata = json!({});
-        }
-        metadata["requires"] = json!(requires);
-        let permissions = serde_json::to_value(permissions)
-            .map_err(|error| mod_error(name, error.to_string()))?;
-        let record = ScriptRecord {
-            id: existing
-                .as_ref()
-                .map(|record| record.id.clone())
-                .unwrap_or_else(|| new_script_id(name, now)),
-            name: name.to_owned(),
-            language: language.as_str().to_owned(),
-            scope,
-            source: source.to_owned(),
-            enabled,
-            permissions,
-            metadata,
-            created_at: existing
-                .as_ref()
-                .map(|record| record.created_at)
-                .unwrap_or(now),
-            updated_at: now,
-            source_hash: source_hash(source),
-        };
-        storage
-            .store
-            .upsert_script(record)
-            .await
-            .map_err(|error| mod_error(name, error.to_string()))
+        self.jit().load_persisted().await
     }
 
     /// 在统一注册表上执行一次宿主操作（例如动态插件加载器直接注册插件）。
     ///
     /// 调用方完成注册后应自行调用 [`Self::resolve_and_apply`]。
     pub fn with_registry_mut<R>(&self, operation: impl FnOnce(&mut PluginRegistry) -> R) -> R {
-        self.host.with_registry_mut(operation)
+        let mut operation = Some(operation);
+        let mut result = None;
+        self.services.with_registry(&mut |registry| {
+            if let Some(operation) = operation.take() {
+                result = Some(operation(registry));
+            }
+        });
+        result.expect("registry operation ran")
     }
 
     /// 设置某个 mod 的权限（默认在安装时写入）。
     pub fn set_permissions(&self, name: &str, permissions: ModPermissions) {
-        self.host.set_permissions(name, permissions);
+        self.services.set_permissions(name, permissions);
     }
 
     /// 替换会话权限策略，用于脚本 [`ScriptPermissions`] 中未持久化的能力。
     pub fn set_permission_policy(&self, policy: PermissionPolicy) {
-        self.host.set_permission_policy(policy);
+        self.services.set_permission_policy(policy);
     }
 
     /// 接入脚本 `on(...)` 注册所使用的会话 Hook 注册表。
     pub fn set_hook_registry(&self, registry: Arc<ScriptHookRegistry>) {
-        self.host.set_hook_registry(registry);
+        self.services.set_hook_registry(registry);
     }
 
     fn hook_registry(&self) -> Option<Arc<ScriptHookRegistry>> {
-        self.host.hook_registry()
+        self.services.hook_registry()
     }
 
     /// 取某个 mod 的权限（没有记录时返回默认权限）。
     #[must_use]
     pub fn permissions(&self, name: &str) -> ModPermissions {
-        self.host.permissions(name)
+        self.services.permissions(name)
     }
 
     fn authorize(&self, script: &str, capability: Capability) -> Result<(), String> {
-        self.host.authorize(script, capability)
+        let permissions = self.services.permissions(script);
+        self.services
+            .authorize_with(script, &permissions, capability)
     }
 
     /// 当前所有 mod 的摘要（按名字排序）。
@@ -701,12 +420,14 @@ impl ModManager {
     }
 
     /// 写一个 mod：不存在则创建，已存在则热重载。
+    /// 写一个 mod：不存在则创建，已存在则热重载。
     pub async fn write(
         self: &Arc<Self>,
         name: &str,
         code: &str,
     ) -> Result<ModSummary, PluginError> {
-        self.write_script(name, code, ScriptWriteOptions::default())
+        self.jit()
+            .write_script(name, code, JitScriptOptions::default())
             .await
     }
 
@@ -717,94 +438,17 @@ impl ModManager {
         code: &str,
         options: ScriptWriteOptions,
     ) -> Result<ModSummary, PluginError> {
-        self.ensure_open()?;
-        let ScriptWriteOptions {
-            permissions,
-            requires,
-            language,
-            enabled,
-            scope,
-        } = options;
-        let language = language.unwrap_or(ScriptLanguage::Monty);
-        if language != ScriptLanguage::Monty {
-            return Err(mod_error(
-                name,
-                format!("the JIT host cannot load a {language} script"),
-            ));
-        }
-        let enabled = enabled.unwrap_or(true);
-        let storage = self.script_storage();
-        let scope = scope
-            .or_else(|| storage.as_ref().map(|storage| storage.project.clone()))
-            .unwrap_or(ConfigScope::User);
-        let existing = match &storage {
-            Some(storage) => storage
-                .store
-                .get_script(&scope, name)
-                .await
-                .map_err(|error| mod_error(name, error.to_string()))?,
-            None => None,
-        };
-        let permissions = permissions
-            .or_else(|| {
-                existing.as_ref().and_then(|record| {
-                    serde_json::from_value::<ScriptPermissions>(record.permissions.clone()).ok()
-                })
-            })
-            .unwrap_or_else(|| self.permissions(name));
-        let summary = if enabled {
-            self.write_with_options(
-                name,
-                code,
-                ModOptions {
-                    permissions: Some(permissions),
-                    requires: requires.clone(),
-                },
-            )
-            .await?
-        } else {
-            if self.mods.lock().expect("mods poisoned").contains_key(name) {
-                self.remove(name)?;
-            }
-            ModSummary {
-                name: name.to_owned(),
-                tools: Vec::new(),
-                code_len: code.len(),
-            }
-        };
-        if let Some(storage) = storage {
-            self.persist_script_record(
-                &storage,
-                scope,
-                name,
-                code,
-                permissions,
-                requires,
-                language,
-                enabled,
-            )
-            .await?;
-        }
-        Ok(summary)
+        self.jit().write_script(name, code, options).await
     }
 
-    /// 写一个 mod，并指定权限与依赖。
+    /// 写一个 mod，并指定权限与依赖（不写入持久存储）。
     pub async fn write_with_options(
         self: &Arc<Self>,
         name: &str,
         code: &str,
         options: ModOptions,
     ) -> Result<ModSummary, PluginError> {
-        self.ensure_open()?;
-        if let Some(permissions) = options.permissions {
-            self.set_permissions(name, permissions);
-        }
-        if self.mods.lock().expect("mods poisoned").contains_key(name) {
-            return self
-                .reload_with_requires(name, code, options.requires)
-                .await;
-        }
-        self.install(name, code, options.requires).await
+        self.jit().write(name, code, options).await
     }
 
     /// 热重载一个已存在的 mod（失败保留旧版本）。
@@ -813,83 +457,40 @@ impl ModManager {
         name: &str,
         code: &str,
     ) -> Result<ModSummary, PluginError> {
-        self.write_script(name, code, ScriptWriteOptions::default())
+        self.jit()
+            .write(name, code, JitWriteOptions::default())
             .await
     }
 
-    async fn reload_with_requires(
-        self: &Arc<Self>,
-        name: &str,
-        code: &str,
-        requires: Vec<String>,
-    ) -> Result<ModSummary, PluginError> {
-        let plugin = self
-            .mods
-            .lock()
-            .expect("mods poisoned")
-            .get(name)
-            .cloned()
-            .ok_or_else(|| mod_error(name, "unknown mod"))?;
-
-        // 先撤下旧候选并清空旧工具声明；失败时恢复。
-        let old_specs = self.take_specs(name);
-        let old_requires = self.take_requires(name);
-        let old_candidate = self
-            .host
-            .with_registry_mut(|registry| registry.remove(name));
-        if let Some(registry) = self.hook_registry() {
-            registry.unregister_owner(&format!("monty:{name}"));
-        }
-        if let Err(error) = plugin.reload_checked(code).await {
-            self.push_specs(name, old_specs);
-            self.set_requires(name, old_requires);
-            self.register_candidate(name, &plugin);
-            return Err(error);
-        }
-        if let Err(error) = self.check_shadowing(name) {
-            self.push_specs(name, old_specs);
-            self.set_requires(name, old_requires);
-            self.register_candidate(name, &plugin);
-            return Err(error);
-        }
-        self.set_requires(name, requires);
-        match self.register_and_apply(name, &plugin) {
-            Ok(()) => Ok(self.summary(name)),
-            Err(error) => {
-                self.with_registry_mut(|registry| registry.remove(name));
-                self.push_specs(name, old_specs);
-                self.set_requires(name, old_requires);
-                if old_candidate > 0 {
-                    self.register_candidate(name, &plugin);
-                }
-                Err(error)
-            }
-        }
-    }
-
-    /// 移除一个 mod：注销候选与工具、卸载插件。返回是否真的移除了。
+    /// 移除一个 mod：卸载插件并让 JIT 宿主移除注册与权限。返回是否真的移除了。
     pub fn remove(&self, name: &str) -> Result<bool, PluginError> {
         let plugin = self.mods.lock().expect("mods poisoned").remove(name);
         let Some(plugin) = plugin else {
             return Ok(false);
         };
-        self.with_registry_mut(|registry| registry.remove(name));
         self.take_specs(name);
         self.take_requires(name);
-        self.host.remove_permissions(name);
+        self.services.remove_permissions(name);
         if let Some(registry) = self.hook_registry() {
             registry.unregister_owner(&format!("monty:{name}"));
         }
         let _ = plugin.stop();
         let _ = plugin.unload();
-        self.resolve_and_apply()?;
+        self.jit().forget(name);
         Ok(true)
     }
 
-    /// 停止 monty 运行时（JIT 脚本）并关闭共享宿主。
+    /// 停止 monty 运行时（JIT 脚本）并关闭共享 JIT 宿主。
     ///
     /// 调用方应先完成 agent 请求排空。本方法幂等，返回全部插件关闭失败。
     pub fn shutdown(&self) -> Vec<PluginShutdownFailure> {
+        let mut failures = self.shutdown_runtime();
+        failures.extend(self.jit().shutdown());
+        failures
+    }
+
+    /// 只停止 monty 运行时（由 `JitRuntime::shutdown` 调用，不递归回 JIT 宿主）。
+    pub fn shutdown_runtime(&self) -> Vec<PluginShutdownFailure> {
         if self.closed.swap(true, Ordering::SeqCst) {
             return Vec::new();
         }
@@ -909,7 +510,6 @@ impl ModManager {
                 });
             }
         }
-        failures.extend(self.host.shutdown());
         failures
     }
 
@@ -924,115 +524,77 @@ impl ModManager {
     }
 
     /// 创建并安装一个新 mod（构造 → `activate` → 进注册表 → 解析安装）。
-    async fn install(
+    /// 加载一个新脚本（只更新运行时状态；注册与持久化由 `JitHost` 负责）。
+    pub async fn load_script(
         self: &Arc<Self>,
         name: &str,
         code: &str,
         requires: Vec<String>,
-    ) -> Result<ModSummary, PluginError> {
-        let manifest = PluginManifest::new(name, Version::new(1, 0, 0), PluginKind::Jit);
-        let adapter = Arc::new(ModHostAdapter {
-            manager: Arc::downgrade(self),
-            plugin: name.to_string(),
-        });
-        let plugin = Arc::new(MontyPlugin::load(
-            manifest,
-            code,
-            adapter,
-            Arc::clone(&self.pool),
-        )?);
+    ) -> Result<Vec<String>, PluginError> {
+        self.ensure_open()?;
+        if self.mods.lock().expect("mods poisoned").contains_key(name) {
+            return Err(PluginError::Install {
+                plugin: name.to_string(),
+                message: "script is already loaded".to_owned(),
+            });
+        }
         self.take_specs(name);
-        if let Err(error) = plugin.activate().await {
-            self.take_specs(name);
-            if let Some(registry) = self.hook_registry() {
-                registry.unregister_owner(&format!("monty:{name}"));
-            }
-            return Err(error);
-        }
-        if let Err(error) = self.check_shadowing(name) {
-            self.take_specs(name);
-            if let Some(registry) = self.hook_registry() {
-                registry.unregister_owner(&format!("monty:{name}"));
-            }
-            return Err(error);
-        }
+        let plugin = self.build_plugin(name, code).await?;
         self.set_requires(name, requires);
-        if let Err(error) = self.register_and_apply(name, &plugin) {
-            self.with_registry_mut(|registry| registry.remove(name));
-            self.take_specs(name);
-            self.take_requires(name);
-            if let Some(registry) = self.hook_registry() {
-                registry.unregister_owner(&format!("monty:{name}"));
-            }
-            return Err(error);
-        }
+        let tools = self.tools_for(name);
         self.mods
             .lock()
             .expect("mods poisoned")
             .insert(name.to_string(), plugin);
-        Ok(self.summary(name))
+        Ok(tools)
     }
 
-    /// 阻断会遮蔽「JIT 运行时地基」或其它 mod 工具的 JIT 插件。
-    ///
-    /// - 插件名 / 工具名命中保留名（`jit_write` 等）→ 阻断；
-    /// - 工具名与**另一个 mod** 提供的工具重名 → 阻断（JIT 不能遮蔽 JIT 的基础设施）。
-    fn check_shadowing(&self, name: &str) -> Result<(), PluginError> {
-        let protected_tools: BTreeSet<String> = self.host.with_registry_mut(|registry| {
-            // 受保护插件名（JIT 运行时地基 + codemode 等宿主能力）统一走注册表规则。
-            registry.ensure_not_protected(name)?;
-            Ok::<_, PluginError>(
-                registry
-                    .protected_capabilities()
-                    .into_iter()
-                    .filter(|capability| capability.namespace == "tool")
-                    .map(|capability| capability.name)
-                    .collect(),
-            )
-        })?;
-        if is_reserved_name(name) {
-            return Err(PluginError::Install {
-                plugin: name.to_string(),
-                message: format!(
-                    "plugin name `{name}` is reserved by the JIT runtime and cannot be shadowed"
-                ),
-            });
-        }
-        let specs = self
-            .specs
+    /// 热重载一个已加载脚本（校验失败时保留旧版本）。
+    pub async fn reload_script(
+        self: &Arc<Self>,
+        name: &str,
+        code: &str,
+    ) -> Result<Vec<String>, PluginError> {
+        self.ensure_open()?;
+        let plugin = self
+            .mods
             .lock()
-            .expect("mod specs poisoned")
+            .expect("mods poisoned")
             .get(name)
             .cloned()
-            .unwrap_or_default();
-
-        for spec in &specs {
-            if protected_tools.contains(&spec.name) || is_reserved_name(&spec.name) {
-                return Err(PluginError::Install {
-                    plugin: name.to_string(),
-                    message: format!(
-                        "tool name `{}` is reserved by the JIT runtime and cannot be shadowed",
-                        spec.name
-                    ),
-                });
-            }
+            .ok_or_else(|| mod_error(name, "unknown JIT plugin"))?;
+        if let Some(registry) = self.hook_registry() {
+            registry.unregister_owner(&format!("monty:{name}"));
         }
-        Ok(())
+        self.take_specs(name);
+        plugin.reload_checked(code).await?;
+        Ok(self.tools_for(name))
     }
 
-    /// 把插件注册成 JIT 候选并重新解析安装。
-    fn register_and_apply(&self, name: &str, plugin: &Arc<MontyPlugin>) -> Result<(), PluginError> {
-        self.register_candidate(name, plugin);
-        match self.resolve_and_apply() {
-            Ok(_) => Ok(()),
-            Err(error) => {
-                self.with_registry_mut(|registry| registry.remove(name));
-                Err(error)
-            }
+    /// 卸载一个脚本；返回是否真的存在。
+    pub fn unload_script(&self, name: &str) -> Result<bool, PluginError> {
+        let Some(plugin) = self.mods.lock().expect("mods poisoned").remove(name) else {
+            return Ok(false);
+        };
+        self.take_specs(name);
+        self.take_requires(name);
+        if let Some(registry) = self.hook_registry() {
+            registry.unregister_owner(&format!("monty:{name}"));
         }
+        let _ = plugin.stop();
+        let _ = plugin.unload();
+        Ok(true)
     }
 
-    fn register_candidate(&self, name: &str, plugin: &Arc<MontyPlugin>) {
+    /// 构造注册表载荷（JIT 插件进入统一解析）。
+    #[must_use]
+    pub fn plugin_payload(&self, name: &str) -> Option<Arc<dyn StaticPlugin>> {
+        let plugin = self
+            .mods
+            .lock()
+            .expect("mods poisoned")
+            .get(name)
+            .cloned()?;
         let specs = self
             .specs
             .lock()
@@ -1047,14 +609,48 @@ impl ModManager {
             .get(name)
             .cloned()
             .unwrap_or_default();
-        let payload = Arc::new(ModJitPlugin {
+        Some(Arc::new(ModJitPlugin {
             manifest: jit_manifest(name, &requires, &specs),
-            plugin: Arc::clone(plugin),
+            plugin,
             specs,
+        }))
+    }
+
+    /// 某个脚本当前提供的工具名。
+    #[must_use]
+    pub fn tools_for(&self, name: &str) -> Vec<String> {
+        self.specs
+            .lock()
+            .expect("mod specs poisoned")
+            .get(name)
+            .map(|specs| specs.iter().map(|spec| spec.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    async fn build_plugin(
+        self: &Arc<Self>,
+        name: &str,
+        code: &str,
+    ) -> Result<Arc<MontyPlugin>, PluginError> {
+        let manifest = PluginManifest::new(name, Version::new(1, 0, 0), PluginKind::Jit);
+        let adapter = Arc::new(ModHostAdapter {
+            manager: Arc::downgrade(self),
+            plugin: name.to_string(),
         });
-        self.host
-            .with_registry_mut(|registry| registry.register_plugin(payload))
-            .expect("JIT manifest 固定且自洽");
+        let plugin = Arc::new(MontyPlugin::load(
+            manifest,
+            code,
+            adapter,
+            Arc::clone(&self.pool),
+        )?);
+        if let Err(error) = plugin.activate().await {
+            self.take_specs(name);
+            if let Some(registry) = self.hook_registry() {
+                registry.unregister_owner(&format!("monty:{name}"));
+            }
+            return Err(error);
+        }
+        Ok(plugin)
     }
 
     fn set_requires(&self, name: &str, requires: Vec<String>) {
@@ -1078,24 +674,6 @@ impl ModManager {
             .expect("mod specs poisoned")
             .remove(name)
             .unwrap_or_default()
-    }
-
-    fn push_specs(&self, name: &str, specs: Vec<ToolSpec>) {
-        self.specs
-            .lock()
-            .expect("mod specs poisoned")
-            .insert(name.to_string(), specs);
-    }
-
-    fn summary(&self, name: &str) -> ModSummary {
-        self.list()
-            .into_iter()
-            .find(|summary| summary.name == name)
-            .unwrap_or(ModSummary {
-                name: name.to_string(),
-                tools: Vec::new(),
-                code_len: 0,
-            })
     }
 
     /// 派发一次宿主调用（由 [`ModHostAdapter`] 调用）。
@@ -1140,7 +718,7 @@ impl ModManager {
                 Ok(Value::Null)
             }
             // 其余（exec / tool_* / state / ui / log …）都是宿主能力，交给 Host。
-            _ => self.host.dispatch(call).await,
+            _ => self.services.dispatch(call).await,
         }
     }
 
@@ -1217,31 +795,6 @@ struct ModJitPlugin {
     manifest: PluginManifest,
     plugin: Arc<MontyPlugin>,
     specs: Vec<ToolSpec>,
-}
-
-/// JIT 运行时地基插件：`protected`，`install` 时装出 mods 作者工具。
-///
-/// `AgentTool` 非 `Sync`，用 `Mutex` 包一层让它能作为 `StaticPlugin`。
-struct FoundationPlugin {
-    manifest: PluginManifest,
-    tools: Mutex<Vec<AgentTool>>,
-}
-
-impl StaticPlugin for FoundationPlugin {
-    fn manifest(&self) -> PluginManifest {
-        self.manifest.clone()
-    }
-
-    fn install(&self, context: &mut PluginContext) -> Result<(), PluginError> {
-        let tools = self.tools.lock().map_err(|_| PluginError::Install {
-            plugin: self.manifest.name.clone(),
-            message: "foundation tools poisoned".to_string(),
-        })?;
-        for tool in tools.iter() {
-            context.register_tool(tool.clone());
-        }
-        Ok(())
-    }
 }
 
 impl StaticPlugin for ModJitPlugin {
@@ -1342,61 +895,6 @@ fn monty_runtime_error(error: PluginError) -> ScriptRuntimeError {
         interpreter: "monty".to_owned(),
         message: error.to_string(),
     }
-}
-
-async fn effective_script_records(
-    storage: &ScriptStorage,
-) -> Result<Vec<ScriptRecord>, PluginError> {
-    let mut records = BTreeMap::new();
-    for record in storage
-        .store
-        .list_scripts(&ConfigScope::User)
-        .await
-        .map_err(|error| mod_error("<script-store>", error.to_string()))?
-    {
-        records.insert(record.name.clone(), record);
-    }
-    for record in storage
-        .store
-        .list_scripts(&storage.project)
-        .await
-        .map_err(|error| mod_error("<script-store>", error.to_string()))?
-    {
-        records.insert(record.name.clone(), record);
-    }
-    Ok(records.into_values().collect())
-}
-
-fn requires_from_record(record: &ScriptRecord) -> Vec<String> {
-    record
-        .metadata
-        .get("requires")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn source_hash(source: &str) -> String {
-    format!("{:016x}", fnv1a(source.as_bytes()))
-}
-
-fn new_script_id(name: &str, now: i64) -> String {
-    format!("{now:x}-{:016x}", fnv1a(name.as_bytes()))
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 /// 位置参数或关键字参数里的字符串。

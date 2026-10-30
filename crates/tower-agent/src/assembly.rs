@@ -13,14 +13,14 @@
 //!   提供 `tool.codemode`。
 //!
 //! 宿主可用 [`HostPlugins::with_provider`] 注入自定义 provider，并用
-//! [`HostPlugins::assemble`] 同时取得工具与 provider 注册表。需要 JIT mods 的宿主把
-//! 注册表交给 `tower_agent_plugin_monty::ModManager`。
+//! [`HostPlugins::assemble`] 同时取得工具与 provider 注册表。需要 JIT 的宿主用
+//! [`HostPlugins::host_and_jit`] 取得 SDK 的 `JitHost`（monty 运行时在装配时注册）。
 
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use tower_agent_core::{AgentTool, UiState};
-use tower_agent_host::Host;
 use tower_agent_plugin::{PluginError, PluginKind, PluginRegistry, StaticPlugin};
+use tower_agent_plugin_host::Host;
 use tower_agent_plugin_sdk::ProviderPluginRegistration;
 #[cfg(feature = "jit")]
 use tower_agent_plugin_sdk::jit::ScriptRuntimeCatalog;
@@ -247,17 +247,53 @@ impl HostPlugins {
         Ok(self.assemble()?.providers)
     }
 
+    /// 构造宿主中心 + SDK JIT 宿主，并注册 monty 运行时（feature `monty`）。
+    ///
+    /// CLI / axum 持有返回的 [`tower_agent_plugin_sdk::jit_host::JitHost`] 做持久化、
+    /// `jit_*` 作者工具、预热与停机；不再直接持有 `ModManager`。
+    #[cfg(feature = "monty")]
+    pub fn host_and_jit(
+        self,
+        ui: UiState,
+    ) -> Result<(Arc<Host>, Arc<tower_agent_plugin_sdk::jit_host::JitHost>), PluginError> {
+        let host = self.host(ui)?;
+        let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
+        let jit = tower_agent_plugin_sdk::jit_host::JitHost::new(Arc::clone(&services));
+        let manager = tower_agent_plugin_monty::ModManager::runtime(services);
+        let runtime = tower_agent_plugin_monty::MontyRuntime::new(Arc::clone(&manager));
+        jit.register_runtime(runtime)
+            .map_err(|error| PluginError::Load {
+                plugin: "agent-jit".to_owned(),
+                message: error.to_string(),
+            })?;
+        jit.register_authoring_plugin()?;
+        manager.attach_jit(Arc::clone(&jit));
+        host.resolve_and_apply()?;
+        Ok((host, jit))
+    }
+
     /// 组装宿主中心并建 JIT mods 运行时（feature `monty`）。
     ///
-    /// 宿主静态插件集合定下来后，`tower_agent_plugin_monty` 在共享宿主上叠加自己的运行时
-    /// 地基（受保护静态插件 `agent-monty` + 作者工具 `mod_*`）。会热重载 / 动态插件的宿主
-    /// 用这个；只要内置工具 + 宿主能力的宿主用 [`HostPlugins::host`]。
+    /// 只为兼容测试/旧宿主返回 `ModManager`；新代码应使用
+    /// [`HostPlugins::host_and_jit`] 并持有 SDK 的 `JitHost`。
     #[cfg(feature = "monty")]
     pub fn mods(
         self,
         ui: UiState,
     ) -> Result<Arc<tower_agent_plugin_monty::ModManager>, PluginError> {
         let host = self.host(ui)?;
-        tower_agent_plugin_monty::ModManager::with_host(host)
+        let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
+        let jit = tower_agent_plugin_sdk::jit_host::JitHost::new(Arc::clone(&services));
+        let manager = tower_agent_plugin_monty::ModManager::runtime(services);
+        let runtime = tower_agent_plugin_monty::MontyRuntime::new(Arc::clone(&manager));
+        jit.register_runtime(runtime)
+            .map_err(|error| PluginError::Load {
+                plugin: "agent-jit".to_owned(),
+                message: error.to_string(),
+            })?;
+        jit.register_authoring_plugin()?;
+        manager.attach_jit(jit);
+        host.resolve_and_apply()?;
+        Ok(manager)
     }
 }

@@ -27,7 +27,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures_util::{future::BoxFuture, StreamExt as _};
+use futures_util::{StreamExt as _, future::BoxFuture};
 use serde_json::Value;
 use tower::Service;
 use tower_agent_core::{
@@ -35,12 +35,12 @@ use tower_agent_core::{
     ToolRenderer, ToolResultStream, UiState,
 };
 use tower_agent_plugin_host::Host;
-pub use tower_agent_plugin_sdk::codemode::{
-    clear_session_in, default_session_dir, list_sessions_in, session_name_is_valid, sessions_root,
-    sessions_root_in, Mount, SessionRoot,
-};
 use tower_agent_plugin_sdk::codemode::{
     Capability, ScriptHookEvent, ScriptHookHandler, ScriptPermissions,
+};
+pub use tower_agent_plugin_sdk::codemode::{
+    Mount, SessionRoot, clear_session_in, default_session_dir, list_sessions_in,
+    session_name_is_valid, sessions_root, sessions_root_in,
 };
 use tower_agent_plugin_sdk::wasmtime::{HostState, SandboxEngine, SandboxError, SandboxOptions};
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
@@ -63,8 +63,7 @@ pub use exec::ExecService;
 pub use plugin::{CodemodePlugin, PLUGIN_NAME};
 pub use runtime::RquickjsRuntime;
 /// 暴露给 agent 的 codemode 工具（`AgentTool`）。
-pub use tool::{tool, tool_description, tool_parameters, CodemodeTool, TOOL_NAME};
-
+pub use tool::{CodemodeTool, TOOL_NAME, tool, tool_description, tool_parameters};
 
 /// 内嵌的 JS 沙箱组件（由 `wasm/rquickjs-sandbox/generate.sh` 生成并入库）。
 pub const EMBEDDED_SANDBOX: &[u8] =

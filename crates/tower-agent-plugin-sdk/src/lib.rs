@@ -21,6 +21,8 @@ pub mod codemode;
 pub mod hook;
 #[cfg(feature = "jit")]
 pub mod jit;
+#[cfg(feature = "jit")]
+pub mod jit_host;
 #[cfg(feature = "provider")]
 pub mod provider;
 #[cfg(feature = "storage")]

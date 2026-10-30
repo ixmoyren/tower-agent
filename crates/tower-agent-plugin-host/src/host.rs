@@ -32,51 +32,7 @@ use tower_agent_runtime::ToolCallRequest;
 
 use crate::bridge::host_bridge;
 
-/// 一次来自插件（沙箱脚本或动态库）的宿主调用。
-#[derive(Debug, Clone)]
-pub struct HostCall {
-    /// 被调用的函数名（插件里写的名字）。
-    pub function: String,
-    /// 位置参数。
-    pub args: Vec<Value>,
-    /// 关键字参数。
-    pub kwargs: BTreeMap<String, Value>,
-    /// 是否处于插件安装阶段（只有此时 `tool_register` 等生效）。
-    pub setup: bool,
-    /// 发起调用的插件名。
-    pub plugin: String,
-}
-
-impl HostCall {
-    /// 取第 `index` 个位置参数。
-    #[must_use]
-    pub fn arg(&self, index: usize) -> Option<&Value> {
-        self.args.get(index)
-    }
-
-    /// 取名为 `name` 的关键字参数。
-    #[must_use]
-    pub fn kwarg(&self, name: &str) -> Option<&Value> {
-        self.kwargs.get(name)
-    }
-
-    /// 位置参数或同名关键字参数。
-    #[must_use]
-    pub fn positional_or_kwarg(&self, index: usize, name: &str) -> Option<&Value> {
-        self.arg(index).or_else(|| self.kwarg(name))
-    }
-}
-
-/// 一条工具级遮蔽记录（不同插件提供同名工具时）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShadowedTool {
-    /// 被覆盖的工具名。
-    pub tool: String,
-    /// 原提供者。
-    pub provider: PluginId,
-    /// 覆盖者。
-    pub shadowed_by: PluginId,
-}
+pub use tower_agent_plugin_sdk::jit::{HostCall, ShadowedTool};
 
 /// 可嵌入的宿主能力中心。
 ///
@@ -718,4 +674,126 @@ fn result_text(result: &AgentToolResult) -> String {
 
 fn capability_error_text(error: &CapabilityError) -> String {
     serde_json::to_string(error).unwrap_or_else(|_| error.to_string())
+}
+
+impl tower_agent_plugin_sdk::jit::JitHostServices for Host {
+    fn host_api(&self) -> HostApi {
+        self.host.clone()
+    }
+
+    fn ui(&self) -> UiState {
+        Host::ui(self)
+    }
+
+    fn hook_registry(&self) -> Option<Arc<ScriptHookRegistry>> {
+        Host::hook_registry(self)
+    }
+
+    fn set_hook_registry(&self, registry: Arc<ScriptHookRegistry>) {
+        Host::set_hook_registry(self, registry);
+    }
+
+    fn set_capability_surface(&self, surface: Arc<dyn CapabilitySurface>) {
+        Host::set_capability_surface(self, surface);
+    }
+
+    fn clear_capability_surface(&self) {
+        Host::clear_capability_surface(self);
+    }
+
+    fn state_get(&self, key: &str) -> Value {
+        Host::state_get(self, key)
+    }
+
+    fn state_set(&self, key: &str, value: Value) {
+        Host::state_set(self, key, value);
+    }
+
+    fn authorize_with(
+        &self,
+        plugin: &str,
+        permissions: &ScriptPermissions,
+        capability: Capability,
+    ) -> Result<(), String> {
+        Host::authorize_with(self, plugin, permissions, capability)
+    }
+
+    fn set_permissions(&self, name: &str, permissions: ScriptPermissions) {
+        Host::set_permissions(self, name, permissions);
+    }
+
+    fn remove_permissions(&self, name: &str) {
+        Host::remove_permissions(self, name);
+    }
+
+    fn register_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), PluginError> {
+        self.registry
+            .lock()
+            .expect("registry poisoned")
+            .register_plugin(plugin)
+    }
+
+    fn register_static_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), PluginError> {
+        Host::register_static_plugin(self, plugin)
+    }
+
+    fn with_registry(&self, operation: &mut dyn FnMut(&mut PluginRegistry)) {
+        let mut registry = self.registry.lock().expect("registry poisoned");
+        operation(&mut registry);
+    }
+
+    fn remove_plugin(&self, name: &str) -> usize {
+        self.registry
+            .lock()
+            .expect("registry poisoned")
+            .remove(name)
+    }
+
+    fn resolve_and_apply(&self) -> Result<Vec<AgentTool>, PluginError> {
+        Host::resolve_and_apply(self)
+    }
+
+    fn tools(&self) -> Vec<AgentTool> {
+        Host::tools(self)
+    }
+
+    fn shadows(&self) -> Vec<ShadowedPlugin> {
+        Host::shadows(self)
+    }
+
+    fn shadowed_tools(&self) -> Vec<tower_agent_plugin_sdk::jit::ShadowedTool> {
+        Host::shadowed_tools(self)
+    }
+
+    fn permissions(&self, name: &str) -> ScriptPermissions {
+        Host::permissions(self, name)
+    }
+
+    fn set_permission_policy(&self, policy: PermissionPolicy) {
+        Host::set_permission_policy(self, policy);
+    }
+
+    fn protected_tool_names(&self) -> Vec<String> {
+        let registry = self.registry.lock().expect("registry poisoned");
+        registry
+            .protected_capabilities()
+            .into_iter()
+            .filter(|capability| capability.namespace == "tool")
+            .map(|capability| capability.name)
+            .collect()
+    }
+
+    fn ensure_not_protected(&self, name: &str) -> Result<(), PluginError> {
+        self.registry
+            .lock()
+            .expect("registry poisoned")
+            .ensure_not_protected(name)
+    }
+
+    fn dispatch(
+        &self,
+        call: HostCall,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, String>> {
+        Box::pin(Host::dispatch(self, call))
+    }
 }

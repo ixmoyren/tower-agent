@@ -4,6 +4,10 @@ use tower_agent_plugin_sdk::codemode::{
     Capability, PromptBuilder, PromptLimits, PromptMount, ScriptLanguage,
 };
 
+fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 fn mounts() -> Vec<PromptMount> {
     vec![
         PromptMount::read_only("/work").with_description("workspace"),
@@ -21,8 +25,8 @@ fn javascript_full_prompt_matches_snapshot() {
     )
     .build();
     assert_eq!(
-        document.render(),
-        include_str!("snapshots/javascript-full.md")
+        normalize(&document.render()),
+        normalize(include_str!("snapshots/javascript-full.md"))
     );
 }
 
@@ -35,7 +39,10 @@ fn python_full_prompt_matches_snapshot() {
         PromptLimits::default(),
     )
     .build();
-    assert_eq!(document.render(), include_str!("snapshots/python-full.md"));
+    assert_eq!(
+        normalize(&document.render()),
+        normalize(include_str!("snapshots/python-full.md"))
+    );
 }
 
 #[test]
@@ -51,8 +58,8 @@ fn disabling_capabilities_removes_their_prompt_sections() {
     )
     .build();
     assert_eq!(
-        document.render(),
-        include_str!("snapshots/javascript-fs-only.md")
+        normalize(&document.render()),
+        normalize(include_str!("snapshots/javascript-fs-only.md"))
     );
     assert!(!document.instructions.contains("tool_call"));
     assert!(!document.instructions.contains("state_get"));

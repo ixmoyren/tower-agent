@@ -116,11 +116,13 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 >
 > **三形态同表（解析规则一致）**：monty JIT 插件以 `PluginKind::Jit` 载荷注册进 **同一个 `PluginRegistry`**（内置工具是同一注册表里的静态插件），因此覆盖优先级（静态 < 动态 < JIT）、能力级覆盖、依赖图/拓扑排序、版本收敛与被遮蔽记录（`ModManager::shadows`）对三形态统一生效——同名 JIT 插件会遮蔽同名静态插件。工具目录的唯一来源是「解析 + 安装」的结果（`ModManager::tools`），`HostApi` 同步获得同一份工具集；`--tools` / `--exclude-tools` / `--no-tools` 以 `ToolFilter` 作用在该目录之上。
 >
-> **`protected` 标记与遮蔽规则**：`PluginManifest.protected` 的实现 **永不被遮蔽**——JIT 运行时（agent-monty）以一张 protected 插件清单注册（提供 `tool.jit_*` 与 `jit.run`），任何试图用同名插件/同名工具遮蔽它的插件会被 `ModManager` **阻断**并回滚。除它之外：JIT 可以遮蔽静态与动态插件， **JIT 之间也允许**，规则是「后写覆盖先写」，工具目录按名去重并登记 `ModManager::shadowed_tools()`。
+> **`protected` 标记与遮蔽规则**：`PluginManifest.protected` 的实现 **永不被遮蔽**——JIT 宿主（`agent-jit`）以一张 protected 插件清单注册（提供 `tool.jit_*` 与 `jit.run`），任何试图用同名插件/同名工具遮蔽它的插件会被 `JitHost` **阻断**并回滚。除它之外：JIT 可以遮蔽静态与动态插件， **JIT 之间也允许**，规则是「后写覆盖先写」，工具目录按名去重并登记 `Host::shadowed_tools()`。
 >
-> **宿主中心（`tower-agent-host`）**：`Host` 统一持有插件注册表、工具目录、`HostApi`、`UiState`、exec 路由、权限、脚本 Hook、KV 与动态插件桥；monty / rquickjs 只实现“执行”，通过 `Host` 回调宿主，不再各自维护聚合器。CLI、axum 或任何 tower 宿主共用同一个 `Host`，动态插件也因此不再依赖 monty。
+> **宿主中心（`tower-agent-plugin-host`）**：`Host` 统一持有插件注册表、工具目录、`HostApi`、`UiState`、exec 路由、权限、脚本 Hook、KV 与动态插件桥；monty / rquickjs 只实现“执行”，通过 `Host` 回调宿主，不再各自维护聚合器。CLI、axum 或任何 tower 宿主共用同一个 `Host`，动态插件也因此不再依赖 monty。
 >
-> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 monty JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件由 `tower-agent-plugin` 的加载器发现、`tower-agent-host` 的 `Host::install_from_dir` 注册；CLI 与 axum 共用这条路径。
+> **JIT 宿主（`tower-agent-plugin-sdk` 的 `JitHost`）**：与语言无关的 JIT 能力全部在这里——`ScriptStore` 持久化、`jit_*` 作者工具、JIT 插件进注册表（依赖 / 版本 / `protected` / 遮蔽）、预热与停机。monty 与 rquickjs 都只实现 `JitRuntime`（`load/reload/unload` + `plugin_payload`），因此两种语言的 JIT 能力对等；CLI 只持有 `Arc<JitHost>`，不再出现 `ModManager`。
+>
+> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件由 `tower-agent-plugin` 的加载器发现、`tower-agent-plugin-host` 的 `Host::install_from_dir` 注册；CLI 与 axum 共用这条路径。
 
 ## 5. 插件模型
 
