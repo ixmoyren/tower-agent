@@ -153,7 +153,8 @@ shutdown
 
 `PluginRegistry::shutdown()` 按**初始化顺序的逆序**关闭插件：依赖方先停、被依赖方
 后停，被遮蔽的插件也会被关闭。每个载荷在关闭后立即释放，因此动态插件的 `dlclose`
-顺序与停机顺序一致。
+顺序与停机顺序一致。宿主中心的 `Host::shutdown()` 会同时清空工具表与工具目录；CLI /
+axum 在停机 Hook 里调用它即可（monty 运行时再额外关闭自己的 JIT 脚本）。
 
 注意：`StaticPlugin::shutdown` 与动态 ABI 的 `shutdown` 都是同步接口，也没有单独的
 `drain` 阶段。需要排空内部任务的插件应自己持有宿主注入的取消令牌（CLI 会把

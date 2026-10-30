@@ -245,6 +245,7 @@ fn real_provider_without_api_key_fails_clearly() {
     assert!(text.contains("ANTHROPIC_API_KEY"), "got:\n{text}");
 }
 
+#[cfg(unix)]
 #[test]
 fn configured_sidecar_provider_runs_without_recompiling() {
     let home = tempfile::tempdir().expect("home");
@@ -495,7 +496,7 @@ fn config_commands_round_trip_through_storage() {
     assert_eq!(stdout(&output).trim(), "gpt-5.5");
 }
 
-#[cfg(feature = "rquickjs")]
+#[cfg(all(unix, feature = "rquickjs"))]
 #[test]
 fn codemode_sessions_use_the_unified_directory() {
     let config = tempfile::tempdir().expect("config");

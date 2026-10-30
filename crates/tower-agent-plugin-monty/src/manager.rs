@@ -1,43 +1,40 @@
-//! JIT 宿主：把 monty 脚本作为 `PluginKind::Jit` 载荷送进 [`PluginRegistry`]，
-//! 让静态 / 动态 / JIT 三种形态共用同一套**解析规则**（覆盖 / 依赖 / 版本 / 遮蔽）。
+//! JIT 运行时：把 monty 脚本作为 `PluginKind::Jit` 载荷交给共享的 [`Host`]，让静态 /
+//! 动态 / JIT 三种形态共用同一套**解析规则**（覆盖 / 依赖 / 版本 / 遮蔽）。
 //!
-//! 关键点：`ModManager` 持有注册表，工具目录的唯一来源是「解析 + 安装」的结果——
-//! 内置静态插件与 JIT mod 一起解析、一起产出工具，JIT（优先级最高）可遮蔽同名静态插件。
-//! 每次 mod 增删改都会重新解析并回写 `HostApi` 与工具目录。
+//! 关键点：注册表、工具目录、UI、exec、权限与 Hook 都由 [`Host`] 持有；本类型只负责
+//! 沙箱池、脚本生命周期、持久化与 monty 专有的宿主函数（`on` / `tool_register`）。
+//! 每次 mod 增删改都会通过 `Host` 重新解析并回写工具表与工具目录。
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, Ordering}, Arc, Mutex, OnceLock,
+        Weak,
     },
 };
 
-use futures_util::{StreamExt as _, future::BoxFuture};
+use futures_util::future::BoxFuture;
 use monty_fs::{MountCallOutcome, MountMode, MountTable};
 use monty_types::OsFunctionCall;
 use semver::{Version, VersionReq};
-use serde_json::{Value, json};
-use tower_agent_core::{
-    AgentTool, AgentToolResult, Panel, PanelAnchor, StatusSegment, ToolRenderer, UiState,
-};
+use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
+use tower_agent_core::{AgentTool, UiState};
+use tower_agent_plugin_host::{Host, HostCall, ShadowedTool};
 use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
 use tower_agent_plugin_sdk::codemode::{
-    Capability, CapabilityError, CapabilitySurface, CodemodeRequest, CodemodeResult, ExecOptions,
-    ScriptHookEvent, ScriptHookHandler, ScriptHookRegistry, ScriptLanguage, ScriptPermissions,
-    ScriptRuntimeError,
+    Capability, CapabilitySurface, CodemodeRequest, CodemodeResult, ScriptHookEvent,
+    ScriptHookHandler, ScriptHookRegistry, ScriptLanguage, ScriptPermissions, ScriptRuntimeError,
 };
 use tower_agent_plugin_sdk::storage::{ConfigScope, Storage};
 use tower_agent_plugin_sdk::{
-    CapabilityId, HostApi, Permission, PermissionPolicy, PluginContext, PluginError, PluginId,
-    PluginKind, PluginManifest, PluginRegistry, PluginShutdownFailure, ShadowedPlugin,
-    StaticPlugin,
+    CapabilityId, HostApi, PermissionPolicy, PluginContext, PluginError, PluginKind,
+    PluginManifest, PluginRegistry, PluginShutdownFailure, ShadowedPlugin, StaticPlugin,
 };
-use tower_agent_provider::{Arguments, ToolCall};
 
 use crate::{
-    host::{HostCall, MontyHost},
+    host::MontyHost,
     plugin::MontyPlugin,
     sandbox::SandboxPool,
     tool::{ModTool, ToolSpec},
@@ -75,17 +72,6 @@ pub fn jit_runtime_manifest() -> PluginManifest {
         manifest = manifest.providing(CapabilityId::new("tool", name), Version::new(1, 0, 0));
     }
     manifest
-}
-
-/// 一条工具级遮蔽记录（不同插件提供同名工具时）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShadowedTool {
-    /// 被覆盖的工具名。
-    pub tool: String,
-    /// 原提供者。
-    pub provider: PluginId,
-    /// 覆盖者。
-    pub shadowed_by: PluginId,
 }
 
 /// 一个 mod 的权限（共享能力层里的 `ScriptPermissions`）。
@@ -151,32 +137,19 @@ struct ScriptStorage {
     project: ConfigScope,
 }
 
-/// mods 宿主。
+/// monty 运行时：沙箱池、JIT 脚本生命周期与持久化，以及 monty 专有的宿主函数。
+///
+/// 宿主能力（工具表、UI、exec、权限、Hook、KV、动态插件）全部在 [`Host`] 里；本类型
+/// 通过组合共享它，因此 CLI / axum 等宿主只需要一个 `Arc<Host>`。
 pub struct ModManager {
-    host: HostApi,
-    ui: UiState,
+    host: Arc<Host>,
     pool: Arc<SandboxPool>,
-    capability_surface: Mutex<Option<Arc<dyn CapabilitySurface>>>,
     mounts: Mutex<MountTable>,
-    permissions: Mutex<BTreeMap<String, ModPermissions>>,
-    /// 持久权限集之外的运行时能力授权。
-    permission_policy: Mutex<PermissionPolicy>,
-    /// 三形态共用的注册表（调用方通常塞入内置静态插件）。
-    registry: Mutex<PluginRegistry>,
-    /// 最近一次成功解析 + 安装后的工具目录（唯一来源）。
-    catalog: Mutex<Vec<AgentTool>>,
-    /// 最近一次解析的遮蔽记录（诊断用）。
-    shadows: Mutex<Vec<ShadowedPlugin>>,
-    /// 工具级遮蔽记录（同名工具被更高优先级/后写者覆盖）。
-    shadowed_tools: Mutex<Vec<ShadowedTool>>,
     mods: Mutex<BTreeMap<String, Arc<MontyPlugin>>>,
     specs: Mutex<BTreeMap<String, Vec<ToolSpec>>>,
     requires: Mutex<BTreeMap<String, Vec<String>>>,
-    kv: Mutex<BTreeMap<String, Value>>,
     /// 持久 JIT 插件存储及当前项目作用域。
     script_storage: Mutex<Option<ScriptStorage>>,
-    /// 与其他 codemode 解释器共用的会话级脚本 Hook 注册表。
-    hook_registry: Mutex<Option<Arc<ScriptHookRegistry>>>,
     closed: AtomicBool,
     self_weak: OnceLock<Weak<ModManager>>,
 }
@@ -234,40 +207,33 @@ impl ModManager {
         };
         let _ = plugin.stop();
         let _ = plugin.unload();
-        self.permissions
-            .lock()
-            .expect("permissions poisoned")
-            .remove(&name);
+        self.host.remove_permissions(&name);
         result.map(|value| CodemodeResult {
             value,
             diagnostics: Vec::new(),
         })
     }
 
-    /// 用共享 UI 状态与初始注册表构造，并立刻解析一次。
+    /// 用共享 UI 状态与初始注册表构造：内部新建宿主中心，并叠加 monty 运行时地基。
     ///
-    /// 初始注册表由**宿主组装层**提供（`tower_agent::assembly::HostPlugins`）：内置工具 +
-    /// `codemode` 这类宿主能力；`ModManager` 只再叠加自己的 JIT 运行时地基。
-    /// `HostApi` 的工具表由解析结果填充，因此宿主能力与工具目录同源。
+    /// 需要与其它解释器共享宿主（推荐）时用 [`ModManager::with_host`]。
     pub fn new(ui: UiState, registry: PluginRegistry) -> Result<Arc<Self>, PluginError> {
+        Self::with_host(Host::new(ui, registry))
+    }
+
+    /// 在已有宿主中心上叠加 monty 运行时地基。
+    ///
+    /// 宿主中心负责工具表、UI、exec、权限、Hook、KV 与注册表；本类型只再注册自己的
+    /// `protected` 地基插件（作者工具）并解析一次。
+    pub fn with_host(host: Arc<Host>) -> Result<Arc<Self>, PluginError> {
         let manager = Arc::new(Self {
-            host: HostApi::from_tools(Vec::<AgentTool>::new()),
-            ui,
+            host: Arc::clone(&host),
             pool: crate::sandbox::new_pool(DEFAULT_POOL_SIZE),
-            capability_surface: Mutex::new(None),
             mounts: Mutex::new(MountTable::new()),
-            permissions: Mutex::new(BTreeMap::new()),
-            permission_policy: Mutex::new(PermissionPolicy::unattended()),
-            registry: Mutex::new(registry),
-            catalog: Mutex::new(Vec::new()),
-            shadows: Mutex::new(Vec::new()),
-            shadowed_tools: Mutex::new(Vec::new()),
             mods: Mutex::new(BTreeMap::new()),
             specs: Mutex::new(BTreeMap::new()),
             requires: Mutex::new(BTreeMap::new()),
-            kv: Mutex::new(BTreeMap::new()),
             script_storage: Mutex::new(None),
-            hook_registry: Mutex::new(None),
             closed: AtomicBool::new(false),
             self_weak: OnceLock::new(),
         });
@@ -278,111 +244,65 @@ impl ModManager {
             manifest: jit_runtime_manifest(),
             tools: Mutex::new(crate::author::authoring_tools(Arc::downgrade(&manager))),
         };
-        manager
-            .registry
-            .lock()
-            .expect("registry poisoned")
-            .register_plugin(Arc::new(foundation))?;
-        manager.resolve_and_apply()?;
+        host.with_registry_mut(|registry| registry.register_plugin(Arc::new(foundation)))?;
+        host.resolve_and_apply()?;
         Ok(manager)
     }
 
-    /// 注册一个静态插件（宿主能力 / 地基），并立刻重新解析安装。
-    ///
-    /// 与直接操作 [`PluginRegistry`] 不同，这里会立即回写工具目录，因此插件的工具与
-    /// **受保护的名字 / 能力**随即对后续 JIT / 动态插件生效；解析失败会回滚候选。
-    pub fn register_static_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), PluginError> {
-        self.ensure_open()?;
-        let name = plugin.manifest().name;
-        self.registry
-            .lock()
-            .expect("registry poisoned")
-            .register_static(plugin)?;
-        if let Err(error) = self.resolve_and_apply() {
-            self.registry
-                .lock()
-                .expect("registry poisoned")
-                .remove(&name);
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    /// 共享的 UI 状态（前端据此渲染 mod 贡献）。
+    /// 共享宿主中心。
     #[must_use]
-    pub fn ui(&self) -> UiState {
-        self.ui.clone()
-    }
-
-    /// 宿主能力表（含内置工具与解析出来的 mod 工具）。
-    #[must_use]
-    pub fn host_api(&self) -> &HostApi {
+    pub fn host(&self) -> &Arc<Host> {
         &self.host
     }
 
+    /// 注册一个静态插件并立刻重新解析安装（宿主中心负责回滚与工具目录回写）。
+    pub fn register_static_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), PluginError> {
+        self.host.register_static_plugin(plugin)
+    }
+
+    /// 共享的 UI 状态（前端据此渲染插件贡献）。
+    #[must_use]
+    pub fn ui(&self) -> UiState {
+        self.host.ui()
+    }
+
+    /// 宿主能力表（含内置工具与解析出来的插件工具）。
+    #[must_use]
+    pub fn host_api(&self) -> &HostApi {
+        self.host.host_api()
+    }
+
     /// 注入两个脚本引擎共用的宿主能力面。
-    ///
-    /// monty 只依赖 `tower-agent-plugin-sdk` 的接口；实际命令执行由宿主实现
-    /// （例如 `tower-agent-plugin-rquickjs::ExecCapabilitySurface`），避免 monty → codemode
-    /// 的反向依赖。
     pub fn set_capability_surface(&self, surface: Arc<dyn CapabilitySurface>) {
-        *self
-            .capability_surface
-            .lock()
-            .expect("capability surface poisoned") = Some(surface);
+        self.host.set_capability_surface(surface);
     }
 
     /// 移除当前注入的宿主能力面（后续能力调用会明确失败）。
     pub fn clear_capability_surface(&self) {
-        *self
-            .capability_surface
-            .lock()
-            .expect("capability surface poisoned") = None;
+        self.host.clear_capability_surface();
     }
 
-    /// 解析并安装当前注册表：回写 `HostApi` 与工具目录，返回工具集。
+    /// 解析并安装当前注册表：回写工具表与工具目录，返回工具集。
     pub fn resolve_and_apply(&self) -> Result<Vec<AgentTool>, PluginError> {
-        let (tools, sources, shadows, protected_plugins) = {
-            let registry = self.registry.lock().expect("registry poisoned");
-            let resolution = registry.resolve()?;
-            let shadows = resolution.shadows().to_vec();
-            let protected_plugins: BTreeSet<String> =
-                registry.protected_names().into_iter().collect();
-            let context = resolution.install()?;
-            (
-                context.tools().to_vec(),
-                context.tool_sources().to_vec(),
-                shadows,
-                protected_plugins,
-            )
-        };
-        let (catalog, shadowed_tools) = dedupe_tools(&tools, &sources, &protected_plugins);
-        self.host.replace_tools(catalog.clone());
-        *self.catalog.lock().expect("catalog poisoned") = catalog.clone();
-        *self.shadows.lock().expect("shadows poisoned") = shadows;
-        *self.shadowed_tools.lock().expect("shadows poisoned") = shadowed_tools;
-        Ok(catalog)
+        self.host.resolve_and_apply()
     }
 
     /// 当前工具目录（最近一次成功解析 + 安装的结果）。
     #[must_use]
     pub fn tools(&self) -> Vec<AgentTool> {
-        self.catalog.lock().expect("catalog poisoned").clone()
+        self.host.tools()
     }
 
     /// 当前解析产生的遮蔽记录（诊断 `/plugins` 用）。
     #[must_use]
     pub fn shadows(&self) -> Vec<ShadowedPlugin> {
-        self.shadows.lock().expect("shadows poisoned").clone()
+        self.host.shadows()
     }
 
     /// 当前解析产生的**工具级**遮蔽记录（同名工具被覆盖）。
     #[must_use]
     pub fn shadowed_tools(&self) -> Vec<ShadowedTool> {
-        self.shadowed_tools
-            .lock()
-            .expect("shadows poisoned")
-            .clone()
+        self.host.shadowed_tools()
     }
 
     /// 挂载一个宿主目录到沙箱虚拟路径。
@@ -725,69 +645,38 @@ impl ModManager {
 
     /// 在统一注册表上执行一次宿主操作（例如动态插件加载器直接注册插件）。
     ///
-    /// monty 不实现动态插件加载；它只把共享注册表借给宿主。调用方完成注册后
-    /// 应自行调用 [`Self::resolve_and_apply`]。
+    /// 调用方完成注册后应自行调用 [`Self::resolve_and_apply`]。
     pub fn with_registry_mut<R>(&self, operation: impl FnOnce(&mut PluginRegistry) -> R) -> R {
-        let mut registry = self.registry.lock().expect("registry poisoned");
-        operation(&mut registry)
+        self.host.with_registry_mut(operation)
     }
 
     /// 设置某个 mod 的权限（默认在安装时写入）。
     pub fn set_permissions(&self, name: &str, permissions: ModPermissions) {
-        self.permissions
-            .lock()
-            .expect("permissions poisoned")
-            .insert(name.to_string(), permissions);
+        self.host.set_permissions(name, permissions);
     }
 
     /// 替换会话权限策略，用于脚本 [`ScriptPermissions`] 中未持久化的能力。
     pub fn set_permission_policy(&self, policy: PermissionPolicy) {
-        *self
-            .permission_policy
-            .lock()
-            .expect("permission policy poisoned") = policy;
+        self.host.set_permission_policy(policy);
     }
 
     /// 接入脚本 `on(...)` 注册所使用的会话 Hook 注册表。
     pub fn set_hook_registry(&self, registry: Arc<ScriptHookRegistry>) {
-        *self.hook_registry.lock().expect("hook registry poisoned") = Some(registry);
+        self.host.set_hook_registry(registry);
     }
 
     fn hook_registry(&self) -> Option<Arc<ScriptHookRegistry>> {
-        self.hook_registry
-            .lock()
-            .expect("hook registry poisoned")
-            .clone()
+        self.host.hook_registry()
     }
 
     /// 取某个 mod 的权限（没有记录时返回默认权限）。
     #[must_use]
     pub fn permissions(&self, name: &str) -> ModPermissions {
-        self.permissions
-            .lock()
-            .expect("permissions poisoned")
-            .get(name)
-            .copied()
-            .unwrap_or_default()
+        self.host.permissions(name)
     }
 
     fn authorize(&self, script: &str, capability: Capability) -> Result<(), String> {
-        if self.permissions(script).allows(capability) {
-            return Ok(());
-        }
-        let capability_id = CapabilityId::new("codemode", script.to_owned());
-        let permission = Permission::new(capability.as_str());
-        self.permission_policy
-            .lock()
-            .expect("permission policy poisoned")
-            .check(&capability_id, &[permission])
-            .map_err(|_| {
-                let error = CapabilityError::Unauthorized { capability };
-                format!(
-                    "{} for JIT plugin `{script}`; permission was not granted",
-                    capability_error_text(&error)
-                )
-            })
+        self.host.authorize(script, capability)
     }
 
     /// 当前所有 mod 的摘要（按名字排序）。
@@ -946,10 +835,8 @@ impl ModManager {
         let old_specs = self.take_specs(name);
         let old_requires = self.take_requires(name);
         let old_candidate = self
-            .registry
-            .lock()
-            .expect("registry poisoned")
-            .remove(name);
+            .host
+            .with_registry_mut(|registry| registry.remove(name));
         if let Some(registry) = self.hook_registry() {
             registry.unregister_owner(&format!("monty:{name}"));
         }
@@ -969,10 +856,7 @@ impl ModManager {
         match self.register_and_apply(name, &plugin) {
             Ok(()) => Ok(self.summary(name)),
             Err(error) => {
-                self.registry
-                    .lock()
-                    .expect("registry poisoned")
-                    .remove(name);
+                self.with_registry_mut(|registry| registry.remove(name));
                 self.push_specs(name, old_specs);
                 self.set_requires(name, old_requires);
                 if old_candidate > 0 {
@@ -989,16 +873,10 @@ impl ModManager {
         let Some(plugin) = plugin else {
             return Ok(false);
         };
-        self.registry
-            .lock()
-            .expect("registry poisoned")
-            .remove(name);
+        self.with_registry_mut(|registry| registry.remove(name));
         self.take_specs(name);
         self.take_requires(name);
-        self.permissions
-            .lock()
-            .expect("permissions poisoned")
-            .remove(name);
+        self.host.remove_permissions(name);
         if let Some(registry) = self.hook_registry() {
             registry.unregister_owner(&format!("monty:{name}"));
         }
@@ -1008,7 +886,7 @@ impl ModManager {
         Ok(true)
     }
 
-    /// 停止 JIT 与动态插件，释放宿主后台资源。
+    /// 停止 monty 运行时（JIT 脚本）并关闭共享宿主。
     ///
     /// 调用方应先完成 agent 请求排空。本方法幂等，返回全部插件关闭失败。
     pub fn shutdown(&self) -> Vec<PluginShutdownFailure> {
@@ -1031,9 +909,7 @@ impl ModManager {
                 });
             }
         }
-        failures.extend(self.registry.lock().expect("registry poisoned").shutdown());
-        self.host.replace_tools(Vec::<AgentTool>::new());
-        self.catalog.lock().expect("catalog poisoned").clear();
+        failures.extend(self.host.shutdown());
         failures
     }
 
@@ -1082,10 +958,7 @@ impl ModManager {
         }
         self.set_requires(name, requires);
         if let Err(error) = self.register_and_apply(name, &plugin) {
-            self.registry
-                .lock()
-                .expect("registry poisoned")
-                .remove(name);
+            self.with_registry_mut(|registry| registry.remove(name));
             self.take_specs(name);
             self.take_requires(name);
             if let Some(registry) = self.hook_registry() {
@@ -1105,17 +978,18 @@ impl ModManager {
     /// - 插件名 / 工具名命中保留名（`jit_write` 等）→ 阻断；
     /// - 工具名与**另一个 mod** 提供的工具重名 → 阻断（JIT 不能遮蔽 JIT 的基础设施）。
     fn check_shadowing(&self, name: &str) -> Result<(), PluginError> {
-        let protected_tools: BTreeSet<String> = {
-            let registry = self.registry.lock().expect("registry poisoned");
+        let protected_tools: BTreeSet<String> = self.host.with_registry_mut(|registry| {
             // 受保护插件名（JIT 运行时地基 + codemode 等宿主能力）统一走注册表规则。
             registry.ensure_not_protected(name)?;
-            registry
-                .protected_capabilities()
-                .into_iter()
-                .filter(|capability| capability.namespace == "tool")
-                .map(|capability| capability.name)
-                .collect()
-        };
+            Ok::<_, PluginError>(
+                registry
+                    .protected_capabilities()
+                    .into_iter()
+                    .filter(|capability| capability.namespace == "tool")
+                    .map(|capability| capability.name)
+                    .collect(),
+            )
+        })?;
         if is_reserved_name(name) {
             return Err(PluginError::Install {
                 plugin: name.to_string(),
@@ -1152,10 +1026,7 @@ impl ModManager {
         match self.resolve_and_apply() {
             Ok(_) => Ok(()),
             Err(error) => {
-                self.registry
-                    .lock()
-                    .expect("registry poisoned")
-                    .remove(name);
+                self.with_registry_mut(|registry| registry.remove(name));
                 Err(error)
             }
         }
@@ -1181,10 +1052,8 @@ impl ModManager {
             plugin: Arc::clone(plugin),
             specs,
         });
-        self.registry
-            .lock()
-            .expect("registry poisoned")
-            .register_plugin(payload)
+        self.host
+            .with_registry_mut(|registry| registry.register_plugin(payload))
             .expect("JIT manifest 固定且自洽");
     }
 
@@ -1232,18 +1101,7 @@ impl ModManager {
     /// 派发一次宿主调用（由 [`ModHostAdapter`] 调用）。
     pub async fn dispatch(&self, call: HostCall) -> Result<Value, String> {
         match call.function.as_str() {
-            "exec" | "__codemode_exec" => {
-                self.authorize(&call.plugin, Capability::Exec)?;
-                self.host_exec(&call).await
-            }
-            "tool_call" | "tool_list" => {
-                self.authorize(&call.plugin, Capability::Tools)?;
-                if call.function == "tool_list" {
-                    Ok(self.tool_names())
-                } else {
-                    self.host_tool_call(&call).await
-                }
-            }
+            // monty 专有：把脚本函数登记成工具，或登记脚本 Hook。
             "tool_register" | "tool_unregister" => {
                 self.authorize(&call.plugin, Capability::RegisterTools)?;
                 if call.function == "tool_register" {
@@ -1281,51 +1139,8 @@ impl ModManager {
                 );
                 Ok(Value::Null)
             }
-            "log" => {
-                self.authorize(&call.plugin, Capability::State)?;
-                let message = arg_str(&call, 0, "message").unwrap_or_default();
-                eprintln!("[mod {}] {message}", call.plugin);
-                Ok(Value::Null)
-            }
-            "state_set" => {
-                self.authorize(&call.plugin, Capability::State)?;
-                let key = arg_str(&call, 0, "key").ok_or("state_set requires (key, value)")?;
-                let value = call
-                    .positional_or_kwarg(1, "value")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                self.kv
-                    .lock()
-                    .expect("mod kv poisoned")
-                    .insert(key.to_string(), value);
-                Ok(Value::Null)
-            }
-            "state_get" => {
-                self.authorize(&call.plugin, Capability::State)?;
-                let key = arg_str(&call, 0, "key").ok_or("state_get requires (key)")?;
-                Ok(self
-                    .kv
-                    .lock()
-                    .expect("mod kv poisoned")
-                    .get(key)
-                    .cloned()
-                    .unwrap_or(Value::Null))
-            }
-            "ui_state" => {
-                self.authorize(&call.plugin, Capability::Ui)?;
-                serde_json::to_value(self.ui.snapshot()).map_err(|error| error.to_string())
-            }
-            name if name.starts_with("ui_") => {
-                self.authorize(&call.plugin, Capability::Ui)?;
-                match name {
-                    "ui_status" => self.host_ui_status(&call),
-                    "ui_panel" => self.host_ui_panel(&call),
-                    "ui_clear" => self.host_ui_clear(&call),
-                    "ui_tool_render" => self.host_ui_tool_render(&call),
-                    other => Err(format!("unknown host function `{other}`")),
-                }
-            }
-            other => Err(format!("unknown host function `{other}`")),
+            // 其余（exec / tool_* / state / ui / log …）都是宿主能力，交给 Host。
+            _ => self.host.dispatch(call).await,
         }
     }
 
@@ -1356,79 +1171,6 @@ impl ModManager {
             }
             MountCallOutcome::NotHandled(_) => wire::NOT_HANDLED.to_string(),
         }
-    }
-
-    fn tool_names(&self) -> Value {
-        let mut names = self.host.capabilities();
-        names.sort();
-        json!(names)
-    }
-
-    async fn host_exec(&self, call: &HostCall) -> Result<Value, String> {
-        let name = arg_str(call, 0, "name").ok_or("exec requires (name, args, opts)")?;
-        let args = match call.positional_or_kwarg(1, "args") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(values)) => values
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "exec args must be an array of strings".to_owned())
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            Some(other) => return Err(format!("exec args must be an array, got {other}")),
-        };
-        let options = match call.positional_or_kwarg(2, "opts") {
-            None | Some(Value::Null) => ExecOptions::default(),
-            Some(value) => serde_json::from_value(value.clone())
-                .map_err(|error| format!("invalid exec options: {error}"))?,
-        };
-        let surface = self
-            .capability_surface
-            .lock()
-            .expect("capability surface poisoned")
-            .clone()
-            .ok_or_else(|| "exec capability is not configured by the host".to_owned())?;
-        surface
-            .authorize(Capability::Exec)
-            .map_err(|error| capability_error_text(&error))?;
-        let result = surface
-            .exec(name, args, options)
-            .await
-            .map_err(|error| capability_error_text(&error))?;
-        serde_json::to_value(result).map_err(|error| error.to_string())
-    }
-
-    async fn host_tool_call(&self, call: &HostCall) -> Result<Value, String> {
-        let name = arg_str(call, 0, "name").ok_or("tool_call requires (name, args)")?;
-        let arguments = match call.positional_or_kwarg(1, "args") {
-            Some(Value::Object(object)) => object.clone(),
-            Some(Value::Null) | None => serde_json::Map::new(),
-            Some(other) => return Err(format!("tool_call args must be an object, got {other}")),
-        };
-        let request = tower_agent_core::ToolCallRequest::new(ToolCall {
-            id: format!("mod:{}:{name}", call.plugin),
-            name: name.to_string(),
-            arguments: Arguments::from(arguments),
-            thought_signature: None,
-            namespace: None,
-        });
-        let stream = self
-            .host
-            .call_tool(name, request)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut stream = stream;
-        let mut last: Option<AgentToolResult> = None;
-        while let Some(result) = stream.next().await {
-            last = Some(result);
-        }
-        let result = last.ok_or_else(|| format!("tool `{name}` produced no result"))?;
-        if result.is_error {
-            return Err(result_text(&result));
-        }
-        Ok(Value::String(result_text(&result)))
     }
 
     fn host_tool_register(&self, call: &HostCall) -> Result<Value, String> {
@@ -1466,86 +1208,6 @@ impl ModManager {
         if let Some(entry) = specs.get_mut(&call.plugin) {
             entry.retain(|spec| spec.name != name);
         }
-        Ok(Value::Null)
-    }
-
-    fn host_ui_status(&self, call: &HostCall) -> Result<Value, String> {
-        let id = arg_str(call, 0, "id").ok_or("ui_status requires (id, text)")?;
-        let text = arg_str(call, 1, "text").ok_or("ui_status requires (id, text)")?;
-        let color = arg_str(call, 2, "color").map(str::to_string);
-        let priority = call
-            .positional_or_kwarg(3, "priority")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        self.ui.set_status(StatusSegment {
-            id: id.to_string(),
-            text: text.to_string(),
-            color,
-            priority,
-        });
-        Ok(Value::Null)
-    }
-
-    fn host_ui_panel(&self, call: &HostCall) -> Result<Value, String> {
-        let id = arg_str(call, 0, "id").ok_or("ui_panel requires (id, title, lines)")?;
-        let title = arg_str(call, 1, "title").unwrap_or_default();
-        let lines = call
-            .positional_or_kwarg(2, "lines")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| match item {
-                        Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .ok_or("ui_panel requires lines as an array of strings")?;
-        let mut panel = Panel::new(id, title, lines);
-        if let Some(anchor) = arg_str(call, 3, "anchor") {
-            panel.anchor = PanelAnchor::parse(anchor);
-        }
-        panel.width = call
-            .positional_or_kwarg(4, "width")
-            .and_then(Value::as_u64)
-            .map(|value| value as u16);
-        panel.height = call
-            .positional_or_kwarg(5, "height")
-            .and_then(Value::as_u64)
-            .map(|value| value as u16);
-        self.ui.set_panel(panel);
-        Ok(Value::Null)
-    }
-
-    fn host_ui_clear(&self, call: &HostCall) -> Result<Value, String> {
-        match arg_str(call, 0, "id") {
-            Some(id) => {
-                self.ui.remove_panel(id);
-                self.ui.remove_status(id);
-            }
-            None => self.ui.clear(),
-        }
-        Ok(Value::Null)
-    }
-
-    fn host_ui_tool_render(&self, call: &HostCall) -> Result<Value, String> {
-        let tool = arg_str(call, 0, "tool").ok_or("ui_tool_render requires (tool, lines)")?;
-        let lines = call
-            .positional_or_kwarg(1, "lines")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| match item {
-                        Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .ok_or("ui_tool_render requires lines as an array of strings")?;
-        self.ui
-            .set_tool_renderer(tool.to_string(), ToolRenderer::new(lines));
         Ok(Value::Null)
     }
 }
@@ -1675,81 +1337,11 @@ impl MontyHost for ModHostAdapter {
     }
 }
 
-/// 工具结果的文本内容（拼接所有文本块）。
-fn result_text(result: &AgentToolResult) -> String {
-    result
-        .content
-        .iter()
-        .map(|block| match block {
-            tower_agent_provider::ContentBlock::Text(text) => text.text.clone(),
-            other => format!("{other:?}"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn monty_runtime_error(error: PluginError) -> ScriptRuntimeError {
     ScriptRuntimeError::Execution {
         interpreter: "monty".to_owned(),
         message: error.to_string(),
     }
-}
-
-/// 按工具名去重，得到最终目录与工具级遮蔽记录。
-///
-/// 胜出规则：**受保护 > 形态优先级（静态 < 动态 < JIT） > 后写者**。同名工具被覆盖时
-/// 记一条 [`ShadowedTool`]；受保护的提供者永不被覆盖。
-fn dedupe_tools(
-    tools: &[AgentTool],
-    sources: &[Option<(PluginId, PluginKind)>],
-    protected_plugins: &BTreeSet<String>,
-) -> (Vec<AgentTool>, Vec<ShadowedTool>) {
-    let mut winners: Vec<AgentTool> = Vec::new();
-    let mut winner_sources: Vec<(PluginId, PluginKind, bool)> = Vec::new();
-    let mut index: BTreeMap<String, usize> = BTreeMap::new();
-    let mut shadowed: Vec<ShadowedTool> = Vec::new();
-
-    for (tool, source) in tools.iter().zip(sources.iter()) {
-        let name = tool.name().to_string();
-        let (id, kind) = match source {
-            Some((id, kind)) => (id.clone(), *kind),
-            None => (
-                PluginId::new("<unknown>", Version::new(0, 0, 0)),
-                PluginKind::Static,
-            ),
-        };
-        let is_protected = protected_plugins.contains(&id.name);
-        match index.get(&name).copied() {
-            None => {
-                index.insert(name, winners.len());
-                winners.push(tool.clone());
-                winner_sources.push((id, kind, is_protected));
-            }
-            Some(existing) => {
-                let (existing_id, existing_kind, existing_protected) =
-                    winner_sources[existing].clone();
-                let new_rank = (is_protected, kind.priority());
-                let old_rank = (existing_protected, existing_kind.priority());
-                if new_rank >= old_rank {
-                    // 同优先级时「后写覆盖先写」。
-                    shadowed.push(ShadowedTool {
-                        tool: name,
-                        provider: existing_id,
-                        shadowed_by: id.clone(),
-                    });
-                    winners[existing] = tool.clone();
-                    winner_sources[existing] = (id, kind, is_protected);
-                } else {
-                    shadowed.push(ShadowedTool {
-                        tool: name,
-                        provider: id,
-                        shadowed_by: existing_id,
-                    });
-                }
-            }
-        }
-    }
-    (winners, shadowed)
 }
 
 async fn effective_script_records(
@@ -1811,10 +1403,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 fn arg_str<'a>(call: &'a HostCall, index: usize, name: &str) -> Option<&'a str> {
     call.positional_or_kwarg(index, name)
         .and_then(Value::as_str)
-}
-
-fn capability_error_text(error: &CapabilityError) -> String {
-    serde_json::to_string(error).unwrap_or_else(|_| error.to_string())
 }
 
 fn mod_error(name: &str, message: impl Into<String>) -> PluginError {

@@ -4,11 +4,12 @@
 
 use futures_util::StreamExt as _;
 use serde_json::Value;
+use tower_agent::Host;
 use tower_agent::assembly::{HostPlugins, Mount, SessionRoot};
 use tower_agent::core::{AgentTool, ToolCallRequest, ToolResultStream, UiState};
 use tower_agent::monty::{ModOptions, ModPermissions};
+use tower_agent::plugin::PluginRegistry;
 use tower_agent::provider::{Arguments, ContentBlock, ToolCall};
-use tower_agent_plugin::HostApi;
 use tower_agent_plugin_rquickjs::{CodemodeHost, CodemodeOptions};
 use tower_agent_plugin_sdk::codemode::ScriptPermissions;
 
@@ -87,13 +88,13 @@ ui_panel("parity-panel", "Parity", ["ready"])
 def parity(args):
     command = exec("cat", ["/work/note.txt"])["stdout"]
     filesystem = Path("/work/note.txt").read_text()
-    host = tool_call("read", {{"path": "{}"}})
+    host = tool_call("read", {{"path": {path}}})
     state_set("parity", {{"n": 7}})
     state = state_get("parity")
     log("info", "parity")
     return {{"command": command, "filesystem": filesystem, "host": host, "state": state}}
 "#,
-        note.display()
+        path = serde_json::to_string(&note.display().to_string()).expect("path literal")
     );
     manager
         .write_with_options(
@@ -151,15 +152,16 @@ async fn javascript_engine_capability_matrix() {
     let workspace = tempfile::tempdir().expect("workspace");
     let note = workspace.path().join("note.txt");
     std::fs::write(&note, "matrix-note\n").expect("write note");
-    let host = HostApi::from_tools([tower_agent_plugin_tools::create_read_tool(workspace.path())]);
     let session = tempfile::tempdir().expect("session");
     let ui = UiState::new();
-    let codemode = CodemodeHost::new_with_host_and_ui(
+    let host = Host::new(ui.clone(), PluginRegistry::new());
+    host.host_api()
+        .register_tool(tower_agent_plugin_tools::create_read_tool(workspace.path()));
+    let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path())
             .mount(Mount::read_only(workspace.path(), "/work")),
         host,
         ScriptPermissions::default(),
-        ui.clone(),
     )
     .expect("codemode host");
 
@@ -234,10 +236,10 @@ async fn javascript_fs_permission_is_enforced() {
     let workspace = tempfile::tempdir().expect("workspace");
     std::fs::write(workspace.path().join("note.txt"), "secret").expect("write note");
     let session = tempfile::tempdir().expect("session");
-    let codemode = CodemodeHost::new_with_host(
+    let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path())
             .mount(Mount::read_only(workspace.path(), "/work")),
-        HostApi::from_tools(Vec::<AgentTool>::new()),
+        Host::new(UiState::new(), PluginRegistry::new()),
         ScriptPermissions {
             fs: false,
             ..ScriptPermissions::default()

@@ -18,15 +18,14 @@
 
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
-use tower_agent_core::AgentTool;
+use tower_agent_core::{AgentTool, UiState};
+use tower_agent_host::Host;
 use tower_agent_plugin::{PluginError, PluginKind, PluginRegistry, StaticPlugin};
 use tower_agent_plugin_sdk::ProviderPluginRegistration;
 #[cfg(feature = "jit")]
 use tower_agent_plugin_sdk::jit::ScriptRuntimeCatalog;
 use tower_agent_provider::{ProviderPlugin, ProviderRegistry};
 
-#[cfg(feature = "monty")]
-use tower_agent_core::UiState;
 #[cfg(feature = "codemode")]
 pub use tower_agent_plugin_sdk::codemode::{Mount, SessionRoot};
 
@@ -136,7 +135,10 @@ impl HostPlugins {
         self
     }
 
-    /// 组装成注册表（只注册，不解析、不安装；JIT / 动态插件之后再叠加）。
+    /// 组装成基础注册表（内置工具 + provider + 宿主扩展；不含 `codemode`）。
+    ///
+    /// 需要 codemode 时用 [`HostPlugins::host`]：它先建宿主中心，再注册 protected 的
+    /// `codemode` 插件（插件需要拿到宿主句柄，因此不能在裸注册表阶段构造）。
     #[must_use]
     pub fn registry(self) -> PluginRegistry {
         let mut registry = PluginRegistry::new();
@@ -153,15 +155,6 @@ impl HostPlugins {
                 .register_plugin(plugin)
                 .expect("内置 provider 插件清单固定且自洽");
         }
-        #[cfg(feature = "rquickjs")]
-        if let Some(setup) = self.codemode {
-            let plugin =
-                tower_agent_plugin_rquickjs::CodemodePlugin::new(self.cwd.clone(), setup.session)
-                    .with_mounts(setup.mounts);
-            registry
-                .register_plugin(Arc::new(plugin))
-                .expect("codemode 清单固定且自洽");
-        }
         for plugin in self.extra {
             registry
                 .register_plugin(plugin)
@@ -170,33 +163,80 @@ impl HostPlugins {
         registry
     }
 
+    /// 构造共享宿主中心。
+    ///
+    /// 这是宿主侧的唯一装配入口：注册表、工具目录、UI、exec 路由、权限、Hook 与动态插件
+    /// 都由返回的 [`Host`] 统一持有；CLI / axum 共用它，解释器只是它的租户。
+    pub fn host(mut self, ui: UiState) -> Result<Arc<Host>, PluginError> {
+        let cwd = self.cwd.clone();
+        #[cfg(feature = "rquickjs")]
+        let codemode = self.codemode.take();
+        let registry = self.registry();
+        let host = Host::new(ui, registry);
+        #[cfg(feature = "rquickjs")]
+        if let Some(setup) = codemode {
+            let surface = tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(
+                setup.session.clone(),
+                setup.mounts.clone(),
+            )
+            .map_err(|error| PluginError::Load {
+                plugin: "codemode-exec".to_owned(),
+                message: error.to_string(),
+            })?;
+            host.set_capability_surface(Arc::new(surface));
+            let plugin = tower_agent_plugin_rquickjs::CodemodePlugin::new(
+                cwd,
+                setup.session,
+                Arc::clone(&host),
+            )
+            .with_mounts(setup.mounts);
+            host.register_static_plugin(Arc::new(plugin))?;
+        } else {
+            host.resolve_and_apply()?;
+        }
+        #[cfg(not(feature = "rquickjs"))]
+        {
+            let _ = cwd;
+            host.resolve_and_apply()?;
+        }
+        Ok(host)
+    }
+
     /// 组装、解析并安装，直接得到工具目录（不需要 mods 的宿主用这个）。
     pub fn tools(self) -> Result<Vec<AgentTool>, PluginError> {
-        Ok(self.assemble()?.tools)
+        Ok(self.host(UiState::new())?.tools())
     }
 
     /// 解析并安装宿主插件集合。
     pub fn assemble(self) -> Result<HostAssembly, PluginError> {
         #[cfg(feature = "jit")]
         let script_catalog = self.script_catalog();
-        let context = self.registry().resolve()?.install()?;
-        let mut providers = ProviderRegistry::new();
-        for extension in context.extensions::<Arc<dyn ProviderPlugin>>() {
-            providers
-                .register(Arc::clone(extension.value))
-                .map_err(|error| PluginError::Install {
-                    plugin: "provider".into(),
-                    message: error.to_string(),
-                })?;
-        }
-        Ok(HostAssembly {
-            tools: context.tools().to_vec(),
-            providers,
+        let host = self.host(UiState::new())?;
+        let (tools, inspected) = host.resolve_inspect(|context| {
+            let mut providers = ProviderRegistry::new();
+            for extension in context.extensions::<Arc<dyn ProviderPlugin>>() {
+                providers
+                    .register(Arc::clone(extension.value))
+                    .map_err(|error| PluginError::Install {
+                        plugin: "provider".into(),
+                        message: error.to_string(),
+                    })?;
+            }
             #[cfg(feature = "storage-turso")]
-            storage_backends: context
+            let storage_backends = context
                 .extensions::<tower_agent_plugin_sdk::storage::StorageBackendRegistration>()
                 .map(|extension| extension.value.clone())
-                .collect(),
+                .collect::<Vec<_>>();
+            #[cfg(not(feature = "storage-turso"))]
+            let storage_backends = ();
+            Ok::<_, PluginError>((providers, storage_backends))
+        })?;
+        let (providers, storage_backends) = inspected?;
+        Ok(HostAssembly {
+            tools,
+            providers,
+            #[cfg(feature = "storage-turso")]
+            storage_backends,
             #[cfg(feature = "jit")]
             script_catalog,
         })
@@ -207,37 +247,17 @@ impl HostPlugins {
         Ok(self.assemble()?.providers)
     }
 
-    /// 组装注册表并建 JIT mods 宿主（feature `mods`）。
+    /// 组装宿主中心并建 JIT mods 运行时（feature `monty`）。
     ///
-    /// 宿主静态插件集合定下来后，`tower_agent_plugin_monty` 在其上叠加自己的运行时地基
-    /// （受保护静态插件 `agent-monty` + 作者工具 `mod_*`）。会热重载 / 动态插件的宿主
-    /// 用这个；只要内置工具 + 宿主能力的宿主用 [`HostPlugins::tools`]。
+    /// 宿主静态插件集合定下来后，`tower_agent_plugin_monty` 在共享宿主上叠加自己的运行时
+    /// 地基（受保护静态插件 `agent-monty` + 作者工具 `mod_*`）。会热重载 / 动态插件的宿主
+    /// 用这个；只要内置工具 + 宿主能力的宿主用 [`HostPlugins::host`]。
     #[cfg(feature = "monty")]
     pub fn mods(
         self,
         ui: UiState,
     ) -> Result<Arc<tower_agent_plugin_monty::ModManager>, PluginError> {
-        #[cfg(feature = "rquickjs")]
-        let capability_surface = self
-            .codemode
-            .as_ref()
-            .map(|setup| {
-                tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(
-                    setup.session.clone(),
-                    setup.mounts.clone(),
-                )
-                .map(Arc::new)
-                .map_err(|error| PluginError::Load {
-                    plugin: "codemode-exec".to_owned(),
-                    message: error.to_string(),
-                })
-            })
-            .transpose()?;
-        let manager = tower_agent_plugin_monty::ModManager::new(ui, self.registry())?;
-        #[cfg(feature = "rquickjs")]
-        if let Some(surface) = capability_surface {
-            manager.set_capability_surface(surface);
-        }
-        Ok(manager)
+        let host = self.host(ui)?;
+        tower_agent_plugin_monty::ModManager::with_host(host)
     }
 }

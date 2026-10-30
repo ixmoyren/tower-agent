@@ -36,6 +36,7 @@ rquickjs = ["codemode", "jit", "dep:tower-agent-plugin-rquickjs"]
 
 [dependencies]
 tower-agent-core = { workspace = true }
+tower-agent-plugin-host = { workspace = true }
 tower-agent-runtime = { workspace = true }
 tower-agent-provider = { workspace = true }
 tower-agent-plugin-tools = { workspace = true }

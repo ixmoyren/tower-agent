@@ -61,6 +61,7 @@ async fn python_and_javascript_can_call_the_same_authoring_tool() {
         .register_static_plugin(Arc::new(CodemodePlugin::new(
             workspace.path(),
             SessionRoot::Ephemeral,
+            Arc::clone(manager.host()),
         )))
         .expect("register JavaScript host");
 

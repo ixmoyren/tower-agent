@@ -64,6 +64,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-plugin-shell`     | **动态 shell 插件**：brush 持久会话，通过 stabby `cdylib` ABI 提供 `tool.shell`                                    |
 | `tower-agent-plugin-mcp`       | **MCP client 静态插件**：管理多个 MCP server，发现并调用远端工具                                                   |
 | `tower-agent-plugin`           | **通用插件宿主**：注册表、解析、生命周期、HostApi、权限和 extension slot；只由 SDK 直接依赖                        |
+| `tower-agent-host`             | **宿主能力中心**：注册表 + 工具目录 + UI + exec + 权限 + Hook + 动态插件桥；CLI / axum 等宿主共用                    |
 | `tower-agent-plugin-sdk`       | **插件能力 SDK**：依赖 plugin 并再导出宿主 API；所有 `plugin-*` 实现只依赖 SDK                                     |
 | `tower-agent-plugin-turso`     | **默认存储插件**：实现 SDK 通用命名空间 storage 能力的嵌入式 Turso 后端                                            |
 | `tower-agent-plugin-ui`        | **前端无关 UI 后端**：事件归约、会话视图、斜杠命令、静态 UI 插件；可被 GUI / axum 直接消费                         |

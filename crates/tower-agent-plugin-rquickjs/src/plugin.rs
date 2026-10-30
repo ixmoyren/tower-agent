@@ -11,10 +11,10 @@ use std::{
 
 use semver::Version;
 use tower_agent_core::AgentTool;
-use tower_agent_plugin_sdk::codemode::{ScriptHookRegistry, ScriptPermissions};
+use tower_agent_plugin_host::Host;
+use tower_agent_plugin_sdk::codemode::ScriptPermissions;
 use tower_agent_plugin_sdk::{
-    CapabilityId, HostApi, PermissionPolicy, PluginContext, PluginError, PluginKind,
-    PluginManifest, StaticPlugin,
+    CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
 };
 
 use crate::{CodemodeError, CodemodeTool, Mount, SessionRoot};
@@ -28,8 +28,8 @@ pub struct CodemodePlugin {
     session: SessionRoot,
     mounts: Vec<Mount>,
     permissions: ScriptPermissions,
-    permission_policy: PermissionPolicy,
-    hook_registry: Option<Arc<ScriptHookRegistry>>,
+    /// 共享宿主能力中心（工具表 / UI / Hook / 权限策略）。
+    host: Arc<Host>,
     /// 编译好的工具（`CodemodeTool::new` 会同步编译两个 wasm 组件，很贵）。
     ///
     /// 注册表每次 `resolve` 都会调用 `install`，所以这里只编译一次、之后 clone；
@@ -38,16 +38,15 @@ pub struct CodemodePlugin {
 }
 
 impl CodemodePlugin {
-    /// 用工作目录与会话根形态构造（默认临时会话根 = 会话即焚）。
+    /// 用工作目录、会话根形态与共享宿主构造。
     #[must_use]
-    pub fn new(cwd: impl Into<PathBuf>, session: SessionRoot) -> Self {
+    pub fn new(cwd: impl Into<PathBuf>, session: SessionRoot, host: Arc<Host>) -> Self {
         Self {
             cwd: cwd.into(),
             session,
             mounts: Vec::new(),
             permissions: ScriptPermissions::default(),
-            permission_policy: PermissionPolicy::unattended(),
-            hook_registry: None,
+            host,
             tool: Mutex::new(None),
         }
     }
@@ -63,20 +62,6 @@ impl CodemodePlugin {
     #[must_use]
     pub fn with_permissions(mut self, permissions: ScriptPermissions) -> Self {
         self.permissions = permissions;
-        self
-    }
-
-    /// 设置缺失能力使用的运行时授权策略。
-    #[must_use]
-    pub fn with_permission_policy(mut self, permission_policy: PermissionPolicy) -> Self {
-        self.permission_policy = permission_policy;
-        self
-    }
-
-    /// 设置会话级脚本 hook 注册表。
-    #[must_use]
-    pub fn with_hook_registry(mut self, hook_registry: Arc<ScriptHookRegistry>) -> Self {
-        self.hook_registry = Some(hook_registry);
         self
     }
 }
@@ -95,15 +80,12 @@ impl StaticPlugin for CodemodePlugin {
             message: "codemode plugin mutex poisoned".to_owned(),
         })?;
         if cached.is_none() {
-            let host = HostApi::from_tools(context.tools().iter().cloned());
-            let tool = CodemodeTool::for_workspace_with_host_policy_and_hooks(
+            let tool = CodemodeTool::for_workspace_with(
                 &self.cwd,
                 self.session.clone(),
                 &self.mounts,
-                host,
+                Arc::clone(&self.host),
                 self.permissions,
-                self.permission_policy.clone(),
-                self.hook_registry.clone(),
             )
             .map_err(|error: CodemodeError| PluginError::Install {
                 plugin: PLUGIN_NAME.to_owned(),

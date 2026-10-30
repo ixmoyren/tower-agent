@@ -11,45 +11,9 @@
 //! Python 自带同名内建函数，因此引擎预载的 `exec` 包装会转发到内部 host call
 //! `__codemode_exec`；脚本可见 API 仍是 `exec(...)`。
 
-use std::collections::BTreeMap;
-
 use futures_util::future::BoxFuture;
 use serde_json::Value;
-
-/// 一次来自沙箱的宿主调用。
-#[derive(Debug, Clone)]
-pub struct HostCall {
-    /// 被调用的函数名（脚本里写的名字）。
-    pub function: String,
-    /// 位置参数。
-    pub args: Vec<Value>,
-    /// 关键字参数。
-    pub kwargs: BTreeMap<String, Value>,
-    /// 是否处于插件安装阶段（只有此时 `tool_register` 等生效）。
-    pub setup: bool,
-    /// 发起调用的插件名。
-    pub plugin: String,
-}
-
-impl HostCall {
-    /// 取第 `index` 个位置参数。
-    #[must_use]
-    pub fn arg(&self, index: usize) -> Option<&Value> {
-        self.args.get(index)
-    }
-
-    /// 取名为 `name` 的关键字参数。
-    #[must_use]
-    pub fn kwarg(&self, name: &str) -> Option<&Value> {
-        self.kwargs.get(name)
-    }
-
-    /// 位置参数或同名关键字参数。
-    #[must_use]
-    pub fn positional_or_kwarg(&self, index: usize, name: &str) -> Option<&Value> {
-        self.arg(index).or_else(|| self.kwarg(name))
-    }
-}
+pub use tower_agent_plugin_host::HostCall;
 
 /// mods 的宿主能力派发器。
 ///

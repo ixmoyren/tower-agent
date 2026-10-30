@@ -191,18 +191,19 @@ fn dynamic_provider_uses_generic_plugin_resolution_and_shadowing() {
 fn codemode_is_registered_and_protected() {
     use tower_agent::assembly::{HostPlugins, SessionRoot};
 
-    // 只组装不安装：构造 codemode 插件很便宜（组件到安装时才编译）。
-    let registry = HostPlugins::new(".")
+    let host = HostPlugins::new(".")
         .with_codemode(SessionRoot::Ephemeral, Vec::new())
-        .registry();
+        .host(tower_agent::core::UiState::new())
+        .expect("assemble host with codemode");
+    let protected = host.with_registry_mut(|registry| registry.protected_names());
     assert!(
-        registry
-            .protected_names()
-            .iter()
-            .any(|name| name == "codemode"),
+        protected.iter().any(|name| name == "codemode"),
         "codemode 必须作为受保护静态插件登记"
     );
-    assert!(registry.ensure_not_protected("codemode").is_err());
+    assert!(
+        host.with_registry_mut(|registry| registry.ensure_not_protected("codemode"))
+            .is_err()
+    );
 }
 
 #[cfg(feature = "monty")]

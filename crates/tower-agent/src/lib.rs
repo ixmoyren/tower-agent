@@ -49,6 +49,7 @@ pub use tower_agent_core::{
     BoxAgentService, BoxError, BoxToolService, SessionStore, ToolCallDecision, ToolCallRequest,
     ToolRegistration, ToolResultStream,
 };
+pub use tower_agent_host::{Host, HostCall, ShadowedTool};
 pub use tower_agent_runtime::{
     Agent, AgentOptions, AgentPool, AgentService, AgentState, AgentStreamService, EventBus,
     MemorySessionStore, QueueMode, ShutdownCoordinator, ShutdownGuard, ShutdownHook,

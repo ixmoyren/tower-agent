@@ -1,0 +1,24 @@
+[package]
+name = "tower-agent-plugin-host"
+description = "Embeddable host hub for tower-agent: shared tool catalog, UI state, exec routing, permissions, hooks, and dynamic plugin loading."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tower-agent-core = { workspace = true }
+tower-agent-runtime = { workspace = true }
+tower-agent-plugin = { workspace = true, features = ["dynamic"] }
+tower-agent-plugin-sdk = { workspace = true, features = ["codemode"] }
+tower-agent-provider = { workspace = true }
+futures-util = { workspace = true }
+semver = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+dirs = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

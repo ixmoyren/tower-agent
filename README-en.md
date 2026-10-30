@@ -80,6 +80,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent brush session exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
 | `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |
+| `tower-agent-host`             | **Host capability hub**: registry + tool catalog + UI + exec + permissions + hooks + dynamic-plugin bridge; shared by CLI, axum, and other hosts |
 | `tower-agent-plugin-sdk`       | **Plugin capability SDK**: depends on the plugin host and re-exports its APIs; every `plugin-*` implementation depends only on the SDK            |
 | `tower-agent-plugin-turso`     | **Default storage plugin**: embedded Turso backend implementing the SDK namespaced storage capability                                            |
 | `tower-agent-plugin-ui`        | **Frontend-neutral UI backend**: event reduction, session view, slash commands, static UI plugins                                                 |

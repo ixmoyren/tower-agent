@@ -13,8 +13,6 @@
 
 pub mod args;
 pub mod codemode_transfer;
-#[cfg(feature = "monty")]
-mod dynamic_plugins;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod provider;
@@ -23,9 +21,9 @@ pub mod stack;
 pub mod storage_admin;
 pub mod store;
 
-use args::{parse, CliArgs, CliCommand, ConfigScopeArg};
+use args::{CliArgs, CliCommand, ConfigScopeArg, parse};
 use provider::ProviderStackOptions;
-use session::{run_print, run_tui, Session};
+use session::{Session, run_print, run_tui};
 use std::{
     future::Future,
     io::{IsTerminal as _, Read as _},
@@ -946,7 +944,7 @@ where
 async fn cli_shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         if let Ok(mut terminate) = signal(SignalKind::terminate()) {
             tokio::select! {
                 result = tokio::signal::ctrl_c() => {

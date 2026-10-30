@@ -118,7 +118,9 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 >
 > **`protected` 标记与遮蔽规则**：`PluginManifest.protected` 的实现 **永不被遮蔽**——JIT 运行时（agent-monty）以一张 protected 插件清单注册（提供 `tool.jit_*` 与 `jit.run`），任何试图用同名插件/同名工具遮蔽它的插件会被 `ModManager` **阻断**并回滚。除它之外：JIT 可以遮蔽静态与动态插件， **JIT 之间也允许**，规则是「后写覆盖先写」，工具目录按名去重并登记 `ModManager::shadowed_tools()`。
 >
-> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 monty JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件由 `tower-agent-plugin` 的加载器从 `dirs::config_dir()/tower-agent/plugins` 发现并加载；CLI 只提供宿主回调桥，ABI / dlopen 不在 CLI，也不在 monty 里。
+> **宿主中心（`tower-agent-host`）**：`Host` 统一持有插件注册表、工具目录、`HostApi`、`UiState`、exec 路由、权限、脚本 Hook、KV 与动态插件桥；monty / rquickjs 只实现“执行”，通过 `Host` 回调宿主，不再各自维护聚合器。CLI、axum 或任何 tower 宿主共用同一个 `Host`，动态插件也因此不再依赖 monty。
+>
+> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 monty JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件由 `tower-agent-plugin` 的加载器发现、`tower-agent-host` 的 `Host::install_from_dir` 注册；CLI 与 axum 共用这条路径。
 
 ## 5. 插件模型
 

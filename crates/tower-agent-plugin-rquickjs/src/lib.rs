@@ -21,29 +21,28 @@ mod tool;
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     task::{Context, Poll},
 };
 
-use futures_util::{StreamExt as _, future::BoxFuture};
+use futures_util::{future::BoxFuture, StreamExt as _};
 use serde_json::Value;
 use tower::Service;
 use tower_agent_core::{
     AgentError, AgentTool, AgentToolResult, Panel, PanelAnchor, StatusSegment, ToolCallRequest,
     ToolRenderer, ToolResultStream, UiState,
 };
-use tower_agent_plugin_sdk::codemode::{
-    Capability, CapabilityError, ScriptHookEvent, ScriptHookHandler, ScriptHookRegistry,
-    ScriptPermissions,
-};
+use tower_agent_plugin_host::Host;
 pub use tower_agent_plugin_sdk::codemode::{
-    Mount, SessionRoot, clear_session_in, default_session_dir, list_sessions_in,
-    session_name_is_valid, sessions_root, sessions_root_in,
+    clear_session_in, default_session_dir, list_sessions_in, session_name_is_valid, sessions_root,
+    sessions_root_in, Mount, SessionRoot,
+};
+use tower_agent_plugin_sdk::codemode::{
+    Capability, ScriptHookEvent, ScriptHookHandler, ScriptPermissions,
 };
 use tower_agent_plugin_sdk::wasmtime::{HostState, SandboxEngine, SandboxError, SandboxOptions};
-use tower_agent_plugin_sdk::{CapabilityId, HostApi, Permission, PermissionPolicy};
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
 use wasmtime::{Store, StoreLimitsBuilder};
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtxBuilder};
@@ -64,7 +63,8 @@ pub use exec::ExecService;
 pub use plugin::{CodemodePlugin, PLUGIN_NAME};
 pub use runtime::RquickjsRuntime;
 /// 暴露给 agent 的 codemode 工具（`AgentTool`）。
-pub use tool::{CodemodeTool, TOOL_NAME, tool, tool_description, tool_parameters};
+pub use tool::{tool, tool_description, tool_parameters, CodemodeTool, TOOL_NAME};
+
 
 /// 内嵌的 JS 沙箱组件（由 `wasm/rquickjs-sandbox/generate.sh` 生成并入库）。
 pub const EMBEDDED_SANDBOX: &[u8] =
@@ -271,14 +271,10 @@ fn guest_sandbox_options() -> SandboxOptions {
 
 struct HostBackend {
     exec: Arc<ExecService>,
-    host: HostApi,
+    host: Arc<Host>,
     permissions: ScriptPermissions,
-    permission_policy: Mutex<PermissionPolicy>,
-    hook_registry: Mutex<Option<Arc<ScriptHookRegistry>>>,
     current_source: Mutex<Option<String>>,
     script_tools: Mutex<BTreeSet<String>>,
-    state: Mutex<BTreeMap<String, Value>>,
-    ui: UiState,
     this: Mutex<Weak<CodemodeHost>>,
 }
 
@@ -294,62 +290,16 @@ pub struct CodemodeHost {
 
 impl CodemodeHost {
     /// 编译两个组件、装好命令层，得到一个可反复调用的宿主。
-    pub fn new(options: CodemodeOptions) -> Result<Arc<Self>, CodemodeError> {
-        Self::new_with_host(
-            options,
-            HostApi::from_tools(Vec::<AgentTool>::new()),
-            ScriptPermissions::default(),
-        )
+    pub fn new(options: CodemodeOptions, host: Arc<Host>) -> Result<Arc<Self>, CodemodeError> {
+        Self::with_permissions(options, host, ScriptPermissions::default())
     }
 
-    /// 构造带宿主工具表与脚本权限的 codemode 宿主。
-    pub fn new_with_host(
+    /// 构造带脚本权限的 codemode 宿主；宿主能力面（工具表 / UI / Hook / 权限策略）来自
+    /// [`Host`]。
+    pub fn with_permissions(
         options: CodemodeOptions,
-        host: HostApi,
+        host: Arc<Host>,
         permissions: ScriptPermissions,
-    ) -> Result<Arc<Self>, CodemodeError> {
-        Self::new_with_host_and_ui(options, host, permissions, UiState::new())
-    }
-
-    /// 构造 codemode 宿主，并注入缺失能力的运行时授权策略。
-    pub fn new_with_host_and_policy(
-        options: CodemodeOptions,
-        host: HostApi,
-        permissions: ScriptPermissions,
-        permission_policy: PermissionPolicy,
-    ) -> Result<Arc<Self>, CodemodeError> {
-        Self::new_with_host_and_ui_and_policy(
-            options,
-            host,
-            permissions,
-            UiState::new(),
-            permission_policy,
-        )
-    }
-
-    /// 构造 codemode 宿主，并注入共享 UI 状态。
-    pub fn new_with_host_and_ui(
-        options: CodemodeOptions,
-        host: HostApi,
-        permissions: ScriptPermissions,
-        ui: UiState,
-    ) -> Result<Arc<Self>, CodemodeError> {
-        Self::new_with_host_and_ui_and_policy(
-            options,
-            host,
-            permissions,
-            ui,
-            PermissionPolicy::unattended(),
-        )
-    }
-
-    /// 构造 codemode 宿主，并显式注入共享 UI 与运行时授权策略。
-    pub fn new_with_host_and_ui_and_policy(
-        options: CodemodeOptions,
-        host: HostApi,
-        permissions: ScriptPermissions,
-        ui: UiState,
-        permission_policy: PermissionPolicy,
     ) -> Result<Arc<Self>, CodemodeError> {
         let exec = Arc::new(ExecService::new(
             &options.coreutils_wasm,
@@ -362,12 +312,8 @@ impl CodemodeHost {
             exec,
             host,
             permissions,
-            permission_policy: Mutex::new(permission_policy),
-            hook_registry: Mutex::new(None),
             current_source: Mutex::new(None),
             script_tools: Mutex::new(BTreeSet::new()),
-            state: Mutex::new(BTreeMap::new()),
-            ui,
             this: Mutex::new(Weak::new()),
         });
 
@@ -595,24 +541,6 @@ impl CodemodeHost {
         Ok(host)
     }
 
-    /// 替换运行时权限策略，用于持久化 [`ScriptPermissions`] 中未声明的能力。
-    pub fn set_permission_policy(&self, permission_policy: PermissionPolicy) {
-        *self
-            .backend
-            .permission_policy
-            .lock()
-            .expect("codemode permission policy poisoned") = permission_policy;
-    }
-
-    /// 接入 JavaScript `on(...)` 注册所使用的会话 Hook 注册表。
-    pub fn set_hook_registry(&self, hook_registry: Arc<ScriptHookRegistry>) {
-        *self
-            .backend
-            .hook_registry
-            .lock()
-            .expect("codemode hook registry poisoned") = Some(hook_registry);
-    }
-
     /// 会话根目录。
     #[must_use]
     pub fn session_root(&self) -> &Path {
@@ -627,14 +555,14 @@ impl CodemodeHost {
 
     /// 宿主工具表（脚本注册的工具也会写回这里）。
     #[must_use]
-    pub fn host_api(&self) -> &HostApi {
-        &self.backend.host
+    pub fn host_api(&self) -> &tower_agent_plugin_sdk::HostApi {
+        self.backend.host.host_api()
     }
 
     /// 共享 UI 状态（脚本 UI 贡献写在这里）。
     #[must_use]
     pub fn ui_state(&self) -> UiState {
-        self.backend.ui.clone()
+        self.backend.host.ui()
     }
 
     /// 跑一段 JS，返回脚本的 `return` 值（JSON）、`console.log` 收集与命令流水。
@@ -733,9 +661,7 @@ impl CodemodeHost {
 
 impl Drop for CodemodeHost {
     fn drop(&mut self) {
-        if let Ok(registry) = self.backend.hook_registry.lock()
-            && let Some(registry) = registry.as_ref()
-        {
+        if let Some(registry) = self.backend.host.hook_registry() {
             registry.unregister_owner("js:codemode");
         }
     }
@@ -743,22 +669,8 @@ impl Drop for CodemodeHost {
 
 impl HostBackend {
     fn authorize(&self, capability: Capability) -> Result<(), String> {
-        if self.permissions.allows(capability) {
-            return Ok(());
-        }
-        let capability_id = CapabilityId::new("codemode", "javascript");
-        let permission = Permission::new(capability.as_str());
-        self.permission_policy
-            .lock()
-            .expect("codemode permission policy poisoned")
-            .check(&capability_id, &[permission])
-            .map_err(|_| {
-                let error = CapabilityError::Unauthorized { capability };
-                format!(
-                    "{} for codemode JavaScript; permission was not granted",
-                    capability_error_text(&error)
-                )
-            })
+        self.host
+            .authorize_with("javascript", &self.permissions, capability)
     }
 
     async fn tool_call(&self, name: &str, args_json: &str) -> Result<String, String> {
@@ -779,6 +691,7 @@ impl HostBackend {
         });
         let mut stream = self
             .host
+            .host_api()
             .call_tool(name, request)
             .await
             .map_err(|error| error.to_string())?;
@@ -796,12 +709,12 @@ impl HostBackend {
 
     fn tool_list(&self) -> Result<Vec<WireToolDescriptor>, String> {
         self.authorize(Capability::Tools)?;
-        let mut names = self.host.capabilities();
+        let mut names = self.host.host_api().capabilities();
         names.sort();
         Ok(names
             .into_iter()
             .map(|name| {
-                let tool = self.host.tool(&name);
+                let tool = self.host.host_api().tool(&name);
                 let description = tool
                     .as_ref()
                     .map(|tool| tool.tool_description().to_owned())
@@ -858,7 +771,8 @@ impl HostBackend {
             .script_tools
             .lock()
             .expect("codemode script tools poisoned");
-        if !registered.contains(&registration.name) && self.host.tool(&registration.name).is_some()
+        if !registered.contains(&registration.name)
+            && self.host.host_api().tool(&registration.name).is_some()
         {
             return Err(format!(
                 "tool `{}` already exists and is not owned by a script",
@@ -881,7 +795,7 @@ impl HostBackend {
         if let Some(schema) = output_schema {
             tool = tool.output_schema(schema);
         }
-        self.host.register_tool(tool);
+        self.host.host_api().register_tool(tool);
         registered.insert(registration.name);
         Ok(true)
     }
@@ -896,7 +810,7 @@ impl HostBackend {
         if !owned {
             return Ok(false);
         }
-        self.host.remove_tool(name);
+        self.host.host_api().remove_tool(name);
         Ok(true)
     }
 
@@ -921,10 +835,8 @@ impl HostBackend {
             .clone()
             .ok_or_else(|| "on(...) must run inside a codemode script".to_owned())?;
         let registry = self
-            .hook_registry
-            .lock()
-            .expect("codemode hook registry poisoned")
-            .clone()
+            .host
+            .hook_registry()
             .ok_or_else(|| "script hook registry is not configured by the host".to_owned())?;
         registry.register(
             "js:codemode",
@@ -944,22 +856,21 @@ impl HostBackend {
 
     fn state_get(&self, key: &str) -> Result<Option<String>, String> {
         self.authorize(Capability::State)?;
-        self.state
-            .lock()
-            .expect("codemode state poisoned")
-            .get(key)
-            .map(|value| serde_json::to_string(value).map_err(|error| error.to_string()))
-            .transpose()
+        let value = self.host.state_get(key);
+        if value.is_null() {
+            Ok(None)
+        } else {
+            serde_json::to_string(&value)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        }
     }
 
     fn state_set(&self, key: &str, value_json: &str) -> Result<bool, String> {
         self.authorize(Capability::State)?;
         let value = serde_json::from_str(value_json)
             .map_err(|error| format!("invalid state value: {error}"))?;
-        self.state
-            .lock()
-            .expect("codemode state poisoned")
-            .insert(key.to_owned(), value);
+        self.host.state_set(key, value);
         Ok(true)
     }
 
@@ -981,7 +892,7 @@ impl HostBackend {
             .get("text")
             .and_then(Value::as_str)
             .ok_or("ui_status requires text")?;
-        self.ui.set_status(StatusSegment {
+        self.host.ui().set_status(StatusSegment {
             id: id.to_owned(),
             text: text.to_owned(),
             color: value
@@ -1025,7 +936,7 @@ impl HostBackend {
             .get("height")
             .and_then(Value::as_u64)
             .and_then(|value| u16::try_from(value).ok());
-        self.ui.set_panel(panel);
+        self.host.ui().set_panel(panel);
         Ok(true)
     }
 
@@ -1033,10 +944,10 @@ impl HostBackend {
         self.authorize(Capability::Ui)?;
         match id {
             Some(id) => {
-                self.ui.remove_panel(id);
-                self.ui.remove_status(id);
+                self.host.ui().remove_panel(id);
+                self.host.ui().remove_status(id);
             }
-            None => self.ui.clear(),
+            None => self.host.ui().clear(),
         }
         Ok(true)
     }
@@ -1045,14 +956,11 @@ impl HostBackend {
         self.authorize(Capability::Ui)?;
         let value: Value = serde_json::from_str(lines_json)
             .map_err(|error| format!("invalid UI renderer: {error}"))?;
-        self.ui
+        self.host
+            .ui()
             .set_tool_renderer(tool, ToolRenderer::new(json_string_lines(&value)?));
         Ok(true)
     }
-}
-
-fn capability_error_text(error: &CapabilityError) -> String {
-    serde_json::to_string(error).unwrap_or_else(|_| error.to_string())
 }
 
 #[derive(Clone)]

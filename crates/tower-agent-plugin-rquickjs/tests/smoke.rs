@@ -4,16 +4,23 @@
 //! - 直接驱动 [`CodemodeHost`]（走 `on_big_stack`：wasmtime 同步执行用调用方线程的栈）；
 //! - 走 [`CodemodeTool`]（工具自带大栈 worker 线程，所以普通测试线程上跑就行——这正是工具层的价值）。
 
-use std::{path::Path, pin::Pin, sync::Arc};
+use std::{pin::Pin, sync::Arc};
 
 use futures_util::StreamExt;
 use tower::ServiceExt;
-use tower_agent_core::{AgentToolResult, ToolCallRequest};
+use tower_agent_core::{AgentToolResult, ToolCallRequest, UiState};
+use tower_agent_host::Host;
 use tower_agent_plugin_rquickjs::{
     COMMANDS, CodemodeError, CodemodeHost, CodemodeOptions, CodemodeTool, Mount, TOOL_NAME,
     tool_parameters,
 };
+use tower_agent_plugin_sdk::PluginRegistry;
 use tower_agent_provider::{Arguments, ToolCall};
+
+/// 测试用宿主中心（工具表 / UI / Hook / 权限都在这里）。
+fn new_host() -> Arc<Host> {
+    Host::new(UiState::new(), PluginRegistry::new())
+}
 
 /// 在「栈够大」的线程上跑直接驱动 host 的测试体。
 ///
@@ -46,7 +53,7 @@ fn host_with_mounts(
     }
     let mut options = CodemodeOptions::embedded(dir.path());
     options.mounts = mounts.to_vec();
-    let host = CodemodeHost::new(options).expect("host");
+    let host = CodemodeHost::new(options, new_host()).expect("host");
     (dir, host)
 }
 
@@ -175,7 +182,9 @@ fn session_root_is_the_only_visible_tree() {
             .expect("run");
         assert_eq!(out.value.as_deref(), Some(r#"["inside.txt"]"#));
         assert_eq!(host.session_root(), dir.path());
-        assert!(Path::new("/etc").exists()); // 宿主当然看得到，guest 看不到（下面断言）
+        // 宿主当然看得到（Unix 才有 `/etc`），guest 看不到（下面断言）。
+        #[cfg(unix)]
+        assert!(std::path::Path::new("/etc").exists());
 
         let out = host
             .run(
@@ -212,7 +221,7 @@ fn tool_streams_command_progress_then_final_result() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio");
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("nums.txt"), "3\n1\n2\n").expect("fixture");
-    let tool = CodemodeTool::new(CodemodeOptions::embedded(dir.path())).expect("tool");
+    let tool = CodemodeTool::new(CodemodeOptions::embedded(dir.path()), new_host()).expect("tool");
 
     let items = runtime.block_on(collect_tool_call(
         tool,
@@ -273,7 +282,7 @@ fn tool_streams_command_progress_then_final_result() {
 fn tool_rejects_bad_arguments_and_script_errors() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio");
     let dir = tempfile::tempdir().expect("tempdir");
-    let tool = CodemodeTool::new(CodemodeOptions::embedded(dir.path())).expect("tool");
+    let tool = CodemodeTool::new(CodemodeOptions::embedded(dir.path()), new_host()).expect("tool");
 
     // 缺 `code`：直接给出错误结果，不进沙箱。
     let items = runtime.block_on(collect_tool_call(tool.clone(), serde_json::Map::new()));
@@ -445,7 +454,7 @@ fn workspace_default_layout_reads_workspace_and_writes_only_in_session() {
     let workspace = tempfile::tempdir().expect("workspace");
     std::fs::write(workspace.path().join("seed.txt"), "seed\n").expect("fixture");
 
-    let tool = CodemodeTool::for_workspace(workspace.path()).expect("tool");
+    let tool = CodemodeTool::for_workspace(workspace.path(), new_host()).expect("tool");
     let session_root = tool.session_root().expect("session root").to_path_buf();
     assert!(session_root.exists());
 

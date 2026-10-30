@@ -6,14 +6,26 @@ use std::sync::{
 };
 
 use futures_util::StreamExt as _;
-use tower_agent_core::{AgentTool, ToolCallRequest};
+use tower_agent_core::{AgentTool, ToolCallRequest, UiState};
+use tower_agent_host::Host;
 use tower_agent_plugin_rquickjs::{CodemodeHost, CodemodeOptions, Mount};
+use tower_agent_plugin_sdk::PluginRegistry;
 use tower_agent_plugin_sdk::codemode::{ScriptHookEvent, ScriptHookRegistry, ScriptPermissions};
 use tower_agent_plugin_sdk::{
-    CapabilityId, HostApi, Permission, PermissionDecision, PermissionPolicy, PermissionPrompter,
+    CapabilityId, Permission, PermissionDecision, PermissionPolicy, PermissionPrompter,
 };
 use tower_agent_plugin_tools::create_read_tool;
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
+
+fn host() -> Arc<Host> {
+    Host::new(UiState::new(), PluginRegistry::new())
+}
+
+fn host_with(tool: AgentTool) -> Arc<Host> {
+    let host = host();
+    host.host_api().register_tool(tool);
+    host
+}
 
 struct AllowOncePrompter {
     calls: AtomicUsize,
@@ -56,11 +68,11 @@ async fn js_tool_call_reads_a_host_tool() {
         "hello from the host read tool",
     )
     .expect("write note");
-    let host = HostApi::from_tools([create_read_tool(workspace.path())]);
+    let host = host_with(create_read_tool(workspace.path()));
     let session = tempfile::tempdir().expect("session");
     let options = CodemodeOptions::embedded(session.path())
         .mount(Mount::read_only(workspace.path(), "/work"));
-    let codemode = CodemodeHost::new_with_host(options, host, ScriptPermissions::default())
+    let codemode = CodemodeHost::with_permissions(options, host, ScriptPermissions::default())
         .expect("codemode host");
 
     let note = workspace.path().join("note.txt");
@@ -81,9 +93,9 @@ async fn js_tool_call_reads_a_host_tool() {
 #[tokio::test]
 async fn js_registered_tool_is_available_in_the_next_round() {
     let session = tempfile::tempdir().expect("session");
-    let codemode = CodemodeHost::new_with_host(
+    let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path()),
-        HostApi::from_tools(Vec::<AgentTool>::new()),
+        host(),
         ScriptPermissions::default(),
     )
     .expect("codemode host");
@@ -120,9 +132,10 @@ tool_register(
 #[tokio::test]
 async fn js_tool_permissions_are_enforced() {
     let session = tempfile::tempdir().expect("session");
-    let codemode = CodemodeHost::new_with_host(
+    let permission_host = host();
+    let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path()),
-        HostApi::from_tools(Vec::<AgentTool>::new()),
+        Arc::clone(&permission_host),
         ScriptPermissions {
             tools: false,
             ..ScriptPermissions::default()
@@ -143,7 +156,7 @@ async fn js_tool_permissions_are_enforced() {
     let prompter = Arc::new(AllowOncePrompter {
         calls: AtomicUsize::new(0),
     });
-    codemode.set_permission_policy(PermissionPolicy::prompting(prompter.clone()));
+    permission_host.set_permission_policy(PermissionPolicy::prompting(prompter.clone()));
     codemode
         .run_async("return await tool_list();", None)
         .await
@@ -151,9 +164,9 @@ async fn js_tool_permissions_are_enforced() {
     assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
 
     let session = tempfile::tempdir().expect("session");
-    let codemode = CodemodeHost::new_with_host(
+    let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path()),
-        HostApi::from_tools(Vec::<AgentTool>::new()),
+        host(),
         ScriptPermissions {
             register_tools: false,
             ..ScriptPermissions::default()
@@ -182,13 +195,14 @@ tool_register("greet_js", "greet", "", { type: "object" });
 async fn js_script_can_register_and_unregister_tool_hooks() {
     let session = tempfile::tempdir().expect("session");
     let registry = Arc::new(ScriptHookRegistry::new());
-    let codemode = CodemodeHost::new_with_host(
+    let hook_host = host();
+    hook_host.set_hook_registry(Arc::clone(&registry));
+    let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path()),
-        HostApi::from_tools(Vec::<AgentTool>::new()),
+        hook_host,
         ScriptPermissions::default(),
     )
     .expect("codemode host");
-    codemode.set_hook_registry(Arc::clone(&registry));
     codemode
         .run_async(
             r#"
@@ -224,16 +238,17 @@ on("tool_call", "guard");
 async fn js_hook_registration_requires_permission() {
     let session = tempfile::tempdir().expect("session");
     let registry = Arc::new(ScriptHookRegistry::new());
-    let codemode = CodemodeHost::new_with_host(
+    let hook_host = host();
+    hook_host.set_hook_registry(registry);
+    let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path()),
-        HostApi::from_tools(Vec::<AgentTool>::new()),
+        hook_host,
         ScriptPermissions {
             hooks: false,
             ..ScriptPermissions::default()
         },
     )
     .expect("codemode host");
-    codemode.set_hook_registry(registry);
     let error = codemode
         .run_async(
             r#"

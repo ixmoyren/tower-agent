@@ -15,13 +15,14 @@ use std::{
 
 use futures_core::Stream;
 use futures_util::future::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
-use tower::{Service, util::BoxCloneService};
+use tower::{util::BoxCloneService, Service};
 use tower_agent_core::{AgentError, AgentTool, AgentToolResult, ToolCallRequest, ToolResultStream};
+use tower_agent_plugin_host::Host;
+use tower_agent_plugin_sdk::codemode::{ScriptPermissions, SessionRoot};
 
 use crate::{CodemodeError, CodemodeHost, CodemodeOptions};
-use tower_agent_plugin_sdk::codemode::SessionRoot;
 
 /// 暴露给 agent 的工具名。
 pub const TOOL_NAME: &str = "codemode";
@@ -115,46 +116,16 @@ pub struct CodemodeTool {
 }
 
 impl CodemodeTool {
-    /// 起一条专用 worker 线程并在其上编译两个组件；返回时组件已编译好（避免第一次调用慢启动）。
-    pub fn new(options: CodemodeOptions) -> Result<Self, CodemodeError> {
-        Self::new_with_host(
-            options,
-            tower_agent_plugin_sdk::HostApi::from_tools(Vec::<AgentTool>::new()),
-            tower_agent_plugin_sdk::codemode::ScriptPermissions::default(),
-        )
+    /// 起一条专用 worker 线程并在其上编译两个组件；返回时组件已编译好。
+    pub fn new(options: CodemodeOptions, host: Arc<Host>) -> Result<Self, CodemodeError> {
+        Self::with_permissions(options, host, ScriptPermissions::default())
     }
 
-    /// 起 worker，并把宿主工具表与脚本权限交给 codemode 宿主。
-    pub fn new_with_host(
+    /// 起 worker，并注入脚本权限；宿主能力（工具表 / UI / Hook / 权限策略）来自 [`Host`]。
+    pub fn with_permissions(
         options: CodemodeOptions,
-        host: tower_agent_plugin_sdk::HostApi,
-        permissions: tower_agent_plugin_sdk::codemode::ScriptPermissions,
-    ) -> Result<Self, CodemodeError> {
-        Self::new_with_host_and_policy(
-            options,
-            host,
-            permissions,
-            tower_agent_plugin_sdk::PermissionPolicy::unattended(),
-        )
-    }
-
-    /// 起 worker，并注入缺失能力使用的运行时授权策略。
-    pub fn new_with_host_and_policy(
-        options: CodemodeOptions,
-        host: tower_agent_plugin_sdk::HostApi,
-        permissions: tower_agent_plugin_sdk::codemode::ScriptPermissions,
-        permission_policy: tower_agent_plugin_sdk::PermissionPolicy,
-    ) -> Result<Self, CodemodeError> {
-        Self::new_with_host_policy_and_hooks(options, host, permissions, permission_policy, None)
-    }
-
-    /// 起 worker，并注入运行时授权策略与共享脚本 hook 注册表。
-    pub fn new_with_host_policy_and_hooks(
-        options: CodemodeOptions,
-        host: tower_agent_plugin_sdk::HostApi,
-        permissions: tower_agent_plugin_sdk::codemode::ScriptPermissions,
-        permission_policy: tower_agent_plugin_sdk::PermissionPolicy,
-        hook_registry: Option<Arc<tower_agent_plugin_sdk::codemode::ScriptHookRegistry>>,
+        host: Arc<Host>,
+        permissions: ScriptPermissions,
     ) -> Result<Self, CodemodeError> {
         let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -163,16 +134,8 @@ impl CodemodeTool {
             .name("codemode".to_owned())
             .stack_size(WORKER_STACK)
             .spawn(move || {
-                let host = match CodemodeHost::new_with_host_and_policy(
-                    options,
-                    host,
-                    permissions,
-                    permission_policy,
-                ) {
+                let host = match CodemodeHost::with_permissions(options, host, permissions) {
                     Ok(host) => {
-                        if let Some(registry) = hook_registry {
-                            host.set_hook_registry(registry);
-                        }
                         let _ = ready_tx.send(Ok(()));
                         host
                     }
@@ -216,12 +179,15 @@ impl CodemodeTool {
     ///
     /// 也就是「模型能读工作区、但改不到工作区」；要写就写会话根，而会话根随工具销毁即删
     /// （对应 Q10「阶段一会话即焚」）。
-    pub fn for_workspace(workspace: impl AsRef<std::path::Path>) -> Result<Self, CodemodeError> {
+    pub fn for_workspace(
+        workspace: impl AsRef<std::path::Path>,
+        host: Arc<Host>,
+    ) -> Result<Self, CodemodeError> {
         let session = tempfile::tempdir()
             .map_err(|error| CodemodeError::Worker(format!("建会话根失败：{error}")))?;
         let options = CodemodeOptions::embedded(session.path())
             .mount(crate::Mount::read_only(workspace.as_ref(), "/work"));
-        let mut tool = Self::new(options)?;
+        let mut tool = Self::new(options, host)?;
         tool.session = Some(Arc::new(session));
         Ok(tool)
     }
@@ -239,6 +205,7 @@ impl CodemodeTool {
     pub fn with_session_root(
         workspace: impl AsRef<std::path::Path>,
         dir: impl AsRef<std::path::Path>,
+        host: Arc<Host>,
     ) -> Result<Self, CodemodeError> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir).map_err(|error| {
@@ -247,10 +214,10 @@ impl CodemodeTool {
         let options = CodemodeOptions::embedded(dir.to_path_buf())
             .mount(crate::Mount::read_only(workspace.as_ref(), "/work"));
         // 会话根由调用方持有（它不是临时目录），所以这里不设 `session`。
-        Self::new(options)
+        Self::new(options, host)
     }
 
-    /// 完整版：指定会话根形态与额外挂载。
+    /// 完整版：指定会话根形态、额外挂载、宿主能力与脚本权限。
     ///
     /// 默认布局始终包含「工作区只读挂到 `/work`」；`session` 决定会话根是**临时**（即焚）
     /// 还是**持久**（跨进程复用），`mounts` 追加更多挂载。
@@ -258,63 +225,8 @@ impl CodemodeTool {
         workspace: impl AsRef<std::path::Path>,
         session: SessionRoot,
         mounts: &[crate::Mount],
-    ) -> Result<Self, CodemodeError> {
-        Self::for_workspace_with_host(
-            workspace,
-            session,
-            mounts,
-            tower_agent_plugin_sdk::HostApi::from_tools(Vec::<AgentTool>::new()),
-            tower_agent_plugin_sdk::codemode::ScriptPermissions::default(),
-        )
-    }
-
-    /// 完整版：在 [`Self::for_workspace_with`] 基础上注入宿主工具与权限。
-    pub fn for_workspace_with_host(
-        workspace: impl AsRef<std::path::Path>,
-        session: SessionRoot,
-        mounts: &[crate::Mount],
-        host: tower_agent_plugin_sdk::HostApi,
-        permissions: tower_agent_plugin_sdk::codemode::ScriptPermissions,
-    ) -> Result<Self, CodemodeError> {
-        Self::for_workspace_with_host_and_policy(
-            workspace,
-            session,
-            mounts,
-            host,
-            permissions,
-            tower_agent_plugin_sdk::PermissionPolicy::unattended(),
-        )
-    }
-
-    /// 完整版：注入宿主工具、脚本权限与运行时授权策略。
-    pub fn for_workspace_with_host_and_policy(
-        workspace: impl AsRef<std::path::Path>,
-        session: SessionRoot,
-        mounts: &[crate::Mount],
-        host: tower_agent_plugin_sdk::HostApi,
-        permissions: tower_agent_plugin_sdk::codemode::ScriptPermissions,
-        permission_policy: tower_agent_plugin_sdk::PermissionPolicy,
-    ) -> Result<Self, CodemodeError> {
-        Self::for_workspace_with_host_policy_and_hooks(
-            workspace,
-            session,
-            mounts,
-            host,
-            permissions,
-            permission_policy,
-            None,
-        )
-    }
-
-    /// 完整版：注入宿主工具、权限策略与共享脚本 hook 注册表。
-    pub fn for_workspace_with_host_policy_and_hooks(
-        workspace: impl AsRef<std::path::Path>,
-        session: SessionRoot,
-        mounts: &[crate::Mount],
-        host: tower_agent_plugin_sdk::HostApi,
-        permissions: tower_agent_plugin_sdk::codemode::ScriptPermissions,
-        permission_policy: tower_agent_plugin_sdk::PermissionPolicy,
-        hook_registry: Option<Arc<tower_agent_plugin_sdk::codemode::ScriptHookRegistry>>,
+        host: Arc<Host>,
+        permissions: ScriptPermissions,
     ) -> Result<Self, CodemodeError> {
         let (root, temp) = match session {
             SessionRoot::Ephemeral => {
@@ -332,13 +244,7 @@ impl CodemodeTool {
         let mut options = CodemodeOptions::embedded(root)
             .mount(crate::Mount::read_only(workspace.as_ref(), "/work"));
         options.mounts.extend(mounts.iter().cloned());
-        let mut tool = Self::new_with_host_policy_and_hooks(
-            options,
-            host,
-            permissions,
-            permission_policy,
-            hook_registry,
-        )?;
+        let mut tool = Self::with_permissions(options, host, permissions)?;
         tool.session = temp;
         Ok(tool)
     }
@@ -358,9 +264,9 @@ impl CodemodeTool {
     }
 }
 
-/// 用给定选项构造 codemode 的 [`AgentTool`]。
-pub fn tool(options: CodemodeOptions) -> Result<AgentTool, CodemodeError> {
-    Ok(CodemodeTool::new(options)?.into_agent_tool())
+/// 用给定选项与共享宿主构造 codemode 的 [`AgentTool`]。
+pub fn tool(options: CodemodeOptions, host: Arc<Host>) -> Result<AgentTool, CodemodeError> {
+    Ok(CodemodeTool::new(options, host)?.into_agent_tool())
 }
 
 impl Service<ToolCallRequest> for CodemodeTool {

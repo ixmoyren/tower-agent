@@ -35,11 +35,12 @@ mod wire;
 pub use host::{HostCall, MontyHost};
 pub use manager::{
     JIT_RUNTIME_PLUGIN, ModManager, ModOptions, ModPermissions, ModSummary, RESERVED_NAMES,
-    ScriptSummary, ScriptWriteOptions, ShadowedTool, is_reserved_name, jit_runtime_manifest,
+    ScriptSummary, ScriptWriteOptions, is_reserved_name, jit_runtime_manifest,
 };
 pub use plugin::MontyPlugin;
 pub use runtime::MontyRuntime;
 pub use tool::{ModTool, ToolSpec};
+pub use tower_agent_host::ShadowedTool;
 pub use tower_agent_plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
 pub use tower_agent_plugin_sdk::codemode::{
     Capability, CapabilityError, CapabilitySurface, ScriptLanguage, ScriptPermissions,

@@ -2,12 +2,18 @@
 
 use std::path::Path;
 
+use tower_agent_core::UiState;
+use tower_agent_host::Host;
 use tower_agent_plugin_rquickjs::{CodemodePlugin, SessionRoot};
-use tower_agent_plugin_sdk::{CapabilityId, PluginContext, StaticPlugin as _};
+use tower_agent_plugin_sdk::{CapabilityId, PluginContext, PluginRegistry, StaticPlugin as _};
+
+fn host() -> std::sync::Arc<Host> {
+    Host::new(UiState::new(), PluginRegistry::new())
+}
 
 #[test]
 fn manifest_claims_a_protected_codemode_capability() {
-    let plugin = CodemodePlugin::new(Path::new("."), SessionRoot::Ephemeral);
+    let plugin = CodemodePlugin::new(Path::new("."), SessionRoot::Ephemeral, host());
     let manifest = plugin.manifest();
     assert_eq!(manifest.name, "codemode");
     assert!(manifest.protected, "codemode 必须是受保护插件");
@@ -21,7 +27,7 @@ fn manifest_claims_a_protected_codemode_capability() {
 
 #[test]
 fn install_is_idempotent_and_registers_the_codemode_tool() {
-    let plugin = CodemodePlugin::new(Path::new("."), SessionRoot::Ephemeral);
+    let plugin = CodemodePlugin::new(Path::new("."), SessionRoot::Ephemeral, host());
 
     let mut first = PluginContext::new();
     plugin.install(&mut first).expect("first install");

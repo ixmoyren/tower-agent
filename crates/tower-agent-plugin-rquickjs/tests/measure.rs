@@ -6,7 +6,10 @@
 
 use std::time::Instant;
 
+use tower_agent_core::UiState;
+use tower_agent_host::Host;
 use tower_agent_plugin_rquickjs::{CodemodeHost, CodemodeOptions};
+use tower_agent_plugin_sdk::PluginRegistry;
 
 #[test]
 #[ignore = "手动跑：打印各组件的编译/实例化耗时"]
@@ -19,7 +22,11 @@ fn measure_component_costs() {
             std::fs::write(dir.path().join("f.txt"), "b\na\n").expect("fixture");
 
             let started = Instant::now();
-            let host = CodemodeHost::new(CodemodeOptions::embedded(dir.path())).expect("host");
+            let host = CodemodeHost::new(
+                CodemodeOptions::embedded(dir.path()),
+                Host::new(UiState::new(), PluginRegistry::new()),
+            )
+            .expect("host");
             println!(
                 "[构造] CodemodeHost::new（编译 coreutils 7.4 MB + guest 0.8 MB）: {:?}",
                 started.elapsed()
@@ -43,7 +50,11 @@ fn measure_component_costs() {
             println!("[热]   脚本 + 5 条命令: {:?}", started.elapsed());
 
             let started = Instant::now();
-            let second = CodemodeHost::new(CodemodeOptions::embedded(dir.path())).expect("host");
+            let second = CodemodeHost::new(
+                CodemodeOptions::embedded(dir.path()),
+                Host::new(UiState::new(), PluginRegistry::new()),
+            )
+            .expect("host");
             println!(
                 "[构造] 第二个 host（JIT 缓存应当命中）: {:?}",
                 started.elapsed()

@@ -253,8 +253,14 @@ mod tests {
     #[tokio::test]
     async fn executes_a_codemode_program_through_the_sdk_contract() {
         let root = tempfile::tempdir().expect("session root");
-        let host = CodemodeHost::new(crate::CodemodeOptions::embedded(root.path()))
-            .expect("codemode host");
+        let host = CodemodeHost::new(
+            crate::CodemodeOptions::embedded(root.path()),
+            tower_agent_host::Host::new(
+                tower_agent_core::UiState::new(),
+                tower_agent_plugin_sdk::PluginRegistry::new(),
+            ),
+        )
+        .expect("codemode host");
         let runtime = RquickjsRuntime::new(host);
         let result = runtime
             .execute_codemode(CodemodeRequest::new("javascript", "return 1 + 2;"))

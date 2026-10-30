@@ -47,8 +47,8 @@ pub struct Session {
     service: Mutex<BoxAgentService>,
     control: BoxAgentControl,
     cwd: PathBuf,
-    /// mods 未启用时的工具目录（内置工具）。
-    base_tools: Mutex<Vec<AgentTool>>,
+    /// 宿主能力中心：注册表、工具目录、UI、exec、权限、Hook 与动态插件都在这里。
+    host: Arc<tower_agent_plugin_host::Host>,
     /// monty JIT 运行时；解释器内嵌在 `tower-agent-plugin-monty` 中，默认启用。
     #[cfg(feature = "monty")]
     mods: Option<Arc<ModManager>>,
@@ -56,8 +56,6 @@ pub struct Session {
     tool_filter: Mutex<ToolFilter>,
     /// codemode 的进程级默认引擎（脚本元数据可覆盖）。
     codemode_engine: Mutex<ScriptLanguage>,
-    /// 两个 codemode 解释器共用的运行时权限策略。
-    permission_policy: PermissionPolicy,
     /// 两个 codemode 解释器共用的会话级脚本 Hook。
     script_hooks: Arc<ScriptHookRegistry>,
     /// 配置存储：`/login` `/model` `/thinking` 会把结果写回（对齐 pi 的 `auth.json` /
@@ -194,51 +192,25 @@ impl Session {
             ),
             None => tower_agent_plugin_sdk::codemode::SessionRoot::Ephemeral,
         };
-        #[cfg(feature = "monty")]
-        let exec_surface = self
-            .mods
-            .as_ref()
-            .map(|_| {
-                tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(
-                    root.clone(),
-                    parsed.clone(),
-                )
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-            })
-            .transpose()?;
-        let plugin = tower_agent_plugin_rquickjs::CodemodePlugin::new(workspace, root)
-            .with_mounts(parsed)
-            .with_permission_policy(self.permission_policy.clone())
-            .with_hook_registry(Arc::clone(&self.script_hooks));
+        let surface =
+            tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(root.clone(), parsed.clone())
+                .map_err(|error| error.to_string())?;
+        self.host.set_capability_surface(Arc::new(surface));
+        let plugin = tower_agent_plugin_rquickjs::CodemodePlugin::new(
+            workspace,
+            root,
+            Arc::clone(&self.host),
+        )
+        .with_mounts(parsed);
         self.install_static_plugin(Arc::new(plugin))?;
-        #[cfg(feature = "monty")]
-        if let Some(mods) = &self.mods
-            && let Some(surface) = exec_surface
-        {
-            mods.set_capability_surface(surface);
-        }
         Ok(())
     }
 
     /// 安装一个静态插件，并立即刷新 agent 可见工具。
     pub fn install_static_plugin(&self, plugin: Arc<dyn StaticPlugin>) -> Result<(), String> {
-        #[cfg(feature = "monty")]
-        if let Some(mods) = &self.mods {
-            mods.register_static_plugin(plugin)
-                .map_err(|error| error.to_string())?;
-            self.refresh_tools();
-            return Ok(());
-        }
-
-        let mut context = tower_agent_plugin::PluginContext::new();
-        plugin
-            .install(&mut context)
+        self.host
+            .register_static_plugin(plugin)
             .map_err(|error| error.to_string())?;
-        self.base_tools
-            .lock()
-            .expect("base tools poisoned")
-            .extend(context.tools().iter().cloned());
         self.refresh_tools();
         Ok(())
     }
@@ -316,24 +288,23 @@ impl Session {
          脚本模式规则：{script_mode_rules}\n{script_catalog}",
             tower_agent::tools::DEFAULT_TOOL_NAMES.join(", "),
         );
-        let base_tools = tower_agent::assembly::HostPlugins::new(&cwd)
-            .tools()
-            .expect("内置工具插件应可解析");
+        let host = tower_agent::assembly::HostPlugins::new(&cwd)
+            .host(UiState::new())
+            .expect("宿主插件应可装配");
+        let base_tools = host.tools();
         let script_hooks = Arc::new(ScriptHookRegistry::new());
+        host.set_hook_registry(Arc::clone(&script_hooks));
+        host.set_permission_policy(PermissionPolicy::unattended());
         #[cfg(not(feature = "monty"))]
         let _ = codemode_enabled;
         // mods（cc `mods` 模式）：LLM 生成 monty 代码当插件，可提供工具、改 UI。
-        // 内置静态插件与 JIT mod 共用一张注册表：工具目录来自「解析 + 安装」。
-        // monty 解释器随 `tower-agent-plugin-monty` 内嵌（CLI feature `monty`）。
+        // 静态、动态与 JIT 插件共用宿主中心的注册表：工具目录来自「解析 + 安装」。
         #[cfg(feature = "monty")]
         let mods = if codemode_enabled {
-            // 插件集合与 mods 宿主都来自组装层（含 wasmtime 等受保护宿主能力），
-            // 不在会话里硬编码。
-            match tower_agent::assembly::HostPlugins::new(&cwd).mods(UiState::new()) {
+            match tower_agent_plugin_monty::ModManager::with_host(Arc::clone(&host)) {
                 Ok(manager) => {
                     // 把工作目录只读挂到 /work，供 mod 读取项目文件；写操作被拒。
                     let _ = manager.mount_readonly("/work", &cwd);
-                    manager.set_hook_registry(Arc::clone(&script_hooks));
                     Some(manager)
                 }
                 Err(error) => {
@@ -371,12 +342,11 @@ impl Session {
             service: Mutex::new(service),
             control,
             cwd,
-            base_tools: Mutex::new(base_tools),
+            host,
             #[cfg(feature = "monty")]
             mods,
             tool_filter: Mutex::new(ToolFilter::default()),
             codemode_engine: Mutex::new(ScriptLanguage::JavaScript),
-            permission_policy: PermissionPolicy::unattended(),
             script_hooks,
             store: None,
             transcript: None,
@@ -431,15 +401,22 @@ impl Session {
     pub fn shutdown_plugins(&self) -> Vec<String> {
         self.abort();
         self.control.set_tools(Vec::new());
+        let mut errors = Vec::new();
         #[cfg(feature = "monty")]
         if let Some(mods) = &self.mods {
-            return mods
+            errors.extend(
+                mods.shutdown()
+                    .into_iter()
+                    .map(|failure| format!("plugin `{}`: {}", failure.plugin, failure.message)),
+            );
+        }
+        errors.extend(
+            self.host
                 .shutdown()
                 .into_iter()
-                .map(|failure| format!("plugin `{}`: {}", failure.plugin, failure.message))
-                .collect();
-        }
-        Vec::new()
+                .map(|failure| format!("plugin `{}`: {}", failure.plugin, failure.message)),
+        );
+        errors
     }
 
     /// 替换会话命令使用的 Provider 插件注册表。
@@ -475,12 +452,8 @@ impl Session {
 
     /// 接入两个 codemode 解释器共用的运行时权限策略。
     #[must_use]
-    pub fn with_permission_policy(mut self, permission_policy: PermissionPolicy) -> Self {
-        #[cfg(feature = "monty")]
-        if let Some(mods) = &self.mods {
-            mods.set_permission_policy(permission_policy.clone());
-        }
-        self.permission_policy = permission_policy;
+    pub fn with_permission_policy(self, permission_policy: PermissionPolicy) -> Self {
+        self.host.set_permission_policy(permission_policy);
         self
     }
 
@@ -587,17 +560,10 @@ impl Session {
         self.refresh_tools();
     }
 
-    /// mods 的共享 UI 状态（未启用 mods 时为 `None`）。
+    /// mods 的共享 UI 状态（宿主中心总是持有 UI，因此恒为 `Some`）。
     #[must_use]
     pub fn ui_state(&self) -> Option<UiState> {
-        #[cfg(feature = "monty")]
-        {
-            self.mods.as_ref().map(|mods| mods.ui())
-        }
-        #[cfg(not(feature = "monty"))]
-        {
-            None
-        }
+        Some(self.host.ui())
     }
 
     /// 后台预热 mods 沙箱（编译组件 + 预建实例）；在运行时内调用才生效。
@@ -629,31 +595,15 @@ impl Session {
     /// [`DynamicPluginLoad::shell_notice`]。
     #[allow(unsafe_code)] // 加载用户配置目录里的动态库，视作受信任。
     pub fn load_dynamic_plugins(&self) -> DynamicPluginLoad {
-        #[cfg(feature = "monty")]
-        {
-            let Some(mods) = &self.mods else {
-                return DynamicPluginLoad {
-                    loaded: Vec::new(),
-                    error: Some("动态插件加载需要统一插件注册表（`monty` feature）".to_owned()),
-                };
-            };
-            match unsafe { crate::dynamic_plugins::install_from_config_dir(mods) } {
-                Ok(loaded) => DynamicPluginLoad {
-                    loaded,
-                    error: None,
-                },
-                Err(error) => DynamicPluginLoad {
-                    loaded: Vec::new(),
-                    error: Some(format!("动态插件加载失败：{error}")),
-                },
-            }
-        }
-        #[cfg(not(feature = "monty"))]
-        {
-            DynamicPluginLoad {
+        match unsafe { self.host.install_from_config_dir() } {
+            Ok(loaded) => DynamicPluginLoad {
+                loaded,
+                error: None,
+            },
+            Err(error) => DynamicPluginLoad {
                 loaded: Vec::new(),
-                error: Some("动态插件加载需要统一插件注册表（缺少 `monty` feature）".to_owned()),
-            }
+                error: Some(format!("动态插件加载失败：{error}")),
+            },
         }
     }
 
@@ -662,13 +612,7 @@ impl Session {
     /// mod 在运行中 `tool_register` 之后，下一轮 turn 开始前会走到这里，因此新工具
     /// 会被 agent 看到。
     fn refresh_tools(&self) {
-        #[cfg(feature = "monty")]
-        let catalog = match &self.mods {
-            Some(mods) => mods.tools(),
-            None => self.base_tools.lock().expect("base tools poisoned").clone(),
-        };
-        #[cfg(not(feature = "monty"))]
-        let catalog = self.base_tools.lock().expect("base tools poisoned").clone();
+        let catalog = self.host.tools();
         let filter = self
             .tool_filter
             .lock()
@@ -1393,8 +1337,8 @@ mod tests {
 
     use std::{
         sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         },
         task::{Context, Poll},
     };
@@ -1402,7 +1346,7 @@ mod tests {
     use futures_util::{future::BoxFuture, stream};
     use tokio::sync::Semaphore;
     use tower::Service;
-    use tower_agent_plugin_providers::provider::faux::{FauxProvider, model};
+    use tower_agent_plugin_providers::provider::faux::{model, FauxProvider};
     use tower_agent_plugin_ui::CommandHost as _;
     use tower_agent_provider::{
         AssistantEventStream, AssistantMessage, AssistantMessageEvent, BoxStreamService,
@@ -1412,8 +1356,8 @@ mod tests {
     use tower_agent_plugin_sdk::codemode::storage::ScriptStore;
 
     use super::{
-        ConfigScope, DynamicPluginLoad, ScriptLanguage, Session, parse_thinking_level, run_print,
-        thinking_level_name,
+        parse_thinking_level, run_print, thinking_level_name, ConfigScope, DynamicPluginLoad, ScriptLanguage,
+        Session,
     };
 
     #[test]
@@ -1422,7 +1366,7 @@ mod tests {
         let notice = load.shell_notice().expect("missing shell warning");
         assert!(notice.contains("shell 工具暂不可用"));
         assert!(notice.contains("其他工具仍可正常使用"));
-        assert!(notice.contains("tower-agent/plugins"));
+        assert!(notice.contains("tower-agent/plugins") || notice.contains("tower-agent\\plugins"));
     }
 
     #[test]
@@ -1522,7 +1466,11 @@ mod tests {
             Arc::new(Compactor::new(CompactionSettings::default())),
             false,
         );
-        assert!(session.ui_state().is_none());
+        assert!(session.mods.is_none(), "monty 运行时应保持关闭");
+        assert!(
+            session.ui_state().is_some(),
+            "宿主中心始终持有 UI（与是否启用 monty 无关）"
+        );
     }
 
     /// 第一次调用会卡在闸门上的 provider；之后的调用立刻返回，用来观察 steer 行为。

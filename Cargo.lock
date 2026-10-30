@@ -5257,6 +5257,7 @@ dependencies = [
  "tower",
  "tower-agent-core",
  "tower-agent-plugin",
+ "tower-agent-plugin-host",
  "tower-agent-plugin-mcp",
  "tower-agent-plugin-monty",
  "tower-agent-plugin-providers",
@@ -5288,6 +5289,7 @@ dependencies = [
  "tower-agent",
  "tower-agent-core",
  "tower-agent-plugin",
+ "tower-agent-plugin-host",
  "tower-agent-plugin-monty",
  "tower-agent-plugin-providers",
  "tower-agent-plugin-rquickjs",
@@ -5333,6 +5335,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tower-agent-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "futures-util",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower-agent-core",
+ "tower-agent-plugin",
+ "tower-agent-plugin-sdk",
+ "tower-agent-provider",
+ "tower-agent-runtime",
+]
+
+[[package]]
 name = "tower-agent-plugin-mcp"
 version = "0.1.0"
 dependencies = [
@@ -5365,6 +5384,7 @@ dependencies = [
  "tokio",
  "tower",
  "tower-agent-core",
+ "tower-agent-plugin-host",
  "tower-agent-plugin-sdk",
  "tower-agent-provider",
  "tower-agent-runtime",
@@ -5399,6 +5419,7 @@ dependencies = [
  "tokio",
  "tower",
  "tower-agent-core",
+ "tower-agent-plugin-host",
  "tower-agent-plugin-sdk",
  "tower-agent-plugin-tools",
  "tower-agent-provider",
