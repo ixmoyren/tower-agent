@@ -618,6 +618,22 @@ impl JitHost {
             ));
         }
         self.services.ensure_not_protected(name)?;
+        let existing_interpreter = self
+            .loaded
+            .lock()
+            .expect("jit loaded poisoned")
+            .get(name)
+            .map(|loaded| loaded.interpreter.clone());
+        if let Some(existing) = existing_interpreter
+            && existing != interpreter
+        {
+            return Err(mod_error(
+                name,
+                format!(
+                    "JIT plugin `{name}` is loaded by `{existing}` and cannot be executed by `{interpreter}`"
+                ),
+            ));
+        }
         self.services.set_permissions(name, permissions);
         let reload = reload
             || self

@@ -2225,6 +2225,65 @@ tool_register("js_parity", "js_parity", "", { type: "object" });
         assert_eq!(text, "js:ok");
     }
 
+    #[cfg(all(feature = "monty", feature = "rquickjs"))]
+    #[tokio::test]
+    async fn monty_jit_plugin_cannot_run_on_rquickjs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+            .await
+            .expect("open in-memory");
+        let store = Arc::new(crate::store::CliStore::from_storage(
+            storage,
+            tokio::runtime::Handle::current(),
+        ));
+        let session = session(dir.path()).with_store(Arc::clone(&store));
+        session
+            .enable_codemode(dir.path(), None, &[])
+            .expect("enable JavaScript codemode");
+        let jit = session.jit.as_ref().expect("JIT host");
+        let monty = r#"
+tool_register("monty_only", "monty_only", "", {"type": "object"})
+
+def monty_only(args):
+    return "monty"
+"#;
+        jit.write_script(
+            "monty_only",
+            monty,
+            tower_agent_plugin_sdk::jit::JitScriptOptions {
+                language: Some(ScriptLanguage::Monty),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("write monty JIT plugin");
+
+        let error = jit
+            .write_script(
+                "monty_only",
+                "function monty_only() { return 'js'; }",
+                tower_agent_plugin_sdk::jit::JitScriptOptions {
+                    language: Some(ScriptLanguage::JavaScript),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("rquickjs must not take over a monty plugin");
+        assert!(
+            error.to_string().contains("cannot be executed by"),
+            "{error}"
+        );
+
+        let project = ConfigScope::from_working_dir(dir.path());
+        let record = store
+            .script_store()
+            .get_script(&project, "monty_only")
+            .await
+            .expect("read ScriptStore")
+            .expect("monty record remains");
+        assert_eq!(record.language, "monty");
+    }
+
     #[cfg(feature = "monty")]
     #[tokio::test]
     async fn codemode_export_import_restores_and_runs_scripts() {
