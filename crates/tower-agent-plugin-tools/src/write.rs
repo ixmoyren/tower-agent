@@ -53,6 +53,12 @@ impl WriteTool {
         }
     }
 
+    /// 该工具使用的文件修改队列（用于跨工具共享的测试/诊断）。
+    #[must_use]
+    pub fn queue(&self) -> &FileMutationQueue {
+        &self.queue
+    }
+
     /// 工具名（pi `write`）。
     pub const NAME: &'static str = "write";
 
@@ -120,6 +126,7 @@ impl Service<ToolCallRequest> for WriteTool {
                                 create_parent: true,
                                 overwrite: true,
                                 atomic: true,
+                                ..WriteOptions::default()
                             },
                         )
                         .await
@@ -155,6 +162,25 @@ pub fn create_write_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentToo
 /// 用已有工作区构造 `write` 服务。
 pub fn create_write_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
     let tool = WriteTool::from_workspace(workspace);
+    tower_agent_runtime::AgentTool::new(WriteTool::NAME, tool.layer(ToolNotFound))
+        .label(WriteTool::NAME)
+        .description(WriteTool::DESCRIPTION)
+        .parameters(WriteTool::parameters())
+}
+
+/// 用已有工作区与共享修改队列构造 `write` 服务。
+///
+/// 让 `edit` 与 `write` 串行化到同一文件上，避免 read-modify-write 丢更新。
+pub fn create_write_tool_with_queue(
+    workspace: Workspace,
+    queue: crate::FileMutationQueue,
+) -> tower_agent_runtime::AgentTool {
+    let tool = WriteTool::with_options(
+        workspace,
+        WriteToolOptions {
+            queue: Some(queue),
+        },
+    );
     tower_agent_runtime::AgentTool::new(WriteTool::NAME, tool.layer(ToolNotFound))
         .label(WriteTool::NAME)
         .description(WriteTool::DESCRIPTION)

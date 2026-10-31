@@ -155,11 +155,11 @@ impl JitRuntime for MontyRuntime {
 
     fn mount_readonly(
         &self,
-        virtual_path: &str,
+        _virtual_path: &str,
         host_path: &std::path::Path,
     ) -> Result<(), String> {
         self.manager
-            .mount_readonly(virtual_path, host_path)
+            .set_root(host_path)
             .map_err(|error| error.to_string())
     }
 

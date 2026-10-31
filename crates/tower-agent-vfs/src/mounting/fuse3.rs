@@ -1,7 +1,7 @@
 //! Unix FUSE3 adapter for [`MountFs`](super::MountFs).
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     num::NonZeroU32,
     path::PathBuf,
     sync::Arc,
@@ -9,18 +9,18 @@ use std::{
 };
 
 use fuse3::{
-    FileType, MountOptions as FuseMountOptions,
+    FileType, MountOptions as FuseMountOptions, SetAttr,
     path::{
         PathFilesystem, Request, Session,
         reply::{
             DirectoryEntry, FileAttr, ReplyAttr, ReplyCreated, ReplyData, ReplyDirectory,
-            ReplyEntry, ReplyInit, ReplyOpen, ReplyStatFs, ReplyWrite, SetAttr,
+            ReplyEntry, ReplyInit, ReplyOpen, ReplyStatFs, ReplyWrite,
         },
     },
 };
 use futures_util::stream;
 
-use super::{MountDirEntry, MountFileAttr, MountFs, MountHandle, MountOptions, OpenDalMountFs};
+use super::{MountFileAttr, MountFs, MountHandle, MountOptions, OpenDalMountFs};
 use crate::{VfsError, VfsKind, VfsPath};
 
 const TTL: Duration = Duration::from_secs(1);
@@ -32,9 +32,7 @@ pub async fn mount(
     options: MountOptions,
     mountpoint: Option<PathBuf>,
 ) -> Result<MountHandle, VfsError> {
-    let mountpoint = mountpoint.unwrap_or_else(default_mountpoint);
-    std::fs::create_dir_all(&mountpoint)
-        .map_err(|error| VfsError::Backend(format!("mountpoint: {error}")))?;
+    let (mountpoint, owned_mountpoint) = prepare_mountpoint(mountpoint)?;
 
     let fs = OpenDalMountFs::new(workspace, options.clone());
     let adapter = Fuse3Adapter { fs };
@@ -42,10 +40,15 @@ pub async fn mount(
     fuse_options.fs_name("tower-agent-vfs");
     fuse_options.read_only(options.read_only);
 
-    let handle = Session::new(fuse_options)
-        .mount(adapter, &mountpoint)
-        .await
-        .map_err(|error| VfsError::Backend(format!("fuse mount: {error}")))?;
+    let handle = match Session::new(fuse_options).mount(adapter, &mountpoint).await {
+        Ok(handle) => handle,
+        Err(error) => {
+            if owned_mountpoint {
+                let _ = std::fs::remove_dir(&mountpoint);
+            }
+            return Err(VfsError::Backend(format!("fuse mount: {error}")));
+        }
+    };
 
     let task_mountpoint = mountpoint.clone();
     tokio::spawn(async move {
@@ -55,12 +58,51 @@ pub async fn mount(
 
     let unmount_point = mountpoint.clone();
     Ok(MountHandle::new(mountpoint, move || {
-        let _ = std::process::Command::new("fusermount3")
+        match std::process::Command::new("fusermount3")
             .arg("-u")
             .arg(&unmount_point)
-            .status();
-        let _ = std::fs::remove_dir_all(&unmount_point);
+            .status()
+        {
+            Ok(status) if status.success() => {
+                // 只清理库自己创建的目录，且只在卸载成功后、目录为空时删除。
+                // 绝不能递归删除：调用方传入的目录可能包含用户数据；卸载失败时
+                // 目录仍然是挂载点，递归删除会穿透到工作区。
+                if owned_mountpoint {
+                    let _ = std::fs::remove_dir(&unmount_point);
+                }
+            }
+            Ok(status) => {
+                eprintln!(
+                    "tower-agent-vfs: 卸载 FUSE {unmount_point:?} 失败（{status}）；保留挂载点"
+                );
+            }
+            Err(error) => {
+                eprintln!(
+                    "tower-agent-vfs: 无法执行 fusermount3 卸载 {unmount_point:?}：{error}；保留挂载点"
+                );
+            }
+        }
     }))
+}
+
+/// 返回挂载点，以及该目录是否由本库创建。
+///
+/// 只有本库创建的目录才允许在卸载成功后删除；调用方传入的路径即使为空也
+/// 保持原样，避免误删用户目录。
+fn prepare_mountpoint(mountpoint: Option<PathBuf>) -> Result<(PathBuf, bool), VfsError> {
+    let path = mountpoint.unwrap_or_else(default_mountpoint);
+    if path.exists() {
+        if !path.is_dir() {
+            return Err(VfsError::Backend(format!(
+                "mountpoint {} is not a directory",
+                path.display()
+            )));
+        }
+        return Ok((path, false));
+    }
+    std::fs::create_dir_all(&path)
+        .map_err(|error| VfsError::Backend(format!("mountpoint {}: {error}", path.display())))?;
+    Ok((path, true))
 }
 
 fn default_mountpoint() -> PathBuf {
@@ -74,7 +116,12 @@ struct Fuse3Adapter {
 }
 
 fn path_from_os(path: &OsStr) -> Result<VfsPath, fuse3::Errno> {
-    VfsPath::parse(&path.to_string_lossy()).map_err(|_| libc::ENOENT.into())
+    // 虚拟路径是 UTF-8 字符串；非 UTF-8 文件名不能被 `to_string_lossy`
+    // 静默映射（两个不同的非法名可能折叠到同一个路径，从而读写错文件）。
+    let Some(text) = path.to_str() else {
+        return Err(libc::EILSEQ.into());
+    };
+    VfsPath::parse(text).map_err(|_| libc::ENOENT.into())
 }
 
 fn kind_from_vfs(kind: VfsKind) -> FileType {
@@ -102,8 +149,8 @@ fn attr_from_vfs(attr: &MountFileAttr) -> FileAttr {
         kind: kind_from_vfs(attr.kind),
         perm: attr.mode as u16,
         nlink: 1,
-        uid: unsafe { libc::getuid() },
-        gid: unsafe { libc::getgid() },
+        uid: rustix::process::getuid().as_raw(),
+        gid: rustix::process::getgid().as_raw(),
         rdev: 0,
         #[cfg(target_os = "macos")]
         flags: 0,
@@ -111,10 +158,18 @@ fn attr_from_vfs(attr: &MountFileAttr) -> FileAttr {
     }
 }
 
+impl From<VfsError> for fuse3::Errno {
+    fn from(error: VfsError) -> Self {
+        io_error(error)
+    }
+}
+
 fn io_error(error: VfsError) -> fuse3::Errno {
     match error {
         VfsError::NotFound(_) => libc::ENOENT.into(),
         VfsError::PermissionDenied(_) | VfsError::ReadOnly(_) => libc::EACCES.into(),
+        VfsError::DirectoryNotEmpty(_) => libc::ENOTEMPTY.into(),
+        VfsError::ConditionNotMatch(_) => libc::EAGAIN.into(),
         VfsError::Unsupported { .. } => libc::EOPNOTSUPP.into(),
         VfsError::InvalidPath(_) => libc::EINVAL.into(),
         _ => libc::EIO.into(),
@@ -226,9 +281,10 @@ impl PathFilesystem for Fuse3Adapter {
         let read = flags & (libc::O_ACCMODE as u32) != libc::O_WRONLY as u32;
         let write = flags & (libc::O_ACCMODE as u32) != libc::O_RDONLY as u32;
         let truncate = flags & (libc::O_TRUNC as u32) != 0;
+        let create = flags & (libc::O_CREAT as u32) != 0;
         let fh = self
             .fs
-            .open(&path, read, write, truncate)
+            .open(&path, read, write, truncate, create)
             .await
             .map_err(io_error)?;
         Ok(ReplyOpen { fh, flags: 0 })
@@ -246,7 +302,7 @@ impl PathFilesystem for Fuse3Adapter {
         let path = parent.join(&name.to_string_lossy())?;
         let fh = self
             .fs
-            .open(&path, true, true, true)
+            .open(&path, true, true, true, true)
             .await
             .map_err(io_error)?;
         let attr = self.fs.getattr(&path).await.map_err(io_error)?;
@@ -268,7 +324,7 @@ impl PathFilesystem for Fuse3Adapter {
         size: u32,
     ) -> fuse3::Result<ReplyData> {
         let data = self.fs.read(fh, offset, size).await.map_err(io_error)?;
-        Ok(ReplyData { data })
+        Ok(ReplyData { data: data.into() })
     }
 
     async fn write(

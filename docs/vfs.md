@@ -1,6 +1,6 @@
 # 工作区虚拟文件系统（VFS）
 
-状态：**Phase 1 已落地**（`crates/tower-agent-vfs`）。工具、wasmtime、CLI/axum 的接入按下面的阶段继续。
+状态：**alpha（Phase 1 语义基本成型，仍在整改）**。设计审计与整改进度见 [`vfs-audit.md`](./vfs-audit.md)。工具、wasmtime、CLI/axum 的接入按下面的阶段继续。
 
 ## 目标
 
@@ -36,34 +36,59 @@ OpenDAL
 - `Workspace::local(cwd)`：OpenDAL `services::Fs`，root 为 cwd，`host_root()` 供物化 fast path。
 - `Workspace::memory()`：OpenDAL `services::Memory`。
 - `read` / `write` / `stat` / `list` / `create_dir` / `remove` / `rename` / `copy`。
-- `WriteOptions { create_parent, overwrite, atomic }`；写前配额检查。
+- `WriteOptions { create_parent, overwrite, atomic, if_match }`：
+  - `overwrite: false` 映射到 OpenDAL `if_not_exists(true)`，已存在则返回条件失败（默认仍是覆盖，保持历史行为）；
+  - `if_match` 走 OpenDAL `write_with().if_match(etag)`；
+  - `atomic: true` 在本地 `Fs` 上由 `atomic_write_dir`（工作区内的 `.tower-agent-atomic/`）保证先写临时文件再 rename；该目录对命名空间隐藏。
+- 配额按**当前占用**计算：覆盖成更短内容、删除都会回收；写入前做原子 reservation，并发写不会共同越限（进程内，不持久化）。可用 `Workspace::used_bytes()` 查询。
+- `VfsMetadata::last_modified` 是 OpenDAL 的 `Timestamp`（不再是字符串），挂载层直接取秒数作为 mtime。
 - `WorkspaceCapabilities`：从 `Operator::info().capability()` 读取 OpenDAL effective capability，再叠加挂载读写模式。
 - 单元测试：路径规范化、挂载最长前缀、Memory 往返、Fs 后端、只读拒绝。
 - **六个内置工具已切到 `Workspace`**：`read/write/edit/grep/find/ls` 的构造器接受 `Workspace`，保留 `create_*_tool(cwd)` 兼容包装。
 - `HostPlugins::new(cwd)` 现在构造本地 `Workspace`，`HostPlugins::with_workspace` 供自定义工作区接入。
 - **CLI 已接线**：`Session` 持有 `Workspace`；`--mount <dir>[:<guest>][:ro|rw]` 把额外宿主目录挂进工作区（缺省 guest 为 `/mnt/<name>`）；`Session::with_workspace_and_codemode` 是新的装配入口，`cwd` 只作为兼容/显示字段。
 - `ConfigScope` 在本地 Fs 工作区继续用规范化 cwd（兼容既有记录），纯虚拟工作区用 `WorkspaceId`。
-- **执行根抽象已落地**：`Workspace::execution_root()` 本地 Fs 返回 `Direct`；`MountFs` + `OpenDalMountFs` 已提供 path-based 挂载接口、随机写缓冲、truncate/readdir/statfs；`MountHandle` 管理卸载生命周期。
+- **执行根抽象已落地**：`Workspace::execution_root()` 只在「单根挂载 + 可写 + 该挂载的 `host_root` 与工作区根一致」时返回 `Direct`，否则返回 `Unsupported`；此时可用 `mount_execution_root()`（FUSE/WinFsp）或 `materialize_execution_root()`（临时目录，见下）。`MountFs` + `OpenDalMountFs` 提供 path-based 挂载接口、随机写缓冲、create/O_TRUNC、truncate/readdir/statfs；`MountHandle` 管理卸载生命周期。
 - **平台适配器（feature-gated）**：
   - `mount-unix` → `mount_unix(workspace, options, mountpoint)`，实现 `fuse3::path::PathFilesystem`
   - `mount-windows` → `mount_windows(workspace, options, mountpoint)`，实现 WinFsp `FileSystemContext`
   - 两者共用 `OpenDalMountFs`，因此 POSIX 语义只维护一份
   - Windows 构建使用 `vendor/winfsp-sys` 的预生成 bindings，不需要 libclang；运行时仍需安装 WinFsp
   - FUSE mount 需要 `/dev/fuse` 和 root（当前未启用 `unprivileged` feature）；WinFsp 需要已安装的驱动
-- **monty 文件权限已移出解释器**：`ModManager::mount_workspace` 只把执行根映射到 `/work`；`ScriptPermissions.fs` 对 monty 不再生效；wasmtime 仅负责 CPU/内存/trap 隔离。
+- **monty 文件权限已移出解释器，且已删除 `monty-fs`**：`ModManager` 只保存 `Workspace` 的执行根；`fs::handle_os_call` 直接映射 `OsFunctionCall` 到 `/work`，路径越界/`..` 由宿主拒绝；`ScriptPermissions.fs` 对 monty 不再生效；wasmtime 仅负责 CPU/内存/trap 隔离。
+- **能力降级**：`read_range` 在远端不支持 range 时整文件读取再切片；`rename` 跨挂载或后端不支持时退化为 copy + delete；`copy` 支持目录递归；`WriteOptions.if_match` 走 OpenDAL `write_with.if_match`。
+- **安全问题**：每个 `Mount` 可携带自己的 `host_root`；`read/read_range/stat/list/write/create_dir/remove/rename/copy/host_path` 全部经过同一个包含性检查（canonicalize 最近存在的祖先），拒绝符号链接逃出**该挂载**的宿主根。工作区根和每个挂载根都拒绝被修改/删除；`rename`/`copy` 拒绝自嵌套。
+- **挂载命名空间**：`stat`/`list` 合成挂载点及其祖先目录，隐藏被更深挂载 shadow 的根后端条目；`list` 可递归进入子挂载。存在额外挂载时 `host_path()` 返回 `None`，`find`/`grep` 因此走虚拟路径遍历，不会读到被遮挡的宿主内容。
+- **路径解析**：`Workspace::resolve` 把落在某个挂载 `host_root` 之下的宿主绝对路径映射回虚拟路径（最长匹配，嵌套挂载优先于根挂载）；普通绝对路径和相对路径仍按虚拟路径处理。
+- **挂载表生命周期**：`Workspace::mounts()` 列出挂载点，`Workspace::unmount(path)` 卸载；根挂载和仍有子挂载的挂载点会被拒绝，避免孤儿挂载。
+- **能力**：`WorkspaceCapabilities` 的 `rename`/`copy` 表示逻辑能力（fallback 已实现，可写时恒为 `true`），`native_rename`/`native_copy`/`write_if_not_exists` 反映后端原生支持；`tests/capabilities.rs` 逐项验证声明与实际行为一致。
+- **读-改-写**：`Workspace::modify(path, attempts, f)` 在进程内按路径互斥；后端支持 `write_with_if_match` 时再带 ETag 重试（`ConditionNotMatch`），冲突不会被静默覆盖。`edit` 工具已经改用它。
+- **权限位**：`VfsMetadata::mode` 在本地 `Fs` 上返回真实 POSIX 权限（含 exec 位），挂载层据此设置 FUSE/WinFsp 权限；对象存储为 `None`，回退 0o644/0o755。
+- **物化执行根**：`Workspace::materialize` 把任意工作区导出成宿主临时目录（`MaterializedWorkspace`，Drop 自动清理），`flush_back` 写回新增/修改的文件；`ExecutionRoot::Materialized` 与 `Workspace::materialize_execution_root` 让 shell / monty / wasmtime 在没有 FUSE 的平台上也能执行，本地安全单根工作区仍然直接 `Direct`。
+- **卸载**：`MountHandle` 的卸载放到独立线程并带超时（`DEFAULT_UNMOUNT_TIMEOUT`，可用 `with_timeout` 覆盖），`unmount_async` 供异步调用；超时后 Drop 不再阻塞，后台线程继续完成卸载。
+- **可观测性**：`tracing` 事件覆盖写/删/改名/复制/挂载/配额超限；`audit_sink` 提供结构化审计回调。
+- **审计**：`WorkspaceBuilder::audit_sink` 注入回调，`write`/`create_dir`/`remove`/`rename`/`copy`/`mount`/`unmount` 每次尝试（含被拒绝的越权尝试）都会产生 `VfsAuditEvent { operation, path, target }`。
+- **并发**：`edit` 与 `write` 插件共用同一个按文件的 `FileMutationQueue`，同一文件上的 read-modify-write 与整文件覆盖不会互相丢更新（跨进程/跨实例仍无锁）。
+- **VFS `.gitignore`**：`find` / `grep` 的非宿主分支会加载 Workspace 内的 `.gitignore`，使用 `ignore::gitignore` 匹配虚拟路径；深层规则优先，支持 `!` 取反。
 
 ## 未实现（后续阶段）
 
-1. **FUSE/WinFsp 执行面**：非本地后端（Memory/S3）需要把 Workspace 挂载成宿主路径，wasmtime/monty/brush 才能完整使用；本地 Fs 仍走 `Direct`。
-2. **monty 的 Workspace 执行根**：当前 `mount_workspace` 只接受 `host_root()`，FUSE 接通后改为 `execution_root()`；`ScriptPermissions.fs` 对 monty 已不再生效，权限由 Workspace/挂载层决定。
-3. **grep/find 的 VFS gitignore**：本地 Fs 仍走 `ignore` walker 保留 `.gitignore` 语义；纯 Memory/S3 分支走 `Workspace::list`，暂不解析 `.gitignore`。
-4. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
-5. **能力降级**：`rename` fallback copy+delete、`read_range` fallback、`if_match` 乐观并发。
-6. **安全**：Fs 后端的 symlink 逃逸检查；不可信租户建议 Memory/S3。
+1. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
+2. **FUSE/WinFsp 运行时验证**：适配器代码已接好并通过编译/单测；CI（`.github/workflows/ci.yml`）覆盖 Linux 的 `mount-unix` 测试与 Windows 的 `mount-windows` 编译检查，但开发机没有 `fusermount3`/WinFsp 驱动，真实挂载仍未跑过。
+3. **P2 剩余项**：axum per-tenant registry、配额持久化、上传下载、快照/回滚；FUSE/WinFsp 的 `access`/`opendir`/`cleanup` 等扩展操作。
+4. **P1 剩余项**：跨进程 CAS（后端不支持 `if_match` 时仍只有进程内互斥）、非 UTF-8 的完整支持（需要放弃 OpenDAL 的字符串 key）。
 
 ## 约束
 
-- 对象存储没有真正的目录、硬链接、POSIX 权限；`create_dir` 可能 no-op，`rename` 可能非原子。
-- OpenDAL 的 `Fs` 只约束路径在 root 下，符号链接仍可能指向 root 外；CLI 可信本地工作区可接受，多租户必须换后端或加 secure-fs。
-- `write` 是整对象覆盖，不支持随机写；`edit` 用 read-modify-write。
+- 对象存储没有真正的目录、硬链接、POSIX 权限；`create_dir` 可能 no-op，`rename` 可能非原子；`rmdir` 非空时返回 `DirectoryNotEmpty`（ENOTEMPTY），空目录用递归删除以清理对象存储的目录标记。
+- 包含性检查只认 `Mount::with_host_root`（`WorkspaceBuilder::host_root` 仅用于 `host_root()` 查询与物化 fast path）；手工构造本地工作区必须用 `add_mount` + `with_host_root`。
+- 符号链接包含性检查是「最佳努力」：canonicalize 与随后 I/O 之间仍有 TOCTOU 窗口，且不阻止挂载内部的硬链接。
+- 配额是进程内计数，不随重启持久化，也不统计既有文件；跨进程共享同一工作区时不会互相约束。
+- `write` 是整对象覆盖，不支持随机写；`edit` 用 read-modify-write，没有 CAS（只有进程内按文件串行）。
+- 虚拟路径是 UTF-8 字符串，非 UTF-8 文件名无法表示：FUSE 适配器对这类路径返回 `EILSEQ`（而不是 `to_string_lossy` 静默折叠到别的文件）；`Fs` 后端列目录时仍由 OpenDAL 做有损转换。
+- Windows 保留名（`CON`/`NUL` 等）在 Windows 构建上由 `VfsPath::parse` 拒绝；非 Windows 构建允许（宿主文件系统本身允许）。
+- 绝对路径仍按虚拟路径解析（宿主路径只能通过 `host_path()` 获取）。
+- FUSE/WinFsp 的 `mount-unix` 已能编译并通过单测，但运行时验证仍需要 `/dev/fuse`；`mount-windows` 未在 CI 交叉编译。
+- 卸载在 Drop 内最多等待 `DEFAULT_UNMOUNT_TIMEOUT`；超时后后台线程继续，进程退出时可能留下挂载点（需手动 `fusermount3 -u`）。
+- `WorkspaceId::memory()` 固定为 `"memory"`，多个内存工作区会共享同一个 `ConfigScope`。
 - `Workspace` 是 cheap clone；挂载表用 `RwLock`，运行时可以追加授权挂载。

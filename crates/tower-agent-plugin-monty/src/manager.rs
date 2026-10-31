@@ -7,7 +7,7 @@
 
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -15,7 +15,6 @@ use std::{
 };
 
 use futures_util::future::BoxFuture;
-use monty_fs::{MountCallOutcome, MountMode, MountTable};
 use monty_types::OsFunctionCall;
 use semver::{Version, VersionReq};
 use serde_json::{Value, json};
@@ -26,6 +25,33 @@ use tower_agent_plugin_sdk::jit::{
 };
 use tower_agent_plugin_sdk::jit_host::JitHost;
 use tower_agent_vfs::{ExecutionRoot, Workspace};
+
+/// monty `/work` 执行根的来源。
+#[derive(Debug, Clone)]
+pub enum WorkspaceMount {
+    /// 直接使用宿主目录。
+    Direct(PathBuf),
+    /// FUSE/WinFsp 挂载点。
+    Mounted(PathBuf),
+    /// 物化出的临时目录（改动需要 `flush_materialized_workspace` 写回）。
+    Materialized(PathBuf),
+}
+
+impl WorkspaceMount {
+    /// 宿主路径。
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Direct(path) | Self::Mounted(path) | Self::Materialized(path) => path,
+        }
+    }
+
+    /// 是否是物化副本。
+    #[must_use]
+    pub fn is_materialized(&self) -> bool {
+        matches!(self, Self::Materialized(_))
+    }
+}
 
 use tower_agent_plugin_sdk::codemode::{
     Capability, CodemodeRequest, CodemodeResult, ScriptHookEvent, ScriptHookHandler,
@@ -91,7 +117,6 @@ pub struct ModManager {
     workspace: Workspace,
     jit: OnceLock<Arc<JitHost>>,
     pool: Arc<SandboxPool>,
-    mounts: Mutex<MountTable>,
     mods: Mutex<BTreeMap<String, Arc<MontyPlugin>>>,
     specs: Mutex<BTreeMap<String, Vec<ToolSpec>>>,
     requires: Mutex<BTreeMap<String, Vec<String>>>,
@@ -172,7 +197,6 @@ impl ModManager {
             workspace,
             jit: OnceLock::new(),
             pool: crate::sandbox::new_pool(DEFAULT_POOL_SIZE),
-            mounts: Mutex::new(MountTable::new()),
             mods: Mutex::new(BTreeMap::new()),
             specs: Mutex::new(BTreeMap::new()),
             requires: Mutex::new(BTreeMap::new()),
@@ -255,7 +279,7 @@ impl ModManager {
         &self.workspace
     }
 
-    /// 把工作区的执行根挂到 monty 的 `/work`。
+    /// 把工作区的执行根设置为 monty 的 `/work`。
     ///
     /// 这里只做路径映射，不做权限判断；读写权限由 `Workspace`/挂载层决定。
     pub fn mount_workspace(&self) -> Result<(), PluginError> {
@@ -266,48 +290,78 @@ impl ModManager {
                 plugin: "workspace".to_owned(),
                 message: error.to_string(),
             })?;
-        let path = root.path().to_path_buf();
         *self.execution_root.lock().expect("execution root poisoned") = Some(root);
-        self.mount("/work", path, MountMode::ReadWrite)
+        Ok(())
     }
 
-    /// 挂载一个宿主目录到沙箱虚拟路径。
-    pub fn mount(
+    /// 把工作区挂到 monty 的 `/work`；非本地工作区会物化成临时目录。
+    ///
+    /// [`mount_workspace`] 只能处理本地单根工作区；这里在失败时回退到
+    /// [`Workspace::materialize_execution_root`]，让 Memory / 多挂载工作区也能
+    /// 执行脚本。物化副本的改动需要调用方在合适时机 `flush_back`，返回的
+    /// [`WorkspaceMount`] 说明执行根来源与路径。
+    pub async fn mount_workspace_or_materialize(&self) -> Result<WorkspaceMount, PluginError> {
+        let root = match self.workspace.execution_root() {
+            Ok(root) => root,
+            Err(_) => self
+                .workspace
+                .materialize_execution_root(tower_agent_vfs::MaterializeOptions::writable())
+                .await
+                .map_err(|error| PluginError::Load {
+                    plugin: "workspace".to_owned(),
+                    message: error.to_string(),
+                })?,
+        };
+        let mount = match &root {
+            ExecutionRoot::Direct(path) => WorkspaceMount::Direct(path.clone()),
+            ExecutionRoot::Mounted(handle) => {
+                WorkspaceMount::Mounted(handle.mountpoint().to_path_buf())
+            }
+            ExecutionRoot::Materialized(materialized) => {
+                WorkspaceMount::Materialized(materialized.path().to_path_buf())
+            }
+        };
+        *self.execution_root.lock().expect("execution root poisoned") = Some(root);
+        Ok(mount)
+    }
+
+    /// 把物化副本的改动写回工作区。
+    ///
+    /// 执行根不是物化副本（`Direct`/`Mounted`）时返回 `Ok(None)`。
+    pub async fn flush_materialized_workspace(
         &self,
-        virtual_path: &str,
-        host_path: impl AsRef<Path>,
-        mode: MountMode,
-    ) -> Result<(), PluginError> {
-        self.mounts
-            .lock()
-            .expect("mount table poisoned")
-            .mount(virtual_path, host_path, mode, None)
+    ) -> Result<Option<tower_agent_vfs::MaterializeReport>, PluginError> {
+        // 先取出克隆再释放锁：`MaterializedWorkspace` 是 cheap clone，
+        // 避免把 `MutexGuard` 带过 await 点。
+        let materialized = {
+            let roots = self.execution_root.lock().expect("execution root poisoned");
+            match roots.as_ref() {
+                Some(ExecutionRoot::Materialized(materialized)) => Some(materialized.clone()),
+                _ => None,
+            }
+        };
+        let Some(materialized) = materialized else {
+            return Ok(None);
+        };
+        materialized
+            .flush_back()
+            .await
+            .map(Some)
             .map_err(|error| PluginError::Load {
-                plugin: "mount".to_string(),
+                plugin: "workspace".to_owned(),
                 message: error.to_string(),
             })
     }
 
-    /// 只读挂载宿主目录（写操作抛 `PermissionError`）。
-    pub fn mount_readonly(
-        &self,
-        virtual_path: &str,
-        host_path: impl AsRef<Path>,
-    ) -> Result<(), PluginError> {
-        self.mount(virtual_path, host_path, MountMode::ReadOnly)
-    }
-
-    /// 以内存 overlay 挂载宿主目录：读取穿透到宿主，写入留在内存（不会改宿主）。
-    pub fn mount_overlay(
-        &self,
-        virtual_path: &str,
-        host_path: impl AsRef<Path>,
-    ) -> Result<(), PluginError> {
-        self.mount(
-            virtual_path,
-            host_path,
-            MountMode::OverlayMemory(monty_fs::OverlayState::new()),
-        )
+    /// 设置执行根；供测试和 JIT 自定义工作区使用。
+    pub fn set_root(&self, host_path: impl AsRef<Path>) -> Result<(), PluginError> {
+        let root = std::fs::canonicalize(host_path.as_ref()).map_err(|error| PluginError::Load {
+            plugin: "workspace".to_owned(),
+            message: error.to_string(),
+        })?;
+        *self.execution_root.lock().expect("execution root poisoned") =
+            Some(ExecutionRoot::Direct(root));
+        Ok(())
     }
 
     /// 预热沙箱池：编译组件并预先创建 `instances` 个实例。
@@ -764,17 +818,17 @@ impl ModManager {
                 .to_string();
             }
         };
-        let outcome = self
-            .mounts
-            .lock()
-            .expect("mount table poisoned")
-            .handle_os_call(call);
+        let outcome = {
+            let guard = self.execution_root.lock().expect("execution root poisoned");
+            let Some(root) = guard.as_ref() else {
+                return wire::NOT_HANDLED.to_string();
+            };
+            crate::fs::handle(root.path(), &call)
+        };
         match outcome {
-            MountCallOutcome::Handled(Ok(value)) => wire::return_result(&value).to_string(),
-            MountCallOutcome::Handled(Err(error)) => {
-                wire::error_result(error.into_exception()).to_string()
-            }
-            MountCallOutcome::NotHandled(_) => wire::NOT_HANDLED.to_string(),
+            Some(Ok(value)) => wire::return_result(&value).to_string(),
+            Some(Err(error)) => wire::error_result(error).to_string(),
+            None => wire::NOT_HANDLED.to_string(),
         }
     }
 
@@ -944,4 +998,70 @@ fn is_python_identifier(value: &str) -> bool {
     };
     (first == '_' || first.is_ascii_alphabetic())
         && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+#[cfg(test)]
+mod workspace_mount_tests {
+    use std::sync::Arc;
+
+    use tower_agent_plugin_sdk::PluginRegistry;
+    use tower_agent_plugin_sdk::jit::JitHostServices;
+    use tower_agent_vfs::{VfsPath, Workspace};
+
+    use super::{ModManager, WorkspaceMount};
+
+    fn manager_with(workspace: Workspace) -> Arc<ModManager> {
+        let host = tower_agent_plugin_host::Host::new(
+            tower_agent_core::UiState::new(),
+            PluginRegistry::new(),
+        );
+        let services: Arc<dyn JitHostServices> = host;
+        ModManager::runtime(services, workspace)
+    }
+
+    #[tokio::test]
+    async fn local_workspace_stays_direct() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_with(Workspace::local(dir.path()).unwrap());
+        let mount = manager.mount_workspace_or_materialize().await.unwrap();
+        assert!(matches!(mount, WorkspaceMount::Direct(_)));
+        assert!(!mount.is_materialized());
+    }
+
+    #[tokio::test]
+    async fn non_local_workspace_is_materialized_and_can_be_flushed_back() {
+        let workspace = Workspace::memory().unwrap();
+        workspace
+            .write(&workspace.resolve("a.txt").unwrap(), b"seed")
+            .await
+            .unwrap();
+        let manager = manager_with(workspace);
+
+        let mount = manager.mount_workspace_or_materialize().await.unwrap();
+        assert!(mount.is_materialized());
+        assert_eq!(std::fs::read(mount.path().join("a.txt")).unwrap(), b"seed");
+
+        // 脚本写出新文件后写回工作区。
+        std::fs::write(mount.path().join("b.txt"), b"from-script").unwrap();
+        let report = manager
+            .flush_materialized_workspace()
+            .await
+            .unwrap()
+            .expect("materialized root");
+        assert_eq!(report.written, 1);
+        let restored = manager
+            .workspace()
+            .read(&VfsPath::parse("/b.txt").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(restored, b"from-script");
+    }
+
+    #[tokio::test]
+    async fn flush_is_a_noop_for_direct_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_with(Workspace::local(dir.path()).unwrap());
+        manager.mount_workspace_or_materialize().await.unwrap();
+        assert!(manager.flush_materialized_workspace().await.unwrap().is_none());
+    }
 }

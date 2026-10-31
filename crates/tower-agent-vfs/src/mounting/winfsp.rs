@@ -13,7 +13,7 @@ use winfsp::{
         WideNameInfo,
     },
     host::{CoarseGuard, FileSystemHost, VolumeParams},
-    winfsp_init_or_die,
+    winfsp_init,
 };
 
 use super::{MountFileAttr, MountFs, MountHandle, MountOptions, OpenDalMountFs};
@@ -28,7 +28,7 @@ pub fn mount(
     options: MountOptions,
     mountpoint: Option<PathBuf>,
 ) -> Result<MountHandle, VfsError> {
-    let mountpoint = mountpoint.unwrap_or_else(default_mountpoint);
+    let (mountpoint, owned_mountpoint) = prepare_mountpoint(mountpoint)?;
 
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
@@ -38,7 +38,13 @@ pub fn mount(
     let join = std::thread::Builder::new()
         .name("tower-agent-winfsp".to_owned())
         .spawn(move || {
-            let _init = winfsp_init_or_die();
+            let _init = match winfsp_init() {
+                Ok(init) => init,
+                Err(error) => {
+                    let _ = ready_tx.send(Err(format!("winfsp init: {error}")));
+                    return;
+                }
+            };
             let context = WinFspMountFs {
                 fs,
                 runtime: tokio::runtime::Builder::new_multi_thread()
@@ -74,10 +80,16 @@ pub fn mount(
         Ok(Err(error)) => {
             let _ = stop_tx.send(());
             let _ = join.join();
+            if owned_mountpoint {
+                let _ = std::fs::remove_dir(&mountpoint);
+            }
             return Err(VfsError::Backend(format!("winfsp mount: {error}")));
         }
         Err(_) => {
             let _ = join.join();
+            if owned_mountpoint {
+                let _ = std::fs::remove_dir(&mountpoint);
+            }
             return Err(VfsError::Backend("winfsp thread exited".to_owned()));
         }
     }
@@ -85,9 +97,37 @@ pub fn mount(
     let unmount_point = mountpoint.clone();
     Ok(MountHandle::new(mountpoint, move || {
         let _ = stop_tx.send(());
-        let _ = join.join();
-        let _ = std::fs::remove_dir_all(&unmount_point);
+        let joined = join.join();
+        if joined.is_ok() && owned_mountpoint {
+            // 只清理库自己创建的目录；调用方传入的目录和卸载失败时的挂载点
+            // 都不能递归删除（会穿透到工作区 / 删除用户数据）。
+            let _ = std::fs::remove_dir(&unmount_point);
+        } else if joined.is_err() {
+            eprintln!("tower-agent-vfs: WinFsp 线程异常退出，保留挂载点 {unmount_point:?}");
+        }
     }))
+}
+
+/// 显式 mountpoint 必须已存在；只有默认临时目录由库创建和清理。
+fn prepare_mountpoint(mountpoint: Option<PathBuf>) -> Result<(PathBuf, bool), VfsError> {
+    match mountpoint {
+        Some(path) => {
+            if !path.is_dir() {
+                return Err(VfsError::Backend(format!(
+                    "mountpoint {} is not a directory",
+                    path.display()
+                )));
+            }
+            Ok((path, false))
+        }
+        None => {
+            let path = default_mountpoint();
+            std::fs::create_dir_all(&path).map_err(|error| {
+                VfsError::Backend(format!("mountpoint {}: {error}", path.display()))
+            })?;
+            Ok((path, true))
+        }
+    }
 }
 
 fn default_mountpoint() -> PathBuf {
@@ -163,7 +203,7 @@ impl FileSystemContext for WinFspMountFs {
             let write = granted_access & 0x4000_0000 != 0 || granted_access & 0x0000_0002 != 0;
             Some(
                 self.runtime
-                    .block_on(self.fs.open(&path, true, write, false))
+                    .block_on(self.fs.open(&path, true, write, false, false))
                     .map_err(|_| winfsp::FspError::NTSTATUS(0xC000_0034u32 as i32))?,
             )
         };
@@ -192,7 +232,7 @@ impl FileSystemContext for WinFspMountFs {
             Self::path(file_name).map_err(|_| winfsp::FspError::NTSTATUS(0xC000_0034u32 as i32))?;
         let handle = self
             .runtime
-            .block_on(self.fs.open(&path, true, true, true))
+            .block_on(self.fs.open(&path, true, true, true, true))
             .map_err(|_| winfsp::FspError::NTSTATUS(0xC000_0034u32 as i32))?;
         let attr = self
             .attr(&path)

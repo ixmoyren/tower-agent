@@ -1,6 +1,9 @@
 //! 挂载表：虚拟路径 → OpenDAL Operator。
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use opendal::Operator;
 
@@ -30,6 +33,7 @@ pub struct Mount {
     operator: Operator,
     prefix: String,
     mode: MountMode,
+    host_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Mount {
@@ -51,6 +55,7 @@ impl Mount {
             operator,
             prefix: String::new(),
             mode,
+            host_root: None,
         }
     }
 
@@ -58,6 +63,16 @@ impl Mount {
     #[must_use]
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into().trim_matches('/').to_owned();
+        self
+    }
+
+    /// 标记该挂载的 Operator 对应哪个宿主目录。
+    ///
+    /// 只有本地 `Fs` 挂载需要；用于把虚拟路径的符号链接包含性检查约束在
+    /// **该挂载自己的** 根目录内，而不是工作区根目录内。
+    #[must_use]
+    pub fn with_host_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.host_root = Some(root.into());
         self
     }
 
@@ -84,6 +99,12 @@ impl Mount {
     pub fn mode(&self) -> MountMode {
         self.mode
     }
+
+    /// 该挂载对应的宿主根目录（本地 `Fs` 挂载才有）。
+    #[must_use]
+    pub fn host_root(&self) -> Option<&Path> {
+        self.host_root.as_deref()
+    }
 }
 
 /// 解析后的挂载目标。
@@ -97,6 +118,8 @@ pub struct Resolved {
     pub key: String,
     /// 读写模式。
     pub mode: MountMode,
+    /// 该挂载对应的宿主根目录（本地 `Fs` 挂载才有）。
+    pub host_root: Option<PathBuf>,
 }
 
 /// 虚拟路径到 OpenDAL Operator 的路由表。
@@ -153,6 +176,7 @@ impl MountTable {
             operator: mount.operator().clone(),
             key,
             mode: mount.mode(),
+            host_root: mount.host_root().map(Path::to_path_buf),
         })
     }
 
@@ -160,6 +184,29 @@ impl MountTable {
     #[must_use]
     pub fn mounts(&self) -> Vec<&Mount> {
         self.mounts.values().collect()
+    }
+
+    /// 移除一个挂载并返回它；根挂载不允许移除。
+    ///
+    /// 如果还有更深的挂载位于该挂载点之下，会被一起拒绝，避免留下孤儿挂载。
+    pub fn remove(&mut self, path: &VfsPath) -> Result<Mount, VfsError> {
+        if path.is_root() {
+            return Err(VfsError::InvalidMount(
+                "refusing to unmount workspace root".to_owned(),
+            ));
+        }
+        if let Some(child) = self
+            .mounts
+            .keys()
+            .find(|candidate| *candidate != path && candidate.starts_with_mount(path))
+        {
+            return Err(VfsError::InvalidMount(format!(
+                "refusing to unmount `{path}` while `{child}` is still mounted"
+            )));
+        }
+        self.mounts
+            .remove(path)
+            .ok_or_else(|| VfsError::NotFound(format!("no mount at `{path}`")))
     }
 }
 

@@ -17,6 +17,12 @@ pub enum VfsError {
     /// 挂载点是只读的。
     #[error("read-only mount: {0}")]
     ReadOnly(String),
+    /// 条件写失败（ETag 不匹配 / 目标已存在）。
+    #[error("condition not matched: {0}")]
+    ConditionNotMatch(String),
+    /// 目录非空，不能作为空目录删除。
+    #[error("directory not empty: {0}")]
+    DirectoryNotEmpty(String),
     /// 后端不支持该操作。
     #[error("unsupported operation `{operation}`: {message}")]
     Unsupported {

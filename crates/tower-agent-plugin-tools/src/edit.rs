@@ -56,6 +56,12 @@ impl EditTool {
         }
     }
 
+    /// 该工具使用的文件修改队列（用于跨工具共享的测试/诊断）。
+    #[must_use]
+    pub fn queue(&self) -> &FileMutationQueue {
+        &self.queue
+    }
+
     /// 工具名。
     pub const NAME: &'static str = "edit";
 
@@ -120,8 +126,45 @@ impl EditTool {
                 if cancelled(&signal) {
                     return error_result("Operation aborted");
                 }
-                let raw = match self.workspace.read(&absolute).await {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                // 读-改-写走 `Workspace::modify`：同进程内按路径互斥，后端
+                // 支持条件写时还会带 ETag 重试，避免覆盖并发修改。
+                // 用 `Mutex` 而不是 `RefCell`：`modify` 的 future 必须 `Send`。
+                let captured: std::sync::Mutex<Option<(String, String)>> =
+                    std::sync::Mutex::new(None);
+                let failure: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+                let outcome = self
+                    .workspace
+                    .modify(&absolute, 3, |bytes| {
+                        let raw = String::from_utf8_lossy(bytes).into_owned();
+                        let (bom, content) = split_bom(&raw);
+                        let original_ending = detect_line_ending(content);
+                        let normalized = normalize_to_lf(content);
+                        let (base, new_content) =
+                            match apply_edits_to_normalized_content(&normalized, &edits, &path) {
+                                Ok(result) => result,
+                                Err(message) => {
+                                    *failure.lock().expect("edit failure slot") = Some(message);
+                                    return None;
+                                }
+                            };
+                        let final_content = format!(
+                            "{bom}{}",
+                            restore_line_endings(&new_content, original_ending)
+                        );
+                        *captured.lock().expect("edit capture slot") =
+                            Some((base, new_content));
+                        Some(final_content.into_bytes())
+                    })
+                    .await;
+                if let Some(message) = failure
+                    .lock()
+                    .expect("edit failure slot")
+                    .take()
+                {
+                    return error_result(message);
+                }
+                let outcome = match outcome {
+                    Ok(outcome) => outcome,
                     Err(error) => {
                         return error_result(format!(
                             "Could not edit file: {path}. Error code: {}.",
@@ -129,40 +172,21 @@ impl EditTool {
                         ));
                     }
                 };
+                let Some((base, new_content)) = captured.into_inner().ok().flatten() else {
+                    return error_result(format!("Could not edit file: {path}."));
+                };
                 if cancelled(&signal) {
                     return error_result("Operation aborted");
                 }
-
-                let (bom, content) = split_bom(&raw);
-                let original_ending = detect_line_ending(content);
-                let normalized = normalize_to_lf(content);
-                let (base, new_content) =
-                    match apply_edits_to_normalized_content(&normalized, &edits, &path) {
-                        Ok(result) => result,
-                        Err(message) => return error_result(message),
-                    };
-
-                let final_content = format!(
-                    "{bom}{}",
-                    restore_line_endings(&new_content, original_ending)
-                );
-                if let Err(error) = self
-                    .workspace
-                    .write(&absolute, final_content.as_bytes())
-                    .await
-                {
-                    return error_result(format!("Could not edit file: {path}. {error}"));
-                }
-                if cancelled(&signal) {
-                    return error_result("Operation aborted");
-                }
+                let changed = outcome.changed;
 
                 let (diff, first_changed_line) = generate_diff_string(&base, &new_content);
                 let patch = generate_unified_patch(&path, &base, &new_content);
-                let mut result = text_result(format!(
-                    "Successfully replaced {} block(s) in {path}.",
-                    edits.len()
-                ));
+                let mut result = text_result(if changed {
+                    format!("Successfully replaced {} block(s) in {path}.", edits.len())
+                } else {
+                    format!("No changes were needed in {path}.")
+                });
                 result.details = Some(serde_json::json!({
                     "diff": diff,
                     "patch": patch,
@@ -205,6 +229,8 @@ fn error_code(error: &VfsError) -> String {
         VfsError::InvalidPath(_) => "EINVAL".to_owned(),
         VfsError::Unsupported { .. } => "ENOTSUP".to_owned(),
         VfsError::QuotaExceeded => "EDQUOT".to_owned(),
+        VfsError::DirectoryNotEmpty(_) => "ENOTEMPTY".to_owned(),
+        VfsError::ConditionNotMatch(_) => "EAGAIN".to_owned(),
         VfsError::Backend(_) | VfsError::InvalidMount(_) => "EIO".to_owned(),
     }
 }
@@ -281,6 +307,26 @@ pub fn create_edit_tool(cwd: impl AsRef<Path>) -> tower_agent_runtime::AgentTool
 /// 用已有工作区构造 `edit` 工具。
 pub fn create_edit_tool_with_workspace(workspace: Workspace) -> tower_agent_runtime::AgentTool {
     let tool = EditTool::from_workspace(workspace);
+    tower_agent_runtime::AgentTool::new(EditTool::NAME, tool.layer(ToolNotFound))
+        .label(EditTool::NAME)
+        .description(EditTool::DESCRIPTION)
+        .parameters(EditTool::parameters())
+        .prepare_arguments(std::sync::Arc::new(prepare_edit_arguments))
+}
+
+/// 用已有工作区与共享修改队列构造 `edit` 工具。
+///
+/// 让 `edit` 与 `write` 串行化到同一文件上，避免 read-modify-write 丢更新。
+pub fn create_edit_tool_with_queue(
+    workspace: Workspace,
+    queue: crate::FileMutationQueue,
+) -> tower_agent_runtime::AgentTool {
+    let tool = EditTool::with_options(
+        workspace,
+        EditToolOptions {
+            queue: Some(queue),
+        },
+    );
     tower_agent_runtime::AgentTool::new(EditTool::NAME, tool.layer(ToolNotFound))
         .label(EditTool::NAME)
         .description(EditTool::DESCRIPTION)

@@ -28,6 +28,13 @@ impl VfsPath {
             return Err(VfsError::InvalidPath(input.to_owned()));
         }
 
+        #[cfg(windows)]
+        for part in normalized.split('/') {
+            if is_windows_reserved(part) {
+                return Err(VfsError::InvalidPath(input.to_owned()));
+            }
+        }
+
         let mut parts = Vec::new();
         for part in normalized.split('/') {
             match part {
@@ -131,6 +138,24 @@ impl VfsPath {
     }
 }
 
+/// Windows 上不能作为文件名使用的保留名（含带扩展名的形式，如 `CON.txt`）。
+#[cfg(windows)]
+fn is_windows_reserved(part: &str) -> bool {
+    if part.is_empty() {
+        return false;
+    }
+    let stem = part
+        .split_once('.')
+        .map_or(part, |(stem, _)| stem)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+}
+
 impl fmt::Display for VfsPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -166,6 +191,27 @@ mod tests {
     #[test]
     fn rejects_escape_above_root() {
         assert!(VfsPath::parse("/../x").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_windows_reserved_names() {
+        for input in [
+            "/CON",
+            "/aux.txt",
+            "/dir/NUL",
+            "/com1.log",
+            "/LPT9",
+        ] {
+            assert!(
+                VfsPath::parse(input).is_err(),
+                "`{input}` should be rejected on Windows"
+            );
+        }
+        // 只是前缀相同、不是保留名的路径仍然允许。
+        assert!(VfsPath::parse("/console").is_ok());
+        assert!(VfsPath::parse("/com0").is_ok());
+        assert!(VfsPath::parse("/company/x").is_ok());
     }
 
     #[test]

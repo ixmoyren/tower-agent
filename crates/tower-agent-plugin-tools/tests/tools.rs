@@ -589,3 +589,39 @@ async fn agent_loop_drives_the_write_tool() {
         "from the agent"
     );
 }
+
+#[tokio::test]
+async fn vfs_find_and_grep_honor_gitignore() {
+    use tower_agent_vfs::{Workspace, WriteOptions};
+
+    let workspace = Workspace::memory().expect("memory workspace");
+    let ignore = workspace.resolve(".gitignore").expect("ignore path");
+    workspace.write(&ignore, b"ignored.txt\n").await.unwrap();
+    for (path, body) in [
+        ("src/main.rs", "needle\n"),
+        ("ignored.txt", "needle\n"),
+    ] {
+        workspace
+            .write_with(
+                &workspace.resolve(path).unwrap(),
+                body.as_bytes(),
+                WriteOptions {
+                    create_parent: true,
+                    ..WriteOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let find = tower_agent_plugin_tools::create_find_tool_with_workspace(workspace.clone());
+    let found = run_tool(&find, serde_json::json!({"pattern": "*.txt"})).await;
+    let text = first_text(&found[0]);
+    assert!(!text.contains("ignored.txt"), "find output: {text}");
+
+    let grep = tower_agent_plugin_tools::create_grep_tool_with_workspace(workspace);
+    let matches = run_tool(&grep, serde_json::json!({"pattern": "needle"})).await;
+    let text = first_text(&matches[0]);
+    assert!(text.contains("src/main.rs"), "grep output: {text}");
+    assert!(!text.contains("ignored.txt"), "grep output: {text}");
+}

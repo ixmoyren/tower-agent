@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-linux:
+    name: test (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # mount-unix 需要 pkg-config 与 FUSE3 头文件；运行时挂载不在 CI 中执行。
+      - name: Install FUSE3 headers
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfuse3-dev
+      - name: Test workspace
+        run: cargo test --workspace --no-fail-fast
+      # 默认 feature 不会编译 mount-unix，这里单独保证它不被遗漏。
+      - name: Test tower-agent-vfs with mount-unix
+        run: cargo test -p tower-agent-vfs --features mount-unix
+
+  check-windows:
+    name: check (windows, mount-windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # winfsp-sys 使用 vendor/ 中的预生成 bindings，不需要 libclang；
+      # 只需要编译，不安装 WinFsp 驱动。
+      - name: Check tower-agent-vfs with mount-windows
+        run: cargo check -p tower-agent-vfs --features mount-windows

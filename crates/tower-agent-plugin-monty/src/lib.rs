@@ -22,7 +22,8 @@
 //!
 //! 重新生成内嵌组件：`./wasm/monty-sandbox/generate.sh`。
 
-pub mod host;
+pub mod fs;
+mod host;
 mod manager;
 mod plugin;
 mod python;
@@ -34,7 +35,7 @@ mod wire;
 pub use host::{HostCall, MontyHost};
 pub use manager::{
     JIT_RUNTIME_PLUGIN, ModManager, ModOptions, ModPermissions, ModSummary, RESERVED_NAMES,
-    ScriptSummary, ScriptWriteOptions, is_reserved_name, jit_runtime_manifest,
+    ScriptSummary, ScriptWriteOptions, WorkspaceMount, is_reserved_name, jit_runtime_manifest,
 };
 pub use plugin::MontyPlugin;
 pub use runtime::MontyRuntime;
@@ -1124,8 +1125,8 @@ def shout(args):
 
         let manager = manager();
         manager
-            .mount("/work", dir.path(), monty_fs::MountMode::ReadOnly)
-            .expect("mount");
+            .set_root(dir.path())
+            .expect("root");
 
         let code = "\
 from pathlib import Path
@@ -1141,14 +1142,40 @@ def read_note(args):
     }
 
     #[tokio::test]
+    async fn mod_writes_and_lists_through_the_execution_root() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let manager = manager();
+        manager.set_root(dir.path()).expect("root");
+
+        let code = "\
+from pathlib import Path
+
+tool_register(\"roundtrip\", \"roundtrip\", \"\", {\"type\": \"object\"})
+
+def roundtrip(args):
+    Path(\"/work/out.txt\").write_text(\"hi\")
+    Path(\"/work/sub\").mkdir()
+    Path(\"/work/sub/x.txt\").write_text(\"x\")
+    return Path(\"/work/out.txt\").read_text()
+";
+        manager.write("writer", code).await.expect("write mod");
+        let text = call_mod_tool(&tool(&manager, "roundtrip"), json!({})).await;
+        assert_eq!(text, "hi");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("sub/x.txt")).unwrap(),
+            "x"
+        );
+    }
+
+    #[tokio::test]
     async fn monty_does_not_enforce_fs_permissions_itself() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("note.txt"), "secret").expect("write note");
 
         let manager = manager();
         manager
-            .mount("/work", dir.path(), monty_fs::MountMode::ReadOnly)
-            .expect("mount");
+            .set_root(dir.path())
+            .expect("root");
         manager.set_permissions(
             "locked",
             ModPermissions {

@@ -8,7 +8,7 @@ build = "build.rs"
 
 [features]
 default = []
-mount-unix = ["dep:fuse3"]
+mount-unix = ["dep:fuse3", "dep:rustix"]
 mount-windows = ["dep:winfsp"]
 
 [dependencies]
@@ -17,6 +17,7 @@ futures-util = { workspace = true }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tracing = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 winfsp = { version = "0.13", features = ["system"], optional = true }
@@ -24,6 +25,7 @@ winfsp = { version = "0.13", features = ["system"], optional = true }
 [target.'cfg(not(windows))'.dependencies]
 fuse3 = { version = "0.9", features = ["tokio-runtime"], optional = true }
 libc = "0.2"
+rustix = { version = "1", features = ["process"], optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

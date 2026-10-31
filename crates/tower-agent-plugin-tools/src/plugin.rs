@@ -55,12 +55,56 @@ macro_rules! define_tool_plugin {
 }
 
 define_tool_plugin!(ReadPlugin, "read", crate::create_read_tool_with_workspace);
-define_tool_plugin!(EditPlugin, "edit", crate::create_edit_tool_with_workspace);
-define_tool_plugin!(
-    WritePlugin,
-    "write",
-    crate::create_write_tool_with_workspace
-);
+
+/// 共享同一个 [`FileMutationQueue`] 的插件。
+///
+/// `edit` 是 read-modify-write，`write` 是整文件覆盖；两者必须串行化到同一
+/// 文件的同一把锁上，否则并发执行会丢更新。
+macro_rules! define_queued_tool_plugin {
+    ($plugin:ident, $name:expr, $build:path) => {
+        #[doc = concat!("内置 `", $name, "` 工具的静态插件。")]
+        #[derive(Debug, Clone)]
+        pub struct $plugin {
+            workspace: Workspace,
+            queue: crate::FileMutationQueue,
+        }
+
+        impl $plugin {
+            #[doc = concat!("为指定工作区构造 `", $name, "` 插件（自带队列）。")]
+            #[must_use]
+            pub fn new(workspace: Workspace) -> Self {
+                Self {
+                    workspace,
+                    queue: crate::FileMutationQueue::new(),
+                }
+            }
+
+            /// 使用调用方提供的共享队列构造插件。
+            #[must_use]
+            pub fn with_queue(workspace: Workspace, queue: crate::FileMutationQueue) -> Self {
+                Self { workspace, queue }
+            }
+        }
+
+        impl StaticPlugin for $plugin {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest::new($name, BUILTIN_VERSION.clone(), PluginKind::Static)
+                    .providing(CapabilityId::new("tool", $name), BUILTIN_VERSION.clone())
+            }
+
+            fn install(&self, context: &mut PluginContext) -> Result<(), PluginError> {
+                context.register_tool($build(
+                    self.workspace.clone(),
+                    self.queue.clone(),
+                ));
+                Ok(())
+            }
+        }
+    };
+}
+
+define_queued_tool_plugin!(EditPlugin, "edit", crate::create_edit_tool_with_queue);
+define_queued_tool_plugin!(WritePlugin, "write", crate::create_write_tool_with_queue);
 define_tool_plugin!(GrepPlugin, "grep", crate::create_grep_tool_with_workspace);
 define_tool_plugin!(FindPlugin, "find", crate::create_find_tool_with_workspace);
 define_tool_plugin!(LsPlugin, "ls", crate::create_ls_tool_with_workspace);
@@ -79,10 +123,13 @@ pub fn builtin_plugins(cwd: impl AsRef<std::path::Path>) -> Vec<Arc<dyn StaticPl
 /// 用已有工作区构造内置插件实例。
 #[must_use]
 pub fn builtin_plugins_with_workspace(workspace: Workspace) -> Vec<Arc<dyn StaticPlugin>> {
+    // `edit` 与 `write` 必须共用一把按文件的锁：否则同一文件上的
+    // read-modify-write 与整文件覆盖会互相覆盖。
+    let queue = crate::FileMutationQueue::new();
     vec![
         Arc::new(ReadPlugin::new(workspace.clone())),
-        Arc::new(EditPlugin::new(workspace.clone())),
-        Arc::new(WritePlugin::new(workspace.clone())),
+        Arc::new(EditPlugin::with_queue(workspace.clone(), queue.clone())),
+        Arc::new(WritePlugin::with_queue(workspace.clone(), queue)),
         Arc::new(GrepPlugin::new(workspace.clone())),
         Arc::new(FindPlugin::new(workspace.clone())),
         Arc::new(LsPlugin::new(workspace)),
@@ -94,6 +141,30 @@ mod tests {
     use tower_agent_plugin_sdk::PluginRegistry;
 
     use super::*;
+
+    #[test]
+    fn edit_and_write_share_one_mutation_queue() {
+        let workspace = Workspace::local(".").expect("workspace");
+        let queue = crate::FileMutationQueue::new();
+        let edit = crate::EditTool::with_options(
+            workspace.clone(),
+            crate::EditToolOptions {
+                queue: Some(queue.clone()),
+            },
+        );
+        let write = crate::WriteTool::with_options(
+            workspace,
+            crate::WriteToolOptions {
+                queue: Some(queue.clone()),
+            },
+        );
+        assert!(edit.queue().shares_state_with(write.queue()));
+        assert!(edit.queue().shares_state_with(&queue));
+
+        // 默认构造仍然各自独立（不共享全局状态）。
+        let edit_default = crate::EditTool::from_workspace(Workspace::local(".").unwrap());
+        assert!(!edit_default.queue().shares_state_with(&queue));
+    }
 
     #[test]
     fn builtin_tools_are_independent_static_plugins() {

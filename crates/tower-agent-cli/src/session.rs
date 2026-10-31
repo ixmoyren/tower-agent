@@ -345,7 +345,7 @@ impl Session {
         let cwd = workspace
             .host_root()
             .map(Path::to_path_buf)
-            .expect("session: a host-backed workspace is required until the materializer lands");
+            .expect("session: the CLI always builds a local workspace with a host root");
         let host_plugins = || {
             tower_agent::assembly::HostPlugins::with_workspace(workspace.clone())
                 .expect("宿主插件应可装配")

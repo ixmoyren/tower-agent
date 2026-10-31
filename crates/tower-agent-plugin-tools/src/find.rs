@@ -150,6 +150,7 @@ impl FindTool {
                 Ok(entries) => entries,
                 Err(error) => return error_result(format!("Cannot search directory: {error}")),
             };
+            let ignores = crate::gitignore::VfsIgnores::load(&self.workspace, &search_path).await;
             for entry in entries {
                 if cancelled(signal) {
                     return error_result("Operation aborted");
@@ -158,6 +159,9 @@ impl FindTool {
                     break;
                 }
                 if entry.kind != VfsKind::File {
+                    continue;
+                }
+                if ignores.is_ignored(&entry.path, false) {
                     continue;
                 }
                 let relative = entry

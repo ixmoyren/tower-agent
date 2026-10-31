@@ -15,11 +15,13 @@ mod error;
 mod execution;
 mod mount;
 mod mounting;
+mod materialize;
 mod path;
 mod workspace;
 
 pub use error::VfsError;
 pub use execution::ExecutionRoot;
+pub use materialize::{MaterializeOptions, MaterializeReport, MaterializedWorkspace};
 pub use mount::{Mount, MountMode, MountTable, Resolved};
 #[cfg(all(feature = "mount-unix", unix))]
 pub use mounting::mount_unix;
@@ -30,6 +32,19 @@ pub use mounting::{
 };
 pub use path::VfsPath;
 pub use workspace::{
-    VfsEntry, VfsKind, VfsMetadata, Workspace, WorkspaceBuilder, WorkspaceCapabilities,
-    WorkspaceId, WorkspaceQuota, WriteOptions,
+    AuditSink, ModifyOutcome, VfsAuditEvent, VfsEntry, VfsKind, VfsMetadata, Workspace,
+    WorkspaceBuilder, WorkspaceCapabilities, WorkspaceId, WorkspaceQuota, WriteOptions,
 };
+
+/// 构造一个内存后端 [`opendal::Operator`]（`services-memory` 默认开启）。
+///
+/// 主要用于自定义挂载或测试；普通场景直接用 [`Workspace::memory`]。
+///
+/// # Panics
+///
+/// 内存服务构建不会失败；这里保留 `expect` 以满足返回 `Operator` 的便捷签名。
+#[must_use]
+pub fn memory_operator() -> opendal::Operator {
+    opendal::Operator::new(opendal::services::Memory::default())
+        .expect("memory service always builds")
+}

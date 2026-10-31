@@ -31,6 +31,12 @@ impl FileMutationQueue {
         Self::default()
     }
 
+    /// 两个队列是否共享同一份内部状态（`clone` 出来的队列共享）。
+    #[must_use]
+    pub fn shares_state_with(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.queues, &other.queues)
+    }
+
     /// 在队列中执行 `f`，保证同一虚拟路径上的修改互不并发。
     pub async fn run_vfs<F, Fut, T>(&self, path: &VfsPath, f: F) -> T
     where

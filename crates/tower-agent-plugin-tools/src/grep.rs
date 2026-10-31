@@ -165,9 +165,11 @@ impl GrepTool {
                 Ok(entries) => entries,
                 Err(error) => return error_result(format!("Cannot search directory: {error}")),
             };
+            let ignores = crate::gitignore::VfsIgnores::load(&self.workspace, &search_path).await;
             entries
                 .into_iter()
                 .filter(|entry| entry.kind == VfsKind::File)
+                .filter(|entry| !ignores.is_ignored(&entry.path, false))
                 .filter(|entry| {
                     let Some(filter) = glob_filter.as_ref() else {
                         return true;
