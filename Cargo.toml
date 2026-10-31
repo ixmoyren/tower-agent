@@ -54,3 +54,4 @@ all = { level = "warn", priority = -1 }
 ratatui-core = { git = "https://github.com/ratatui/ratatui.git" }
 ratatui-widgets = { git = "https://github.com/ratatui/ratatui.git" }
 ratatui-termina = { git = "https://github.com/ratatui/ratatui.git" }
+winfsp-sys = { path = "vendor/winfsp-sys" }

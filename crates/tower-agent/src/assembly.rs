@@ -287,10 +287,12 @@ impl HostPlugins {
         self,
         ui: UiState,
     ) -> Result<(Arc<Host>, Arc<tower_agent_plugin_sdk::jit_host::JitHost>), PluginError> {
+        let workspace = self.workspace.clone();
         let host = self.host(ui)?;
         let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
         let jit = tower_agent_plugin_sdk::jit_host::JitHost::new(Arc::clone(&services));
-        let manager = tower_agent_plugin_monty::ModManager::runtime(services);
+        let manager = tower_agent_plugin_monty::ModManager::runtime(services, workspace.clone());
+        manager.mount_workspace()?;
         let runtime = tower_agent_plugin_monty::MontyRuntime::new(Arc::clone(&manager));
         jit.register_runtime(runtime)
             .map_err(|error| PluginError::Load {

@@ -86,7 +86,11 @@ mod tests {
         let host = tower_agent_plugin_host::Host::new(ui, registry);
         let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
         let jit = tower_agent_plugin_sdk::jit_host::JitHost::new(Arc::clone(&services));
-        let manager = ModManager::runtime(services);
+        let manager = ModManager::runtime(
+            services,
+            tower_agent_vfs::Workspace::local(std::env::current_dir().expect("cwd"))
+                .expect("local workspace"),
+        );
         let runtime = MontyRuntime::new(Arc::clone(&manager));
         jit.register_runtime(runtime)
             .expect("register monty runtime");
@@ -1137,7 +1141,7 @@ def read_note(args):
     }
 
     #[tokio::test]
-    async fn fs_permission_denies_mounted_reads() {
+    async fn monty_does_not_enforce_fs_permissions_itself() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("note.txt"), "secret").expect("write note");
 
@@ -1163,9 +1167,9 @@ def read_note(args):
 ";
         manager.write("locked", code).await.expect("write mod");
         let text = call_mod_tool(&tool(&manager, "read_note"), json!({})).await;
-        assert!(
-            text.contains("PermissionError") || text.contains("not allowed"),
-            "无 fs 权限时应被拒，实际：{text}"
+        assert_eq!(
+            text, "secret",
+            "fs 权限由 Workspace/挂载层决定，monty 不应再重复拦截"
         );
     }
 

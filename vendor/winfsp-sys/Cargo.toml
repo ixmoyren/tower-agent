@@ -1,0 +1,15 @@
+[package]
+name = "winfsp-sys"
+version = "0.12.1+winfsp-2.1"
+edition = "2021"
+description = "Raw bindings to WinFSP (vendored pre-generated bindings)"
+license = "GPL-3.0"
+build = "build.rs"
+
+[features]
+docsrs = []
+system = []
+
+[lib]
+name = "winfsp_sys"
+path = "src/lib.rs"

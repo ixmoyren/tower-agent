@@ -25,6 +25,7 @@ use tower_agent_plugin_sdk::jit::{
     HostCall, JitHostServices, JitScriptOptions, JitSummary, JitWriteOptions, ShadowedTool,
 };
 use tower_agent_plugin_sdk::jit_host::JitHost;
+use tower_agent_vfs::{ExecutionRoot, Workspace};
 
 use tower_agent_plugin_sdk::codemode::{
     Capability, CodemodeRequest, CodemodeResult, ScriptHookEvent, ScriptHookHandler,
@@ -86,6 +87,8 @@ pub type ScriptSummary = tower_agent_plugin_sdk::jit::ScriptSummary;
 /// 通过组合共享它，因此 CLI / axum 等宿主只需要一个 `Arc<Host>`。
 pub struct ModManager {
     services: Arc<dyn JitHostServices>,
+    /// 文件系统权威：monty 只通过宿主访问工作区，不再维护独立的权限模型。
+    workspace: Workspace,
     jit: OnceLock<Arc<JitHost>>,
     pool: Arc<SandboxPool>,
     mounts: Mutex<MountTable>,
@@ -94,6 +97,8 @@ pub struct ModManager {
     requires: Mutex<BTreeMap<String, Vec<String>>>,
     closed: AtomicBool,
     self_weak: OnceLock<Weak<ModManager>>,
+    /// 执行根；`Mounted` 时由它持有挂载生命周期，必须最后 drop。
+    execution_root: Mutex<Option<ExecutionRoot>>,
 }
 
 impl std::fmt::Debug for ModManager {
@@ -161,9 +166,10 @@ impl ModManager {
     /// JIT 宿主（持久化 / 作者工具 / 注册表）由 [`JitHost`] 提供；调用方随后用
     /// [`ModManager::attach_jit`] 接上，并把本运行时注册进 JIT 宿主。
     #[must_use]
-    pub fn runtime(services: Arc<dyn JitHostServices>) -> Arc<Self> {
+    pub fn runtime(services: Arc<dyn JitHostServices>, workspace: Workspace) -> Arc<Self> {
         let manager = Arc::new(Self {
             services,
+            workspace,
             jit: OnceLock::new(),
             pool: crate::sandbox::new_pool(DEFAULT_POOL_SIZE),
             mounts: Mutex::new(MountTable::new()),
@@ -172,6 +178,7 @@ impl ModManager {
             requires: Mutex::new(BTreeMap::new()),
             closed: AtomicBool::new(false),
             self_weak: OnceLock::new(),
+            execution_root: Mutex::new(None),
         });
         let _ = manager.self_weak.set(Arc::downgrade(&manager));
         manager
@@ -240,6 +247,28 @@ impl ModManager {
     #[must_use]
     pub fn shadowed_tools(&self) -> Vec<ShadowedTool> {
         self.services.shadowed_tools()
+    }
+
+    /// 当前工作区。
+    #[must_use]
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    /// 把工作区的执行根挂到 monty 的 `/work`。
+    ///
+    /// 这里只做路径映射，不做权限判断；读写权限由 `Workspace`/挂载层决定。
+    pub fn mount_workspace(&self) -> Result<(), PluginError> {
+        let root = self
+            .workspace
+            .execution_root()
+            .map_err(|error| PluginError::Load {
+                plugin: "workspace".to_owned(),
+                message: error.to_string(),
+            })?;
+        let path = root.path().to_path_buf();
+        *self.execution_root.lock().expect("execution root poisoned") = Some(root);
+        self.mount("/work", path, MountMode::ReadWrite)
     }
 
     /// 挂载一个宿主目录到沙箱虚拟路径。
@@ -724,9 +753,7 @@ impl ModManager {
 
     /// 服务一次 OS 调用（由 [`ModHostAdapter::handle_os_call`] 调用）。
     fn handle_os_call(&self, plugin: &str, call_json: &str) -> String {
-        if let Err(error) = self.authorize(plugin, Capability::Fs) {
-            return wire::permission_denied(error).to_string();
-        }
+        let _ = plugin;
         let call: OsFunctionCall = match serde_json::from_str(call_json) {
             Ok(call) => call,
             Err(error) => {

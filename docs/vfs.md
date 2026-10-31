@@ -43,12 +43,20 @@ OpenDAL
 - `HostPlugins::new(cwd)` 现在构造本地 `Workspace`，`HostPlugins::with_workspace` 供自定义工作区接入。
 - **CLI 已接线**：`Session` 持有 `Workspace`；`--mount <dir>[:<guest>][:ro|rw]` 把额外宿主目录挂进工作区（缺省 guest 为 `/mnt/<name>`）；`Session::with_workspace_and_codemode` 是新的装配入口，`cwd` 只作为兼容/显示字段。
 - `ConfigScope` 在本地 Fs 工作区继续用规范化 cwd（兼容既有记录），纯虚拟工作区用 `WorkspaceId`。
+- **执行根抽象已落地**：`Workspace::execution_root()` 本地 Fs 返回 `Direct`；`MountFs` + `OpenDalMountFs` 已提供 path-based 挂载接口、随机写缓冲、truncate/readdir/statfs；`MountHandle` 管理卸载生命周期。
+- **平台适配器（feature-gated）**：
+  - `mount-unix` → `mount_unix(workspace, options, mountpoint)`，实现 `fuse3::path::PathFilesystem`
+  - `mount-windows` → `mount_windows(workspace, options, mountpoint)`，实现 WinFsp `FileSystemContext`
+  - 两者共用 `OpenDalMountFs`，因此 POSIX 语义只维护一份
+  - Windows 构建使用 `vendor/winfsp-sys` 的预生成 bindings，不需要 libclang；运行时仍需安装 WinFsp
+  - FUSE mount 需要 `/dev/fuse` 和 root（当前未启用 `unprivileged` feature）；WinFsp 需要已安装的驱动
+- **monty 文件权限已移出解释器**：`ModManager::mount_workspace` 只把执行根映射到 `/work`；`ScriptPermissions.fs` 对 monty 不再生效；wasmtime 仅负责 CPU/内存/trap 隔离。
 
 ## 未实现（后续阶段）
 
-1. **grep/find 的 VFS gitignore**：本地 Fs 仍走 `ignore` walker 保留 `.gitignore` 语义；纯 Memory/S3 分支走 `Workspace::list`，暂不解析 `.gitignore`。
-2. **materializer**：VFS ⇄ 临时宿主目录，供 wasmtime / monty / shell 使用；CLI 的 `Fs` 根可走 `Direct` fast path。
-3. **codemode / shell 的完整 VFS 化**：codemode 仍需要宿主目录；shell 仍是 brush + 宿主 cwd。
+1. **FUSE/WinFsp 执行面**：非本地后端（Memory/S3）需要把 Workspace 挂载成宿主路径，wasmtime/monty/brush 才能完整使用；本地 Fs 仍走 `Direct`。
+2. **monty 的 Workspace 执行根**：当前 `mount_workspace` 只接受 `host_root()`，FUSE 接通后改为 `execution_root()`；`ScriptPermissions.fs` 对 monty 已不再生效，权限由 Workspace/挂载层决定。
+3. **grep/find 的 VFS gitignore**：本地 Fs 仍走 `ignore` walker 保留 `.gitignore` 语义；纯 Memory/S3 分支走 `Workspace::list`，暂不解析 `.gitignore`。
 4. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
 5. **能力降级**：`rename` fallback copy+delete、`read_range` fallback、`if_match` 乐观并发。
 6. **安全**：Fs 后端的 symlink 逃逸检查；不可信租户建议 Memory/S3。

@@ -388,10 +388,6 @@ impl Session {
         let host = host_plugins()
             .host(UiState::new())
             .expect("宿主插件应可装配");
-        #[cfg(feature = "monty")]
-        if let Some(jit) = &jit {
-            let _ = jit.mount_readonly("/work", &cwd);
-        }
         #[cfg(not(feature = "monty"))]
         let jit: Option<Arc<tower_agent_plugin_sdk::jit_host::JitHost>> = None;
 

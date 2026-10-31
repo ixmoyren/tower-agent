@@ -25,15 +25,6 @@ pub fn error_result(exception: MontyException) -> Value {
     json!({ "kind": "error", "exception": exception })
 }
 
-/// 用消息构造一个 `PermissionError` 结果。
-#[must_use]
-pub fn permission_denied(message: impl Into<String>) -> Value {
-    error_result(MontyException::new(
-        monty_types::ExcType::PermissionError,
-        Some(message.into()),
-    ))
-}
-
 /// `MontyObject` -> JSON（按 Python 值语义）。
 #[must_use]
 pub fn monty_to_json(value: &MontyObject) -> Value {

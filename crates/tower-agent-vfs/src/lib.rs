@@ -12,12 +12,22 @@
 //! 工具层只依赖 [`Workspace`]，不直接使用 `tokio::fs` 或 OpenDAL 类型。
 
 mod error;
+mod execution;
 mod mount;
+mod mounting;
 mod path;
 mod workspace;
 
 pub use error::VfsError;
+pub use execution::ExecutionRoot;
 pub use mount::{Mount, MountMode, MountTable, Resolved};
+#[cfg(all(feature = "mount-unix", unix))]
+pub use mounting::mount_unix;
+#[cfg(all(feature = "mount-windows", windows))]
+pub use mounting::mount_windows;
+pub use mounting::{
+    MountDirEntry, MountFileAttr, MountFs, MountHandle, MountOptions, MountStatFs, OpenDalMountFs,
+};
 pub use path::VfsPath;
 pub use workspace::{
     VfsEntry, VfsKind, VfsMetadata, Workspace, WorkspaceBuilder, WorkspaceCapabilities,

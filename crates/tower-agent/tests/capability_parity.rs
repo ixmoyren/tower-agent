@@ -73,8 +73,6 @@ async fn python_engine_capability_matrix() {
         )
         .host_and_jit(ui.clone())
         .expect("JIT host");
-    jit.mount_readonly("/work", workspace.path())
-        .expect("mount workspace for monty");
 
     let code = format!(
         r#"
