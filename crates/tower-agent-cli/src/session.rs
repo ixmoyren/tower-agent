@@ -25,6 +25,7 @@ use tower_agent_plugin::{PermissionPolicy, StaticPlugin};
 #[cfg(feature = "monty")]
 use tower_agent_plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
 use tower_agent_plugin_sdk::storage::{ConfigScope, ProviderCredential};
+use tower_agent_vfs::Workspace;
 
 use crate::store::CliStore;
 use tower_agent_provider::{
@@ -46,6 +47,8 @@ pub struct Session {
     service: Mutex<BoxAgentService>,
     control: BoxAgentControl,
     cwd: PathBuf,
+    /// 会话的工作区（工具与 copemode 挂载的唯一来源）。
+    workspace: Workspace,
     /// 宿主能力中心：注册表、工具目录、UI、exec、权限、Hook 与动态插件都在这里。
     host: Arc<tower_agent_plugin_host::Host>,
     /// JIT 宿主（SDK 层）：持久化、作者工具、预热与停机。
@@ -289,6 +292,28 @@ impl Session {
         )
     }
 
+    /// 用已有工作区构造会话。
+    ///
+    /// `workspace` 必须是本地 Fs 工作区（当前 codemode 仍需要宿主目录）；axum 的
+    /// Memory/S3 工作区要等 materializer 接通。
+    pub fn with_workspace_and_codemode(
+        workspace: Workspace,
+        stream: BoxStreamService,
+        model: Model,
+        messages: Vec<AgentMessage>,
+        compactor: Option<Arc<Compactor>>,
+        codemode_enabled: bool,
+    ) -> Self {
+        Self::build_with_workspace(
+            workspace,
+            stream,
+            model,
+            messages,
+            compactor,
+            codemode_enabled,
+        )
+    }
+
     fn build(
         cwd: impl AsRef<Path>,
         stream: BoxStreamService,
@@ -297,11 +322,36 @@ impl Session {
         compactor: Option<Arc<Compactor>>,
         codemode_enabled: bool,
     ) -> Self {
-        let cwd = cwd.as_ref().to_path_buf();
+        let workspace =
+            Workspace::local(cwd).expect("session: local workspace must be constructible");
+        Self::build_with_workspace(
+            workspace,
+            stream,
+            model,
+            messages,
+            compactor,
+            codemode_enabled,
+        )
+    }
+
+    fn build_with_workspace(
+        workspace: Workspace,
+        stream: BoxStreamService,
+        model: Model,
+        messages: Vec<AgentMessage>,
+        compactor: Option<Arc<Compactor>>,
+        codemode_enabled: bool,
+    ) -> Self {
+        let cwd = workspace
+            .host_root()
+            .map(Path::to_path_buf)
+            .expect("session: a host-backed workspace is required until the materializer lands");
+        let host_plugins = || {
+            tower_agent::assembly::HostPlugins::with_workspace(workspace.clone())
+                .expect("宿主插件应可装配")
+        };
         #[cfg(feature = "jit")]
-        let script_catalog = tower_agent::assembly::HostPlugins::new(&cwd)
-            .script_catalog()
-            .describe_for_llm();
+        let script_catalog = host_plugins().script_catalog().describe_for_llm();
         #[cfg(not(feature = "jit"))]
         let script_catalog = String::new();
         #[cfg(feature = "jit")]
@@ -318,24 +368,24 @@ impl Session {
         // JIT 宿主（SDK 层）：持久化、作者工具、预热与停机。
         #[cfg(feature = "monty")]
         let (host, jit) = if codemode_enabled {
-            match tower_agent::assembly::HostPlugins::new(&cwd).host_and_jit(UiState::new()) {
+            match host_plugins().host_and_jit(UiState::new()) {
                 Ok((host, jit)) => (host, Some(jit)),
                 Err(error) => {
                     eprintln!("JIT 运行时初始化失败（本次会话已关闭）：{error}");
-                    let host = tower_agent::assembly::HostPlugins::new(&cwd)
+                    let host = host_plugins()
                         .host(UiState::new())
                         .expect("宿主插件应可装配");
                     (host, None)
                 }
             }
         } else {
-            let host = tower_agent::assembly::HostPlugins::new(&cwd)
+            let host = host_plugins()
                 .host(UiState::new())
                 .expect("宿主插件应可装配");
             (host, None)
         };
         #[cfg(not(feature = "monty"))]
-        let host = tower_agent::assembly::HostPlugins::new(&cwd)
+        let host = host_plugins()
             .host(UiState::new())
             .expect("宿主插件应可装配");
         #[cfg(feature = "monty")]
@@ -364,7 +414,7 @@ impl Session {
         options.after_tool_call = Some(script_after_tool_result(Arc::clone(&script_hooks)));
         let (service, control) = crate::stack::assemble(options);
         let providers = Arc::new(
-            tower_agent::assembly::HostPlugins::new(&cwd)
+            host_plugins()
                 .providers()
                 .expect("built-in provider plugins must assemble"),
         );
@@ -372,6 +422,7 @@ impl Session {
             service: Mutex::new(service),
             control,
             cwd,
+            workspace,
             host,
             #[cfg(feature = "monty")]
             jit,
@@ -400,13 +451,22 @@ impl Session {
     pub fn with_store(mut self, store: Arc<CliStore>) -> Self {
         #[cfg(feature = "monty")]
         if let Some(jit) = &self.jit {
-            jit.set_store(
-                store.script_store(),
-                ConfigScope::from_working_dir(&self.cwd),
-            );
+            jit.set_store(store.script_store(), self.config_scope());
         }
         self.store = Some(store);
         self
+    }
+
+    /// 当前会话的项目作用域。
+    ///
+    /// 本地 Fs 工作区继续沿用规范化 cwd（兼容既有脚本/会话记录）；纯虚拟工作区用
+    /// `WorkspaceId`。
+    #[must_use]
+    pub fn config_scope(&self) -> ConfigScope {
+        match self.workspace.host_root() {
+            Some(root) => ConfigScope::from_working_dir(root),
+            None => ConfigScope::project(self.workspace.id().as_str()),
+        }
     }
 
     /// 接入 CLI 优雅停机。
@@ -493,9 +553,15 @@ impl Session {
         Arc::clone(&self.script_hooks)
     }
 
-    /// 会话的工作目录。
+    /// 会话的工作区。
+    #[must_use]
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    /// 会话的工作目录（纯虚拟工作区没有宿主目录时回退到装配时的路径）。
     pub fn cwd(&self) -> &Path {
-        &self.cwd
+        self.workspace.host_root().unwrap_or(&self.cwd)
     }
 
     /// 订阅会话事件流（交给 TUI 或自定义渲染器）。

@@ -158,6 +158,14 @@ pub struct CliArgs {
     )]
     pub codemode_mounts: Vec<String>,
 
+    /// 额外工作区挂载，可重复：`<dir>[:<guest>][:ro|rw]`（缺省 guest=/work、只读）。
+    #[arg(
+        long = "mount",
+        value_name = "dir[:guest][:ro|rw]",
+        help = "Mount an extra host directory into the workspace (repeatable): <dir>[:<guest>][:ro|rw]."
+    )]
+    pub workspace_mounts: Vec<String>,
+
     /// 列出已持久化的 codemode 会话，然后退出。
     #[arg(
         long = "codemode-sessions",

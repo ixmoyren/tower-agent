@@ -9,7 +9,10 @@ use std::{
 };
 
 use crate::{Mount, MountMode, MountTable, Resolved, VfsError, VfsPath};
-use opendal::{EntryMode, ErrorKind, Operator, services::Memory};
+use opendal::{
+    EntryMode, ErrorKind, Operator,
+    services::{Fs, Memory},
+};
 
 /// 工作区稳定标识。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -290,6 +293,31 @@ impl Workspace {
             .write()
             .map_err(|_| VfsError::Backend("mount table poisoned".to_owned()))?
             .insert(mount)
+    }
+
+    /// 把一个宿主目录挂到虚拟路径。
+    ///
+    /// CLI 的 `--mount` 与 axum 的“授权目录”都走这里；宿主目录必须已存在。
+    pub fn mount_host(
+        &self,
+        host_path: impl AsRef<Path>,
+        virtual_path: VfsPath,
+        mode: MountMode,
+    ) -> Result<(), VfsError> {
+        let host = host_path.as_ref();
+        let host = host
+            .canonicalize()
+            .map_err(|error| VfsError::InvalidMount(format!("{}: {error}", host.display())))?;
+        if !host.is_dir() {
+            return Err(VfsError::InvalidMount(format!(
+                "{} is not a directory",
+                host.display()
+            )));
+        }
+        let root = host.to_string_lossy().into_owned();
+        let operator = Operator::new(Fs::default().root(&root))
+            .map_err(|error| VfsError::Backend(error.to_string()))?;
+        self.mount(Mount::new(virtual_path, operator, mode))
     }
 
     /// 能力查询（挂载模式 + OpenDAL effective capability）。

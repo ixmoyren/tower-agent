@@ -320,12 +320,20 @@ fn main() -> ExitCode {
         runtime_credentials.push((provider.to_owned(), api_key.to_owned()));
     }
 
-    let session = Session::with_compaction_and_codemode(
-        cwd.clone(),
+    let workspace = match build_workspace(&cwd, &args.workspace_mounts) {
+        Ok(workspace) => workspace,
+        Err(error) => {
+            eprintln!("工作区初始化失败：{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let session = Session::with_workspace_and_codemode(
+        workspace.clone(),
         setup.stream_fn(),
         setup.model.clone(),
         initial_messages,
-        Arc::clone(&compactor),
+        Some(Arc::clone(&compactor)),
         !args.no_codemode,
     )
     .with_shutdown(shutdown.clone())
@@ -367,12 +375,14 @@ fn main() -> ExitCode {
     session.set_codemode_engine(codemode_engine);
     if args.codemode {
         #[cfg(feature = "rquickjs")]
-        if let Err(error) = session.enable_codemode(
-            &cwd,
-            args.codemode_session.as_deref(),
-            &args.codemode_mounts,
-        ) {
-            eprintln!("codemode 未启用：{error}");
+        {
+            if let Err(error) = session.enable_codemode(
+                &cwd,
+                args.codemode_session.as_deref(),
+                &args.codemode_mounts,
+            ) {
+                eprintln!("codemode 未启用：{error}");
+            }
         }
         #[cfg(not(feature = "rquickjs"))]
         eprintln!("codemode 未启用：本构建未包含 codemode（缺少 `codemode` feature）。");
@@ -455,6 +465,40 @@ fn load_mcp_plugin(
         return Ok(None);
     };
     Ok(Some(Arc::new(plugin)))
+}
+
+fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Workspace, String> {
+    let workspace = tower_agent_vfs::Workspace::local(cwd).map_err(|error| error.to_string())?;
+    for spec in specs {
+        let mount = tower_agent_plugin_sdk::codemode::Mount::parse(spec)?;
+        let explicit_guest = spec.split(':').skip(1).any(|part| part.starts_with('/'));
+        let guest = if explicit_guest {
+            mount.guest.clone()
+        } else {
+            let name = mount
+                .host
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("mount");
+            format!("/mnt/{name}")
+        };
+        let host = if mount.host.is_absolute() {
+            mount.host
+        } else {
+            cwd.join(&mount.host)
+        };
+        let mode = if mount.read_only {
+            tower_agent_vfs::MountMode::ReadOnly
+        } else {
+            tower_agent_vfs::MountMode::ReadWrite
+        };
+        let virtual_path =
+            tower_agent_vfs::VfsPath::parse(&guest).map_err(|error| error.to_string())?;
+        workspace
+            .mount_host(host, virtual_path, mode)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(workspace)
 }
 
 fn print_sessions() -> ExitCode {
@@ -1024,6 +1068,18 @@ fn default_workers() -> usize {
 mod tests {
     use super::*;
     use crate::session::write_event;
+
+    #[tokio::test]
+    async fn workspace_mounts_are_visible_to_vfs() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let data = root.path().join("data");
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(data.join("note.txt"), "mounted").expect("note");
+        let workspace = build_workspace(root.path(), &["data:/data:ro".to_owned()])
+            .expect("build workspace with mount");
+        let note = workspace.resolve("/data/note.txt").expect("path");
+        assert_eq!(workspace.read(&note).await.expect("read"), b"mounted");
+    }
 
     #[test]
     fn worker_count_parses_overrides() {

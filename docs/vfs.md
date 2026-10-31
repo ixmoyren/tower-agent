@@ -29,7 +29,7 @@ OpenDAL
 
 **OpenDAL 是存储抽象**；`tower-agent-vfs` 是工作区语义层。不要另外定义一套 `VirtualFs` trait 去重复 OpenDAL 的操作。
 
-## 已实现（Phase 1 + 工具迁移）
+## 已实现（Phase 1 + 工具/CLI 接线）
 
 - `VfsPath`：`\` 规范化、`.` 折叠、拒绝越根 `..`、`/` 根。
 - `MountMode` / `Mount` / `MountTable`：最长前缀匹配、每挂载 prefix、只读模式、重复挂载拒绝。
@@ -41,14 +41,17 @@ OpenDAL
 - 单元测试：路径规范化、挂载最长前缀、Memory 往返、Fs 后端、只读拒绝。
 - **六个内置工具已切到 `Workspace`**：`read/write/edit/grep/find/ls` 的构造器接受 `Workspace`，保留 `create_*_tool(cwd)` 兼容包装。
 - `HostPlugins::new(cwd)` 现在构造本地 `Workspace`，`HostPlugins::with_workspace` 供自定义工作区接入。
+- **CLI 已接线**：`Session` 持有 `Workspace`；`--mount <dir>[:<guest>][:ro|rw]` 把额外宿主目录挂进工作区（缺省 guest 为 `/mnt/<name>`）；`Session::with_workspace_and_codemode` 是新的装配入口，`cwd` 只作为兼容/显示字段。
+- `ConfigScope` 在本地 Fs 工作区继续用规范化 cwd（兼容既有记录），纯虚拟工作区用 `WorkspaceId`。
 
 ## 未实现（后续阶段）
 
 1. **grep/find 的 VFS gitignore**：本地 Fs 仍走 `ignore` walker 保留 `.gitignore` 语义；纯 Memory/S3 分支走 `Workspace::list`，暂不解析 `.gitignore`。
 2. **materializer**：VFS ⇄ 临时宿主目录，供 wasmtime / monty / shell 使用；CLI 的 `Fs` 根可走 `Direct` fast path。
-3. **CLI / axum 完整接线**：CLI 仍持有 `cwd` 用于 codemode 挂载和 `ConfigScope`；axum 尚无示例。
-4. **能力降级**：`rename` fallback copy+delete、`read_range` fallback、`if_match` 乐观并发。
-5. **安全**：Fs 后端的 symlink 逃逸检查；不可信租户建议 Memory/S3。
+3. **codemode / shell 的完整 VFS 化**：codemode 仍需要宿主目录；shell 仍是 brush + 宿主 cwd。
+4. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
+5. **能力降级**：`rename` fallback copy+delete、`read_range` fallback、`if_match` 乐观并发。
+6. **安全**：Fs 后端的 symlink 逃逸检查；不可信租户建议 Memory/S3。
 
 ## 约束
 

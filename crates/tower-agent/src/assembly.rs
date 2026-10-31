@@ -261,6 +261,8 @@ impl HostPlugins {
             Ok::<_, PluginError>((providers, storage_backends))
         })?;
         let (providers, storage_backends) = inspected?;
+        #[cfg(not(feature = "storage-turso"))]
+        let _ = storage_backends;
         Ok(HostAssembly {
             tools,
             providers,
