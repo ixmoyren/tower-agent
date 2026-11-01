@@ -103,10 +103,47 @@ async fn fuse_round_trip_covers_posix_file_operations() {
     std::fs::remove_file(mnt.join("renamed.txt")).unwrap();
     assert!(workspace.stat(&workspace.resolve("renamed.txt").unwrap()).await.is_err());
 
-    // 8. 元数据：mode 来自工作区，目录是 0o755。
+    // 8. 目录项里 `.` 与 `..` 各出现一次（FUSE 适配器不再重复添加）。
+    let listing = std::process::Command::new("ls")
+        .arg("-a")
+        .arg(mnt.join("dir"))
+        .output()
+        .expect("ls");
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    let names: Vec<&str> = listing.split_whitespace().collect();
+    assert_eq!(
+        names.iter().filter(|name| **name == ".").count(),
+        1,
+        "duplicate `.` entries: {names:?}"
+    );
+    assert_eq!(
+        names.iter().filter(|name| **name == "..").count(),
+        1,
+        "duplicate `..` entries: {names:?}"
+    );
+
+    // 9. 元数据：mode 来自工作区，目录是 0o755。
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(mnt.join("dir")).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o755);
+
+    // 10. statfs：`df` 不应显示 4 KiB 的假容量。
+    let df = std::process::Command::new("df")
+        .arg("-k")
+        .arg(&mnt)
+        .output()
+        .expect("df");
+    let df = String::from_utf8_lossy(&df.stdout);
+    let line = df.lines().nth(1).unwrap_or_default();
+    let total_kb: u64 = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    assert!(
+        total_kb > 1024,
+        "statfs must report a usable capacity, got {total_kb} KiB ({line:?})"
+    );
 
     handle.unmount_async().await;
     assert!(!is_mounted(&mnt), "mount must be gone after unmount");

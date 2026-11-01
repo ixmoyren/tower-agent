@@ -166,25 +166,6 @@ fn path_from_os(path: &OsStr) -> Result<VfsPath, fuse3::Errno> {
     VfsPath::parse(text).map_err(|_| libc::ENOENT.into())
 }
 
-/// 目录项；补上 POSIX 要求的 `.` 与 `..`。
-async fn directory_entries(
-    fs: &Fuse3Adapter,
-    path: &VfsPath,
-) -> fuse3::Result<Vec<crate::MountDirEntry>> {
-    let mut entries = fs.fs.readdir(path).await.map_err(io_error)?;
-    let mut with_dots = Vec::with_capacity(entries.len() + 2);
-    with_dots.push(crate::MountDirEntry {
-        name: OsStr::new(".").to_owned(),
-        kind: VfsKind::Directory,
-    });
-    with_dots.push(crate::MountDirEntry {
-        name: OsStr::new("..").to_owned(),
-        kind: VfsKind::Directory,
-    });
-    with_dots.append(&mut entries);
-    Ok(with_dots)
-}
-
 fn kind_from_vfs(kind: VfsKind) -> FileType {
     match kind {
         VfsKind::File => FileType::RegularFile,
@@ -231,6 +212,8 @@ fn io_error(error: VfsError) -> fuse3::Errno {
         VfsError::PermissionDenied(_) | VfsError::ReadOnly(_) => libc::EACCES.into(),
         VfsError::DirectoryNotEmpty(_) => libc::ENOTEMPTY.into(),
         VfsError::ConditionNotMatch(_) => libc::EAGAIN.into(),
+        VfsError::NotADirectory(_) => libc::ENOTDIR.into(),
+        VfsError::MountHasChildren(_) => libc::EBUSY.into(),
         VfsError::Unsupported { .. } => libc::EOPNOTSUPP.into(),
         VfsError::InvalidPath(_) => libc::EINVAL.into(),
         _ => libc::EIO.into(),
@@ -463,7 +446,8 @@ impl PathFilesystem for Fuse3Adapter {
         >,
     > {
         let path = path_from_os(path)?;
-        let entries = directory_entries(self, &path).await?;
+        // `MountFs::readdir` 已经返回 `.` 与 `..`，这里不能再补一遍。
+        let entries = self.fs.readdir(&path).await.map_err(io_error)?;
         let skip = usize::try_from(offset.max(0)).unwrap_or(0);
         let entries = entries
             .into_iter()
@@ -497,7 +481,8 @@ impl PathFilesystem for Fuse3Adapter {
         // 内核会启用 FUSE_DO_READDIRPLUS；不实现它会让 `read_dir` 直接
         // 拿到 ENOSYS（fuse3 的默认实现就是 ENOSYS）。
         let path = path_from_os(path)?;
-        let entries = directory_entries(self, &path).await?;
+        // `MountFs::readdir` 已经返回 `.` 与 `..`，这里不能再补一遍。
+        let entries = self.fs.readdir(&path).await.map_err(io_error)?;
         let skip = usize::try_from(offset).unwrap_or(0);
         let mut out = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate().skip(skip) {

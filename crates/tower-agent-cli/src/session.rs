@@ -306,6 +306,31 @@ impl Session {
     ) -> Self {
         Self::build_with_workspace(
             workspace,
+            None,
+            stream,
+            model,
+            messages,
+            compactor,
+            codemode_enabled,
+        )
+    }
+
+    /// 与 [`Session::with_workspace_and_codemode`] 相同，但显式指定执行根。
+    ///
+    /// `exec_root` 是 shell / codemode（wasmtime）看到的目录：传 FUSE 挂载点时，
+    /// 外部进程看到的是完整的 VFS 视图（额外挂载、只读语义），而不是宿主根。
+    pub fn with_workspace_codemode_and_root(
+        workspace: Workspace,
+        exec_root: Option<PathBuf>,
+        stream: BoxStreamService,
+        model: Model,
+        messages: Vec<AgentMessage>,
+        compactor: Option<Arc<Compactor>>,
+        codemode_enabled: bool,
+    ) -> Self {
+        Self::build_with_workspace(
+            workspace,
+            exec_root,
             stream,
             model,
             messages,
@@ -326,6 +351,7 @@ impl Session {
             Workspace::local(cwd).expect("session: local workspace must be constructible");
         Self::build_with_workspace(
             workspace,
+            None,
             stream,
             model,
             messages,
@@ -336,6 +362,7 @@ impl Session {
 
     fn build_with_workspace(
         workspace: Workspace,
+        exec_root: Option<PathBuf>,
         stream: BoxStreamService,
         model: Model,
         messages: Vec<AgentMessage>,
@@ -347,8 +374,12 @@ impl Session {
             .map(Path::to_path_buf)
             .expect("session: the CLI always builds a local workspace with a host root");
         let host_plugins = || {
-            tower_agent::assembly::HostPlugins::with_workspace(workspace.clone())
-                .expect("宿主插件应可装配")
+            let plugins = tower_agent::assembly::HostPlugins::with_workspace(workspace.clone())
+                .expect("宿主插件应可装配");
+            match &exec_root {
+                Some(root) => plugins.with_exec_root(root.clone()),
+                None => plugins,
+            }
         };
         #[cfg(feature = "jit")]
         let script_catalog = host_plugins().script_catalog().describe_for_llm();

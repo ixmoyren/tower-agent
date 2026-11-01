@@ -65,3 +65,34 @@ pub(crate) fn host_bridge(
     });
     Arc::new(ChannelHost { tx })
 }
+
+#[cfg(test)]
+mod tests {
+    use tower_agent_core::UiState;
+    use tower_agent_plugin::{AbiValue, ArchivedAbiValue};
+    use tower_agent_plugin_sdk::PluginRegistry;
+
+    use super::host_bridge;
+    use crate::Host;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bridge_answers_workspace_root_for_dynamic_plugins() {
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_workspace_root("/tmp/exec-root");
+        let dispatch = host_bridge(&host, "shell", &tokio::runtime::Handle::current());
+
+        // 插件侧是同步调用：放在阻塞线程里，避免 `blocking_recv` 在 async 上下文 panic。
+        let reply = tokio::task::spawn_blocking(move || {
+            let request = AbiValue::from_json(&serde_json::json!({}));
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&request).expect("archive");
+            let archived = rkyv::access::<ArchivedAbiValue, rkyv::rancor::Error>(&bytes)
+                .expect("access");
+            dispatch.call("workspace_root", archived)
+        })
+        .await
+        .expect("join")
+        .expect("host reply");
+
+        assert_eq!(reply.to_json(), serde_json::json!("/tmp/exec-root"));
+    }
+}

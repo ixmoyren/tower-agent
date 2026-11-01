@@ -5499,6 +5499,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "futures-util",
+ "rkyv",
  "semver",
  "serde_json",
  "tempfile",

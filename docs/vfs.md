@@ -1,6 +1,6 @@
 # 工作区虚拟文件系统（VFS）
 
-状态：**alpha（Phase 1 语义基本成型，仍在整改）**。设计审计与整改进度见 [`vfs-audit.md`](./vfs-audit.md)。工具、wasmtime、CLI/axum 的接入按下面的阶段继续。
+状态：**alpha（Phase 1 语义基本成型，仍在整改）**。设计审计与整改进度见 [`vfs-audit.md`](./vfs-audit.md)，整改后的复审（含各 crate 采用度）见 [`vfs-review.md`](./vfs-review.md)。工具、wasmtime、CLI/axum 的接入按下面的阶段继续。
 
 ## 目标
 
@@ -59,6 +59,8 @@ OpenDAL
   - 目录操作补了 `opendir` 与 `readdirplus`（fuse3 默认返回 ENOSYS，会让 `std::fs::read_dir` 直接失败），并返回 POSIX 要求的 `.`/`..` 项。
   - 卸载先 `fusermount3 -u`，遇到 busy 退化为 `fusermount3 -u -z`（惰性卸载）；两者都失败才保留挂载点。
   - **约束**：FUSE 服务任务运行在调用 `mount_unix` 的 tokio runtime 上；不要在 current-thread runtime 的线程里做阻塞式 `std::fs` 操作（会死锁），用 multi-thread runtime 或 `spawn_blocking`。
+  - CLI 的 `fuse` feature 默认关闭（避免强制 FUSE 头文件依赖）；`cargo build -p tower-agent-cli --features fuse` 后，shell/codemode 才能在挂载点里执行。
+  - 外部进程经 FUSE 访问时，每次 I/O 都会走 OpenDAL，重 IO 场景比直接宿主目录慢；大文件还受 `MountFs` 整文件缓冲限制。
 - **monty 文件权限已移出解释器，且已删除 `monty-fs`**：`ModManager` 只保存 `Workspace` 的执行根；`fs::handle_os_call` 直接映射 `OsFunctionCall` 到 `/work`，路径越界/`..` 由宿主拒绝；`ScriptPermissions.fs` 对 monty 不再生效；wasmtime 仅负责 CPU/内存/trap 隔离。
 - **能力降级**：`read_range` 在远端不支持 range 时整文件读取再切片；`rename` 跨挂载或后端不支持时退化为 copy + delete；`copy` 支持目录递归；`WriteOptions.if_match` 走 OpenDAL `write_with.if_match`。
 - **安全问题**：每个 `Mount` 可携带自己的 `host_root`；`read/read_range/stat/list/write/create_dir/remove/rename/copy/host_path` 全部经过同一个包含性检查（canonicalize 最近存在的祖先），拒绝符号链接逃出**该挂载**的宿主根。工作区根和每个挂载根都拒绝被修改/删除；`rename`/`copy` 拒绝自嵌套。
@@ -69,6 +71,8 @@ OpenDAL
 - **读-改-写**：`Workspace::modify(path, attempts, f)` 在进程内按路径互斥；后端支持 `write_with_if_match` 时再带 ETag 重试（`ConditionNotMatch`），冲突不会被静默覆盖。`edit` 工具已经改用它。
 - **权限位**：`VfsMetadata::mode` 在本地 `Fs` 上返回真实 POSIX 权限（含 exec 位），挂载层据此设置 FUSE/WinFsp 权限；对象存储为 `None`，回退 0o644/0o755。
 - **物化执行根**：`Workspace::materialize` 把任意工作区导出成宿主临时目录（`MaterializedWorkspace`，Drop 自动清理），`flush_back` 写回新增/修改的文件；`ExecutionRoot::Materialized` 与 `Workspace::materialize_execution_root` 让 shell / monty / wasmtime 在没有 FUSE 的平台上也能执行，本地安全单根工作区仍然直接 `Direct`。
+- **执行根已接到 shell 与 wasmtime**：`mount_execution_root()` 的挂载点（或宿主根）通过宿主函数 `workspace_root` 暴露给动态插件（插件用 `AbiHostCall` 请求、`AbiHostResult` 取回）；`shell` 插件每次调用前把会话 cwd 切到该路径，codemode（wasmtime）把该路径只读挂到 `/work`。CLI 用 `--features fuse` 打开这条链路（需要 `/dev/fuse` + `fusermount3`），没有 FUSE 时回退到宿主工作目录；额外挂载、只读语义因此对 shell 与脚本可见。
+  端到端验证：`TPA_SHELL_PLUGIN=target/debug/libtower_agent_plugin_shell.so cargo test -p tower-agent-plugin --features dynamic --test shell_dynamic`（`pwd` 落在宿主给的执行根）；`cargo test -p tower-agent-cli --features fuse --bin tower-agent execution_root -- --ignored`（挂载点里能读到 `/data/note.txt`）。
 - **卸载**：`MountHandle` 的卸载放到独立线程并带超时（`DEFAULT_UNMOUNT_TIMEOUT`，可用 `with_timeout` 覆盖），`unmount_async` 供异步调用；超时后 Drop 不再阻塞，后台线程继续完成卸载。
 - **可观测性**：`tracing` 事件覆盖写/删/改名/复制/挂载/配额超限；`audit_sink` 提供结构化审计回调。
 - **审计**：`WorkspaceBuilder::audit_sink` 注入回调，`write`/`create_dir`/`remove`/`rename`/`copy`/`mount`/`unmount` 每次尝试（含被拒绝的越权尝试）都会产生 `VfsAuditEvent { operation, path, target }`。

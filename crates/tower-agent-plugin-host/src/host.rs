@@ -50,6 +50,8 @@ pub struct Host {
     shadowed_tools: Mutex<Vec<ShadowedTool>>,
     hook_registry: Mutex<Option<Arc<ScriptHookRegistry>>>,
     kv: Mutex<BTreeMap<String, Value>>,
+    /// 供动态插件查询的执行根（FUSE 挂载点 / 宿主目录）。
+    workspace_root: Mutex<Option<std::path::PathBuf>>,
     closed: AtomicBool,
 }
 
@@ -82,6 +84,7 @@ impl Host {
             shadowed_tools: Mutex::new(Vec::new()),
             hook_registry: Mutex::new(None),
             kv: Mutex::new(BTreeMap::new()),
+            workspace_root: Mutex::new(None),
             closed: AtomicBool::new(false),
         })
     }
@@ -90,6 +93,25 @@ impl Host {
     #[must_use]
     pub fn ui(&self) -> UiState {
         self.ui.clone()
+    }
+
+    /// 设置插件可见的执行根（FUSE 挂载点或宿主工作区目录）。
+    ///
+    /// 动态插件（如 `shell`）通过宿主函数 `workspace_root` 查询它，从而在
+    /// 挂载点里执行命令，而不是在进程 cwd 里。
+    pub fn set_workspace_root(&self, root: impl Into<std::path::PathBuf>) {
+        if let Ok(mut slot) = self.workspace_root.lock() {
+            *slot = Some(root.into());
+        }
+    }
+
+    /// 当前插件可见的执行根。
+    #[must_use]
+    pub fn workspace_root(&self) -> Option<std::path::PathBuf> {
+        self.workspace_root
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     /// 宿主能力表（含内置工具与解析出来的插件工具）。
@@ -337,6 +359,13 @@ impl Host {
                     .unwrap_or(Value::Null);
                 self.state_set(key, value);
                 Ok(Value::Null)
+            }
+            "workspace_root" => {
+                // 只读路径信息，不授予额外能力；未设置时返回 null。
+                Ok(self
+                    .workspace_root()
+                    .map(|root| Value::String(root.to_string_lossy().into_owned()))
+                    .unwrap_or(Value::Null))
             }
             "state_get" => {
                 self.authorize(&call.plugin, Capability::State)?;
@@ -795,5 +824,43 @@ impl tower_agent_plugin_sdk::jit::JitHostServices for Host {
         call: HostCall,
     ) -> futures_util::future::BoxFuture<'_, Result<Value, String>> {
         Box::pin(Host::dispatch(self, call))
+    }
+}
+
+#[cfg(test)]
+mod workspace_root_tests {
+    use super::Host;
+    use tower_agent_core::UiState;
+    use tower_agent_plugin_sdk::jit::HostCall;
+    use tower_agent_plugin_sdk::PluginRegistry;
+
+    fn call(function: &str) -> HostCall {
+        HostCall {
+            function: function.to_owned(),
+            args: Vec::new(),
+            kwargs: std::collections::BTreeMap::new(),
+            setup: false,
+            plugin: "shell".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_root_is_shared_with_plugins() {
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        assert_eq!(host.workspace_root(), None);
+        assert_eq!(
+            host.dispatch(call("workspace_root")).await.unwrap(),
+            serde_json::Value::Null
+        );
+
+        host.set_workspace_root("/tmp/workspace-mount");
+        assert_eq!(
+            host.workspace_root().as_deref(),
+            Some(std::path::Path::new("/tmp/workspace-mount"))
+        );
+        assert_eq!(
+            host.dispatch(call("workspace_root")).await.unwrap(),
+            serde_json::json!("/tmp/workspace-mount")
+        );
     }
 }

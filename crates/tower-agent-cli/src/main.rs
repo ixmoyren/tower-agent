@@ -328,8 +328,16 @@ fn main() -> ExitCode {
         }
     };
 
-    let session = Session::with_workspace_and_codemode(
+    // shell / codemode 使用的执行根：额外挂载时用 FUSE 挂载点（完整 VFS 视图），
+    // 否则就是宿主根目录。句柄必须活到进程结束，Drop 时卸载。
+    let execution_root = prepare_execution_root(&runtime, &workspace);
+    let exec_root_path = execution_root
+        .as_ref()
+        .map(|root| root.path().to_path_buf());
+
+    let session = Session::with_workspace_codemode_and_root(
         workspace.clone(),
+        exec_root_path.clone(),
         setup.stream_fn(),
         setup.model.clone(),
         initial_messages,
@@ -376,8 +384,9 @@ fn main() -> ExitCode {
     if args.codemode {
         #[cfg(feature = "rquickjs")]
         {
+            let codemode_root = exec_root_path.as_deref().unwrap_or(&cwd);
             if let Err(error) = session.enable_codemode(
-                &cwd,
+                codemode_root,
                 args.codemode_session.as_deref(),
                 &args.codemode_mounts,
             ) {
@@ -465,6 +474,25 @@ fn load_mcp_plugin(
         return Ok(None);
     };
     Ok(Some(Arc::new(plugin)))
+}
+
+/// 为 shell / codemode 准备执行根。
+///
+/// 本地单根工作区直接返回宿主目录；有多余挂载（或非本地后端）时挂一次 FUSE，
+/// 让外部进程看到带挂载的 VFS 视图。失败时返回 `None`，调用方回退到 `cwd`。
+fn prepare_execution_root(
+    runtime: &tokio::runtime::Runtime,
+    workspace: &tower_agent_vfs::Workspace,
+) -> Option<tower_agent_vfs::ExecutionRoot> {
+    match runtime.block_on(workspace.mount_execution_root()) {
+        Ok(root) => Some(root),
+        Err(error) => {
+            eprintln!(
+                "提示：无法为 shell / codemode 准备执行根（{error}），它们将使用宿主工作目录。"
+            );
+            None
+        }
+    }
 }
 
 fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Workspace, String> {
@@ -1068,6 +1096,33 @@ fn default_workers() -> usize {
 mod tests {
     use super::*;
     use crate::session::write_event;
+
+    #[test]
+    #[cfg(all(unix, feature = "fuse"))]
+    #[ignore = "requires /dev/fuse and fusermount3"]
+    fn execution_root_mounts_when_the_workspace_has_extra_mounts() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let data = root.path().join("data");
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(data.join("note.txt"), "mounted").expect("note");
+        let workspace = build_workspace(root.path(), &["data:/data:ro".to_owned()])
+            .expect("workspace with mount");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let exec_root = prepare_execution_root(&runtime, &workspace).expect("execution root");
+        assert!(
+            matches!(exec_root, tower_agent_vfs::ExecutionRoot::Mounted(_)),
+            "extra mounts must force a FUSE mount, got {exec_root:?}"
+        );
+        // 外部进程（shell/wasmtime）通过这个路径看到挂载视图。
+        assert_eq!(
+            std::fs::read(exec_root.path().join("data/note.txt")).unwrap(),
+            b"mounted"
+        );
+    }
 
     #[tokio::test]
     async fn workspace_mounts_are_visible_to_vfs() {

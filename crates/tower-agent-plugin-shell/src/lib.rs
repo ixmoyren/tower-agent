@@ -20,7 +20,8 @@ use stabby::{string::String as AbiString, vec::Vec as AbiVec};
 use tower::Service;
 use tower_agent_plugin_sdk::{
     AbiBuffer, AbiCapability, AbiManifest, AbiToolCall, AbiToolDescriptor, AbiToolResult, AbiValue,
-    AbiVersion, ArchivedAbiToolCall, HostVTable, declare_dynamic_plugin, rkyv,
+    AbiHostCall, AbiVersion, ArchivedAbiHostResult, ArchivedAbiToolCall, HostVTable,
+    declare_dynamic_plugin, rkyv,
 };
 use tower_agent_provider::{JsonValue, ToolCall};
 use tower_agent_runtime::ToolCallRequest;
@@ -48,9 +49,57 @@ struct Worker {
 enum WorkerRequest {
     Run {
         call: AbiToolCall,
+        /// 宿主给的执行根；`None` 时沿用进程 cwd。
+        root: Option<PathBuf>,
         reply: SyncSender<AbiToolResult>,
     },
     Shutdown,
+}
+
+/// 宿主 vtable 的副本（进程内有效，由加载器保证生命周期）。
+#[derive(Clone, Copy)]
+struct HostBridge {
+    ctx: *const std::ffi::c_void,
+    call: extern "C" fn(
+        ctx: *const std::ffi::c_void,
+        request_ptr: *const u8,
+        request_len: usize,
+    ) -> AbiBuffer,
+}
+
+// 宿主 vtable 本身是不可变函数表 + 由宿主持有的上下文；跨线程调用由宿主
+// 的通道桥保证安全。
+unsafe impl Send for HostBridge {}
+unsafe impl Sync for HostBridge {}
+
+static HOST: OnceLock<HostBridge> = OnceLock::new();
+static WORKSPACE_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// 向宿主查询执行根（缓存一次）。失败时返回 `None`，shell 继续用进程 cwd。
+fn workspace_root() -> Option<PathBuf> {
+    WORKSPACE_ROOT
+        .get_or_init(|| {
+            let host = HOST.get()?;
+            let request = AbiHostCall {
+                function: "workspace_root".to_owned(),
+                args: AbiValue::from_json(&serde_json::json!({})),
+            };
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&request).ok()?;
+            // SAFETY: `ctx` 与 `call` 来自加载器传入的 vtable，生命周期覆盖插件；
+            // 返回的缓冲由宿主持有到下一次调用，这里立即拷贝读取。
+            let buffer = (host.call)(host.ctx, bytes.as_ptr(), bytes.len());
+            if buffer.ptr.is_null() {
+                return None;
+            }
+            let reply = unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) };
+            let result = rkyv::access::<ArchivedAbiHostResult, rkyv::rancor::Error>(reply).ok()?;
+            let value = match result {
+                ArchivedAbiHostResult::Ok(value) => AbiValue::from_archived(value).to_json(),
+                ArchivedAbiHostResult::Err(_) => return None,
+            };
+            value.as_str().map(PathBuf::from)
+        })
+        .clone()
 }
 
 extern "C" fn shell_manifest() -> AbiManifest {
@@ -69,7 +118,15 @@ extern "C" fn shell_manifest() -> AbiManifest {
     }
 }
 
-extern "C" fn shell_init(_host: *const HostVTable) -> bool {
+extern "C" fn shell_init(host: *const HostVTable) -> bool {
+    if !host.is_null() {
+        // SAFETY: 加载器保证 vtable 在插件生命周期内有效。
+        let vtable = unsafe { &*host };
+        let _ = HOST.set(HostBridge {
+            ctx: vtable.ctx,
+            call: vtable.call,
+        });
+    }
     let worker = WORKER.get_or_init(|| Mutex::new(None));
     let mut slot = worker
         .lock()
@@ -152,6 +209,7 @@ fn shell_tool_descriptors() -> AbiVec<AbiToolDescriptor> {
 }
 
 fn dispatch(call: AbiToolCall) -> Result<AbiToolResult, String> {
+    let root = workspace_root();
     let worker = WORKER
         .get()
         .ok_or_else(|| "dynamic shell plugin is not initialized".to_owned())?
@@ -163,7 +221,7 @@ fn dispatch(call: AbiToolCall) -> Result<AbiToolResult, String> {
     let (reply, response) = mpsc::sync_channel(1);
     worker
         .requests
-        .send(WorkerRequest::Run { call, reply })
+        .send(WorkerRequest::Run { call, root, reply })
         .map_err(|_| "dynamic shell worker stopped".to_owned())?;
     response
         .recv()
@@ -186,9 +244,12 @@ fn spawn_worker() -> Result<Worker, String> {
             };
             let shell = ShellTool::new(cwd);
             while let Ok(request) = receiver.recv() {
-                let WorkerRequest::Run { call, reply } = request else {
+                let WorkerRequest::Run { call, root, reply } = request else {
                     break;
                 };
+                if let Some(root) = root {
+                    shell.set_workspace_root(root);
+                }
                 let result = runtime.block_on(run_shell(&shell, call));
                 let _ = reply.send(result);
             }

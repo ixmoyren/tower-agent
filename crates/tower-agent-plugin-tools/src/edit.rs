@@ -231,6 +231,8 @@ fn error_code(error: &VfsError) -> String {
         VfsError::QuotaExceeded => "EDQUOT".to_owned(),
         VfsError::DirectoryNotEmpty(_) => "ENOTEMPTY".to_owned(),
         VfsError::ConditionNotMatch(_) => "EAGAIN".to_owned(),
+        VfsError::NotADirectory(_) => "ENOTDIR".to_owned(),
+        VfsError::MountHasChildren(_) => "EBUSY".to_owned(),
         VfsError::Backend(_) | VfsError::InvalidMount(_) => "EIO".to_owned(),
     }
 }

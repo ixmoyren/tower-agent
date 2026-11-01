@@ -76,6 +76,8 @@ struct OpenFile {
     data: Vec<u8>,
     dirty: bool,
     read_only: bool,
+    /// 每次写入/截断递增；`flush` 只清除自己快照对应的 dirty。
+    generation: u64,
 }
 
 /// 平台无关的 path-based 挂载接口。
@@ -425,6 +427,7 @@ impl MountFs for OpenDalMountFs {
                     data,
                     dirty,
                     read_only: !write,
+                    generation: 0,
                 },
             );
         Ok(handle)
@@ -460,12 +463,13 @@ impl MountFs for OpenDalMountFs {
             }
             file.data[start..end].copy_from_slice(data);
             file.dirty = true;
+            file.generation = file.generation.wrapping_add(1);
             Ok(written)
         })?
     }
 
     async fn flush(&self, handle: u64) -> Result<(), VfsError> {
-        let (path, data, dirty) = {
+        let (path, data, dirty, generation) = {
             let handles = self
                 .handles
                 .lock()
@@ -473,11 +477,22 @@ impl MountFs for OpenDalMountFs {
             let file = handles
                 .get(&handle)
                 .ok_or_else(|| VfsError::NotFound(format!("mount handle {handle}")))?;
-            (file.path.clone(), file.data.clone(), file.dirty)
+            (
+                file.path.clone(),
+                file.data.clone(),
+                file.dirty,
+                file.generation,
+            )
         };
         if dirty {
             self.workspace.write(&path, &data).await?;
-            self.with_handle(handle, |file| file.dirty = false)?;
+            // 写回期间可能又有写入：只在 generation 未变时清除 dirty，
+            // 否则会丢掉 flush 快照之后到达的数据。
+            self.with_handle(handle, |file| {
+                if file.generation == generation {
+                    file.dirty = false;
+                }
+            })?;
         }
         Ok(())
     }
@@ -583,6 +598,7 @@ impl MountFs for OpenDalMountFs {
                     }
                     file.data.resize(len, 0);
                     file.dirty = true;
+                    file.generation = file.generation.wrapping_add(1);
                     updated_handle = true;
                 }
             }
@@ -596,10 +612,25 @@ impl MountFs for OpenDalMountFs {
     }
 
     async fn statfs(&self) -> Result<MountStatFs, VfsError> {
+        const BLOCK_SIZE: u64 = 4096;
+        // 没有配额时报告一个足够大的合成容量；有配额时按「剩余额度」报告，
+        // `df` 才不会显示总容量 4 KiB。
+        let total_bytes = self
+            .workspace
+            .quota()
+            .max_total_bytes
+            .unwrap_or(1 << 40);
+        let used = self.workspace.used_bytes().min(total_bytes);
+        let blocks = total_bytes / BLOCK_SIZE;
+        let blocks_free = if self.options.read_only {
+            0
+        } else {
+            (total_bytes - used) / BLOCK_SIZE
+        };
         Ok(MountStatFs {
-            block_size: 4096,
-            blocks: 1,
-            blocks_free: u64::from(!self.options.read_only),
+            block_size: u32::try_from(BLOCK_SIZE).unwrap_or(4096),
+            blocks,
+            blocks_free,
         })
     }
 }
@@ -682,6 +713,29 @@ mod tests {
         assert_eq!(fs.getattr(&path).await.unwrap().len, 2);
         fs.release(handle).await.unwrap();
         assert_eq!(workspace.read(&path).await.unwrap(), b"AB");
+    }
+
+    #[tokio::test]
+    async fn readdir_returns_dot_entries_exactly_once() {
+        let workspace = Workspace::memory().unwrap();
+        workspace
+            .write_with(
+                &workspace.resolve("d/f.txt").unwrap(),
+                b"x",
+                crate::WriteOptions {
+                    create_parent: true,
+                    ..crate::WriteOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        let fs = OpenDalMountFs::new(workspace, MountOptions::default());
+        let entries = fs.readdir(&VfsPath::parse("/d").unwrap()).await.unwrap();
+        let names: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![".", "..", "f.txt"]);
     }
 
     #[tokio::test]

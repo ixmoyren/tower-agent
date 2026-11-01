@@ -33,6 +33,8 @@ pub use tower_agent_plugin_sdk::codemode::{Mount, SessionRoot};
 /// 宿主静态插件集合的组装器。
 pub struct HostPlugins {
     cwd: PathBuf,
+    /// 交给 shell / codemode 的执行根（FUSE 挂载点或宿主目录）；`None` 时用 `cwd`。
+    exec_root: Option<PathBuf>,
     workspace: Workspace,
     extra: Vec<Arc<dyn StaticPlugin>>,
     excluded_plugins: BTreeSet<String>,
@@ -71,6 +73,7 @@ impl HostPlugins {
             .expect("HostPlugins::new: local workspace must be constructible");
         Self {
             cwd,
+            exec_root: None,
             workspace,
             extra: Vec::new(),
             excluded_plugins: BTreeSet::new(),
@@ -90,12 +93,23 @@ impl HostPlugins {
         })?;
         Ok(Self {
             cwd: cwd.to_path_buf(),
+            exec_root: None,
             workspace,
             extra: Vec::new(),
             excluded_plugins: BTreeSet::new(),
             #[cfg(feature = "rquickjs")]
             codemode: None,
         })
+    }
+
+    /// 指定 shell / codemode 使用的执行根。
+    ///
+    /// 传 FUSE 挂载点时，外部进程（shell、wasmtime）看到的是完整的 VFS 视图
+    /// （额外挂载、只读语义），而不是宿主根目录。
+    #[must_use]
+    pub fn with_exec_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.exec_root = Some(root.into());
+        self
     }
 
     /// 向模型声明的解释器目录。
@@ -198,10 +212,14 @@ impl HostPlugins {
     /// 都由返回的 [`Host`] 统一持有；CLI / axum 共用它，解释器只是它的租户。
     pub fn host(mut self, ui: UiState) -> Result<Arc<Host>, PluginError> {
         let cwd = self.cwd.clone();
+        // 外部进程（shell / wasmtime）优先使用显式执行根（FUSE 挂载点），
+        // 这样它们看到的是 VFS 视图而不是宿主根目录。
+        let exec_root = self.exec_root.clone().unwrap_or_else(|| cwd.clone());
         #[cfg(feature = "rquickjs")]
         let codemode = self.codemode.take();
         let registry = self.registry();
         let host = Host::new(ui, registry);
+        host.set_workspace_root(exec_root.clone());
         #[cfg(feature = "rquickjs")]
         if let Some(setup) = codemode {
             let surface = tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(
@@ -214,7 +232,7 @@ impl HostPlugins {
             })?;
             host.set_capability_surface(Arc::new(surface));
             let plugin = tower_agent_plugin_rquickjs::CodemodePlugin::new(
-                cwd,
+                exec_root,
                 setup.session,
                 Arc::clone(&host),
             )

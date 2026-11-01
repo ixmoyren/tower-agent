@@ -628,6 +628,12 @@ impl Workspace {
         }
     }
 
+    /// 当前配额配置。
+    #[must_use]
+    pub fn quota(&self) -> WorkspaceQuota {
+        self.inner.quota
+    }
+
     /// 当前已占用字节数（文件内容总和，删除/覆盖会回收）。
     #[must_use]
     pub fn used_bytes(&self) -> u64 {
@@ -716,6 +722,25 @@ impl Workspace {
             tracing::warn!(path = %path, bytes = data.len(), max, "vfs quota exceeded");
             return Err(VfsError::QuotaExceeded);
         }
+        // 先做所有可能提前返回的校验，再预留配额：预留之后只允许走
+        // commit/release，避免提前返回把额度永久算在 used_bytes 上。
+        if !options.overwrite {
+            // `if_not_exists(true)` 是 OpenDAL 的「不存在才写」语义；
+            // 后端不支持时会返回 `Unsupported`，不会静默覆盖。
+            if options.if_match.is_some() {
+                return Err(VfsError::InvalidPath(format!(
+                    "{path}: overwrite=false 与 if_match 不能同时使用"
+                )));
+            }
+            if options.atomic {
+                return Err(VfsError::InvalidPath(format!(
+                    "{path}: overwrite=false 与 atomic=true 不能同时使用"
+                )));
+            }
+        }
+        if options.create_parent {
+            self.ensure_parent(&resolved).await?;
+        }
         // 配额按「替换后的净占用」计算，并先做原子 reservation，
         // 避免并发写共同越过上限。
         let new_len = data.len() as u64;
@@ -731,22 +756,7 @@ impl Workspace {
         let delta = i64::try_from(new_len).unwrap_or(i64::MAX)
             - i64::try_from(old_len).unwrap_or(i64::MAX);
         let reservation = self.reserve_quota(u64::try_from(delta.max(0)).unwrap_or(0))?;
-        if options.create_parent {
-            self.ensure_parent(&resolved).await?;
-        }
         if !options.overwrite {
-            // `if_not_exists(true)` 是 OpenDAL 的「不存在才写」语义；
-            // 后端不支持时会返回 `Unsupported`，不会静默覆盖。
-            if options.if_match.is_some() {
-                return Err(VfsError::InvalidPath(format!(
-                    "{path}: overwrite=false 与 if_match 不能同时使用"
-                )));
-            }
-            if options.atomic {
-                return Err(VfsError::InvalidPath(format!(
-                    "{path}: overwrite=false 与 atomic=true 不能同时使用"
-                )));
-            }
             resolved
                 .operator
                 .write_with(&resolved.key, opendal::Buffer::from(data.to_vec()))
@@ -793,6 +803,10 @@ impl Workspace {
                 .path_locks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // 长生命周期进程里路径会一直累积；超过阈值时清掉没有持有者的锁。
+            if locks.len() > 1024 {
+                locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            }
             Arc::clone(
                 locks
                     .entry(path.as_str().to_owned())
@@ -921,6 +935,16 @@ impl Workspace {
             Err(error) if namespace_dir && error.kind() == ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(map_error(path, error)),
         };
+
+        if entries.is_empty()
+            && !recursive
+            && let Ok(metadata) = self.stat(path).await
+            && metadata.kind == VfsKind::File
+        {
+            // 后端对文件的 list 往往返回空列表；显式报 ENOTDIR，避免上层
+            // 把「列一个文件」误认为「空目录」。
+            return Err(VfsError::NotADirectory(path.to_string()));
+        }
 
         let mut result: BTreeMap<VfsPath, VfsEntry> = BTreeMap::new();
         for entry in entries.drain(..) {
@@ -1067,9 +1091,36 @@ impl Workspace {
         if !resolved.mode.writable() {
             return Err(VfsError::ReadOnly(path.to_string()));
         }
-        // 删除要回收配额占用；先取大小，失败则不阻塞删除。
+        // 目录下有子挂载时，递归删除只影响根后端的部分，会把挂载点变成孤儿；
+        // 明确拒绝，让调用方先 `unmount`。
+        let mounts = self.mounts()?;
+        if let Some(child) = mounts
+            .iter()
+            .find(|mount| *mount != path && mount.starts_with_mount(path))
+        {
+            return Err(VfsError::MountHasChildren(format!("{path} (contains {child})")));
+        }
+        // 删除要回收配额占用；先取大小，失败则不阻塞删除。递归删除只统计
+        // 本挂载内的文件（子挂载的内容不会被这次删除影响）。
         let freed = if recursive {
-            0
+            match self.list(path, true).await {
+                Ok(entries) => {
+                    let mut freed = 0u64;
+                    for entry in entries {
+                        if entry.kind != VfsKind::File {
+                            continue;
+                        }
+                        match self.resolve_path(&entry.path) {
+                            Ok(child) if child.mount == resolved.mount => {
+                                freed = freed.saturating_add(entry.len);
+                            }
+                            _ => {}
+                        }
+                    }
+                    freed
+                }
+                Err(_) => 0,
+            }
         } else {
             self.stat(path)
                 .await
@@ -1077,10 +1128,47 @@ impl Workspace {
                 .filter(|metadata| metadata.kind == VfsKind::File)
                 .map_or(0, |metadata| metadata.len)
         };
+        // 非递归删除目录：有内容报 `DirectoryNotEmpty`，空目录按递归删除清掉
+        // 对象存储的 `d/` 标记（否则 Memory 会返回 Ok 但目录仍在）。
+        if !recursive
+            && let Ok(metadata) = self.stat(path).await
+            && metadata.kind == VfsKind::Directory
+        {
+            let entries = self.list(path, false).await?;
+            if !entries.is_empty() {
+                return Err(VfsError::DirectoryNotEmpty(path.to_string()));
+            }
+            let key = resolved.key.trim_end_matches('/').to_owned();
+            return match resolved
+                .operator
+                .delete_with(&key)
+                .recursive(true)
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == ErrorKind::NotFound => resolved
+                    .operator
+                    .delete_with(&format!("{key}/"))
+                    .recursive(true)
+                    .await
+                    .map_err(|error| map_error(path, error)),
+                Err(error) => Err(map_error(path, error)),
+            };
+        }
         let key = resolved.key.trim_end_matches('/').to_owned();
         if recursive {
             match resolved.operator.delete_with(&key).recursive(true).await {
-                Ok(()) => Ok(()),
+                Ok(()) => {
+                    if freed > 0 {
+                        self.inner
+                            .used_bytes
+                            .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
+                                Some(current.saturating_sub(freed))
+                            })
+                            .ok();
+                    }
+                    Ok(())
+                }
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     // 目录可能只以 `d/` 的形式存在。
                     resolved

@@ -103,7 +103,8 @@ pub struct ShellToolOptions {
 /// 与 read / write / grep 这些锚在 workspace 的工具产生分歧。
 #[derive(Clone)]
 pub struct ShellTool {
-    cwd: Arc<Path>,
+    /// 当前工作目录；可在运行时被宿主改写（例如切到 FUSE 执行根）。
+    cwd: Arc<std::sync::RwLock<Arc<Path>>>,
     command_prefix: Option<String>,
     /// 持久会话；惰性创建，超时 / `exit` 后作废，下一条命令重建。
     session: Arc<Mutex<Option<SessionHandle>>>,
@@ -121,10 +122,28 @@ impl ShellTool {
     /// 用工作目录与选项构造。
     pub fn with_options(cwd: impl AsRef<Path>, options: ShellToolOptions) -> Self {
         Self {
-            cwd: Arc::from(cwd.as_ref()),
+            cwd: Arc::new(std::sync::RwLock::new(Arc::from(cwd.as_ref()))),
             command_prefix: options.command_prefix,
             session: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// 当前工作目录。
+    #[must_use]
+    pub fn cwd(&self) -> Arc<Path> {
+        self.cwd
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 改写工作目录（例如切到 FUSE 挂载点）。
+    pub fn set_workspace_root(&self, root: impl AsRef<Path>) {
+        let mut slot = self
+            .cwd
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Arc::from(root.as_ref());
     }
 
     /// 与实例无关的模型可见描述。
@@ -172,11 +191,12 @@ impl ShellTool {
             Some(prefix) => format!("{prefix}\n{command}"),
             None => command,
         };
-        if tokio::fs::metadata(&self.cwd).await.is_err() {
+        let cwd = self.cwd();
+        if tokio::fs::metadata(&cwd).await.is_err() {
             let _ = updates
                 .send(error_result(format!(
                     "Working directory does not exist: {}\nCannot execute shell commands.",
-                    self.cwd.display()
+                    cwd.display()
                 )))
                 .await;
             return;
@@ -193,7 +213,7 @@ impl ShellTool {
         // 同一条会话上的命令必须串行；锁在整个命令期间持有（超时 / 取消会作废会话）。
         let mut session = self.session.lock().await;
         if session.is_none() {
-            match spawn_session(self.cwd.to_path_buf()) {
+            match spawn_session(cwd.to_path_buf()) {
                 Ok(handle) => *session = Some(handle),
                 Err(error) => {
                     let _ = updates
@@ -976,6 +996,19 @@ mod tests {
             tower_agent_provider::JsonValue::Object(map) => map.into(),
             _ => panic!("expected object"),
         }
+    }
+
+    #[test]
+    fn workspace_root_can_be_changed_at_runtime() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new(first.path());
+        assert_eq!(tool.cwd().as_ref(), first.path());
+        tool.set_workspace_root(second.path());
+        assert_eq!(tool.cwd().as_ref(), second.path());
+        // 克隆共享同一份 cwd。
+        let clone = tool.clone();
+        assert_eq!(clone.cwd().as_ref(), second.path());
     }
 
     #[test]

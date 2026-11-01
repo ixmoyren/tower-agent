@@ -20,6 +20,12 @@ pub enum VfsError {
     /// 条件写失败（ETag 不匹配 / 目标已存在）。
     #[error("condition not matched: {0}")]
     ConditionNotMatch(String),
+    /// 期望目录，但路径是文件。
+    #[error("not a directory: {0}")]
+    NotADirectory(String),
+    /// 路径下有仍在挂载的子挂载，不能整体删除。
+    #[error("cannot remove `{0}`: it contains mounted subdirectories")]
+    MountHasChildren(String),
     /// 目录非空，不能作为空目录删除。
     #[error("directory not empty: {0}")]
     DirectoryNotEmpty(String),

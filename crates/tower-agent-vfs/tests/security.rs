@@ -339,3 +339,150 @@ async fn capabilities_distinguish_logical_and_native_operations() {
     assert!(!caps.native_rename);
     assert!(!caps.native_copy);
 }
+
+#[tokio::test]
+async fn invalid_write_options_do_not_leak_quota() {
+    let workspace = {
+        let operator = tower_agent_vfs::memory_operator();
+        tower_agent_vfs::WorkspaceBuilder::new(tower_agent_vfs::WorkspaceId::new("quota-leak"))
+            .mount(
+                tower_agent_vfs::VfsPath::root(),
+                operator,
+                tower_agent_vfs::MountMode::ReadWrite,
+            )
+            .unwrap()
+            .quota(tower_agent_vfs::WorkspaceQuota {
+                max_write_bytes: None,
+                max_total_bytes: Some(10),
+            })
+            .build()
+            .unwrap()
+    };
+    let file = workspace.resolve("a.txt").unwrap();
+    workspace.write(&file, b"a").await.unwrap();
+
+    // 互斥选项会提前返回；预留的配额必须被退回。
+    assert!(workspace
+        .write_with(
+            &file,
+            b"abcde",
+            tower_agent_vfs::WriteOptions {
+                overwrite: false,
+                if_match: Some("stale".to_owned()),
+                ..tower_agent_vfs::WriteOptions::default()
+            },
+        )
+        .await
+        .is_err());
+    assert_eq!(workspace.used_bytes(), 1, "reservation must be released");
+}
+
+#[tokio::test]
+async fn listing_a_file_reports_not_a_directory() {
+    let workspace = tower_agent_vfs::Workspace::memory().unwrap();
+    let file = workspace.resolve("f.txt").unwrap();
+    workspace.write(&file, b"x").await.unwrap();
+    assert!(matches!(
+        workspace.list(&file, false).await,
+        Err(tower_agent_vfs::VfsError::NotADirectory(_))
+    ));
+}
+
+#[tokio::test]
+async fn removing_a_directory_that_contains_a_mount_is_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.txt"), b"root").unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(root.path()).unwrap();
+    workspace
+        .mount_host(
+            extra.path(),
+            tower_agent_vfs::VfsPath::parse("/a/b").unwrap(),
+            tower_agent_vfs::MountMode::ReadWrite,
+        )
+        .unwrap();
+
+    assert!(matches!(
+        workspace
+            .remove(&tower_agent_vfs::VfsPath::parse("/a").unwrap(), true)
+            .await,
+        Err(tower_agent_vfs::VfsError::MountHasChildren(_))
+    ));
+    // 挂载与宿主内容都还在。
+    assert!(extra.path().join("inner.txt").exists() || extra.path().exists());
+    assert!(workspace.mounts().unwrap().contains(&tower_agent_vfs::VfsPath::parse("/a/b").unwrap()));
+    assert!(root.path().join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn recursive_delete_reclaims_quota() {
+    let workspace = {
+        let operator = tower_agent_vfs::memory_operator();
+        tower_agent_vfs::WorkspaceBuilder::new(tower_agent_vfs::WorkspaceId::new("quota-dir"))
+            .mount(
+                tower_agent_vfs::VfsPath::root(),
+                operator,
+                tower_agent_vfs::MountMode::ReadWrite,
+            )
+            .unwrap()
+            .quota(tower_agent_vfs::WorkspaceQuota {
+                max_write_bytes: None,
+                max_total_bytes: Some(100),
+            })
+            .build()
+            .unwrap()
+    };
+    workspace
+        .write_with(
+            &workspace.resolve("d/a.txt").unwrap(),
+            b"0123456789",
+            tower_agent_vfs::WriteOptions {
+                create_parent: true,
+                ..tower_agent_vfs::WriteOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(workspace.used_bytes(), 10);
+    workspace
+        .remove(&workspace.resolve("d").unwrap(), true)
+        .await
+        .unwrap();
+    assert_eq!(workspace.used_bytes(), 0);
+}
+
+#[tokio::test]
+async fn non_recursive_remove_of_a_directory_is_posix_like() {
+    let workspace = tower_agent_vfs::Workspace::memory().unwrap();
+    workspace
+        .write_with(
+            &workspace.resolve("d/f.txt").unwrap(),
+            b"x",
+            tower_agent_vfs::WriteOptions {
+                create_parent: true,
+                ..tower_agent_vfs::WriteOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    // 非空目录：ENOTEMPTY 等价的错误，而不是静默 Ok。
+    assert!(matches!(
+        workspace
+            .remove(&workspace.resolve("d").unwrap(), false)
+            .await,
+        Err(tower_agent_vfs::VfsError::DirectoryNotEmpty(_))
+    ));
+    // 空目录：成功并且真的消失（对象存储的 `d/` 标记一并清理）。
+    workspace
+        .remove(&workspace.resolve("d/f.txt").unwrap(), false)
+        .await
+        .unwrap();
+    workspace
+        .remove(&workspace.resolve("d").unwrap(), false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        workspace.stat(&workspace.resolve("d").unwrap()).await,
+        Err(tower_agent_vfs::VfsError::NotFound(_))
+    ));
+}
