@@ -13,8 +13,9 @@ use fuse3::{
     path::{
         PathFilesystem, Request, Session,
         reply::{
-            DirectoryEntry, FileAttr, ReplyAttr, ReplyCreated, ReplyData, ReplyDirectory,
-            ReplyEntry, ReplyInit, ReplyOpen, ReplyStatFs, ReplyWrite,
+            DirectoryEntry, DirectoryEntryPlus, FileAttr, ReplyAttr, ReplyCreated, ReplyData,
+            ReplyDirectory, ReplyDirectoryPlus, ReplyEntry, ReplyInit, ReplyOpen, ReplyStatFs,
+            ReplyWrite,
         },
     },
 };
@@ -27,6 +28,21 @@ const TTL: Duration = Duration::from_secs(1);
 const MAX_WRITE: u32 = 128 * 1024;
 
 /// Mount an OpenDAL workspace through FUSE3.
+///
+/// 非 root 用户走 `fusermount3`（需要 fuse3 的 `unprivileged` feature 与
+/// setuid 的 `fusermount3`）；root 直接 `mount(2)`。
+///
+/// # Runtime
+///
+/// 挂载后的 FUSE 服务作为任务运行在**调用 `mount` 时的 tokio runtime** 上。
+/// 因此不要在 current-thread runtime 的线程里做阻塞式文件操作（`std::fs`）：
+/// 服务任务无法被调度，操作会一直挂起。要么用 multi-thread runtime，要么把
+/// 阻塞操作放到 `spawn_blocking`。
+///
+/// # Unmount
+///
+/// 卸载先尝试 `fusermount3 -u`；挂载点仍被打开时会退化为惰性卸载
+/// `fusermount3 -u -z`，失败则保留挂载点（绝不递归删除）。
 pub async fn mount(
     workspace: crate::Workspace,
     options: MountOptions,
@@ -40,7 +56,15 @@ pub async fn mount(
     fuse_options.fs_name("tower-agent-vfs");
     fuse_options.read_only(options.read_only);
 
-    let handle = match Session::new(fuse_options).mount(adapter, &mountpoint).await {
+    // 非 root 必须走 fusermount3（setuid）这条 unprivileged 路径；直接
+    // `mount(2)` 在普通用户下只会得到 EPERM。
+    let session = Session::new(fuse_options);
+    let mounted = if rustix::process::getuid().is_root() {
+        session.mount(adapter, &mountpoint).await
+    } else {
+        session.mount_with_unprivileged(adapter, &mountpoint).await
+    };
+    let handle = match mounted {
         Ok(handle) => handle,
         Err(error) => {
             if owned_mountpoint {
@@ -58,31 +82,49 @@ pub async fn mount(
 
     let unmount_point = mountpoint.clone();
     Ok(MountHandle::new(mountpoint, move || {
-        match std::process::Command::new("fusermount3")
-            .arg("-u")
-            .arg(&unmount_point)
-            .status()
-        {
-            Ok(status) if status.success() => {
-                // 只清理库自己创建的目录，且只在卸载成功后、目录为空时删除。
-                // 绝不能递归删除：调用方传入的目录可能包含用户数据；卸载失败时
-                // 目录仍然是挂载点，递归删除会穿透到工作区。
+        let unmounted = run_fusermount(&unmount_point, false);
+        match unmounted {
+            Ok(()) => {
+                // 只清理库自己创建的目录，且只在卸载成功后删除。
+                // 绝不能递归删除：调用方传入的目录可能包含用户数据。
                 if owned_mountpoint {
                     let _ = std::fs::remove_dir(&unmount_point);
                 }
             }
-            Ok(status) => {
-                eprintln!(
-                    "tower-agent-vfs: 卸载 FUSE {unmount_point:?} 失败（{status}）；保留挂载点"
-                );
-            }
             Err(error) => {
-                eprintln!(
-                    "tower-agent-vfs: 无法执行 fusermount3 卸载 {unmount_point:?}：{error}；保留挂载点"
-                );
+                // 还有打开的句柄时普通卸载会 EBUSY；退化为惰性卸载（-z），
+                // 让挂载立即从命名空间分离、由内核在最后一个引用关闭后清理。
+                // 仍然失败则保留挂载点，绝不递归删除。
+                match run_fusermount(&unmount_point, true) {
+                    Ok(()) => {
+                        if owned_mountpoint {
+                            let _ = std::fs::remove_dir(&unmount_point);
+                        }
+                    }
+                    Err(lazy_error) => {
+                        eprintln!(
+                            "tower-agent-vfs: 卸载 FUSE {unmount_point:?} 失败（{error}）；\
+                             惰性卸载也失败（{lazy_error}）；保留挂载点"
+                        );
+                    }
+                }
             }
         }
     }))
+}
+
+/// 调用 `fusermount3` 卸载；`lazy` 为真时加 `-z`。
+fn run_fusermount(mountpoint: &std::path::Path, lazy: bool) -> Result<(), String> {
+    let mut command = std::process::Command::new("fusermount3");
+    command.arg("-u");
+    if lazy {
+        command.arg("-z");
+    }
+    match command.arg(mountpoint).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(status.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// 返回挂载点，以及该目录是否由本库创建。
@@ -122,6 +164,25 @@ fn path_from_os(path: &OsStr) -> Result<VfsPath, fuse3::Errno> {
         return Err(libc::EILSEQ.into());
     };
     VfsPath::parse(text).map_err(|_| libc::ENOENT.into())
+}
+
+/// 目录项；补上 POSIX 要求的 `.` 与 `..`。
+async fn directory_entries(
+    fs: &Fuse3Adapter,
+    path: &VfsPath,
+) -> fuse3::Result<Vec<crate::MountDirEntry>> {
+    let mut entries = fs.fs.readdir(path).await.map_err(io_error)?;
+    let mut with_dots = Vec::with_capacity(entries.len() + 2);
+    with_dots.push(crate::MountDirEntry {
+        name: OsStr::new(".").to_owned(),
+        kind: VfsKind::Directory,
+    });
+    with_dots.push(crate::MountDirEntry {
+        name: OsStr::new("..").to_owned(),
+        kind: VfsKind::Directory,
+    });
+    with_dots.append(&mut entries);
+    Ok(with_dots)
 }
 
 fn kind_from_vfs(kind: VfsKind) -> FileType {
@@ -373,6 +434,23 @@ impl PathFilesystem for Fuse3Adapter {
         self.fs.release(fh).await.map_err(io_error)
     }
 
+    async fn opendir(
+        &self,
+        _req: Request,
+        path: &OsStr,
+        _flags: u32,
+    ) -> fuse3::Result<ReplyOpen> {
+        // 目录必须能被 open，否则内核在 readdir 之前就以 ENOSYS 失败。
+        // 这里用无状态目录 I/O（fh = 0），readdir 每次按 offset 重新列举。
+        let path = path_from_os(path)?;
+        // 先确认目录存在，让 open 的失败语义与 POSIX 一致。
+        let attr = self.fs.getattr(&path).await.map_err(io_error)?;
+        if attr.kind != VfsKind::Directory {
+            return Err(libc::ENOTDIR.into());
+        }
+        Ok(ReplyOpen { fh: 0, flags: 0 })
+    }
+
     async fn readdir<'a>(
         &'a self,
         _req: Request,
@@ -385,7 +463,7 @@ impl PathFilesystem for Fuse3Adapter {
         >,
     > {
         let path = path_from_os(path)?;
-        let entries = self.fs.readdir(&path).await.map_err(io_error)?;
+        let entries = directory_entries(self, &path).await?;
         let skip = usize::try_from(offset.max(0)).unwrap_or(0);
         let entries = entries
             .into_iter()
@@ -401,6 +479,49 @@ impl PathFilesystem for Fuse3Adapter {
             .collect::<Vec<_>>();
         Ok(ReplyDirectory {
             entries: stream::iter(entries),
+        })
+    }
+
+    async fn readdirplus<'a>(
+        &'a self,
+        _req: Request,
+        path: &'a OsStr,
+        _fh: u64,
+        offset: u64,
+        _lock_owner: u64,
+    ) -> fuse3::Result<
+        ReplyDirectoryPlus<
+            impl futures_util::stream::Stream<Item = fuse3::Result<DirectoryEntryPlus>> + Send + 'a,
+        >,
+    > {
+        // 内核会启用 FUSE_DO_READDIRPLUS；不实现它会让 `read_dir` 直接
+        // 拿到 ENOSYS（fuse3 的默认实现就是 ENOSYS）。
+        let path = path_from_os(path)?;
+        let entries = directory_entries(self, &path).await?;
+        let skip = usize::try_from(offset).unwrap_or(0);
+        let mut out = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.into_iter().enumerate().skip(skip) {
+            let child = match path.join(&entry.name.to_string_lossy()) {
+                Ok(child) => child,
+                Err(_) => continue,
+            };
+            let attr = match self.fs.getattr(&child).await {
+                Ok(attr) => attr,
+                Err(VfsError::NotFound(_)) => continue,
+                Err(error) => return Err(io_error(error)),
+            };
+            out.push(Ok(DirectoryEntryPlus {
+                // 路径桥会自己分配 inode，这里只需要属性。
+                kind: kind_from_vfs(entry.kind),
+                name: entry.name,
+                offset: (index + 1) as i64,
+                attr: attr_from_vfs(&attr),
+                entry_ttl: TTL,
+                attr_ttl: TTL,
+            }));
+        }
+        Ok(ReplyDirectoryPlus {
+            entries: stream::iter(out),
         })
     }
 

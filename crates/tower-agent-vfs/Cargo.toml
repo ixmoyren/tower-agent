@@ -23,7 +23,9 @@ tracing = "0.1"
 winfsp = { version = "0.13", features = ["system"], optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
-fuse3 = { version = "0.9", features = ["tokio-runtime"], optional = true }
+# `unprivileged` 让非 root 用户通过 setuid 的 fusermount3 挂载；没有它
+# `Session::mount` 会直接 mount(2)，普通用户得到 EPERM。
+fuse3 = { version = "0.9", features = ["tokio-runtime", "unprivileged"], optional = true }
 libc = "0.2"
 rustix = { version = "1", features = ["process"], optional = true }
 

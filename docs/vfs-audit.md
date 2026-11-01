@@ -1,6 +1,6 @@
 # tower-agent-vfs 审计与整改计划
 
-状态：**P0 全部完成，P1 全部完成，P2 部分完成（materializer 已落地）**。本文记录对 `crates/tower-agent-vfs` 及其接线（CLI / 工具 / monty）的设计审计、已验证缺陷和整改顺序；结论已回写到 [`vfs.md`](./vfs.md)。
+状态：**P0 全部完成，P1 全部完成，P2 部分完成（materializer 已落地，FUSE 运行时已验证）**。本文记录对 `crates/tower-agent-vfs` 及其接线（CLI / 工具 / monty）的设计审计、已验证缺陷和整改顺序；结论已回写到 [`vfs.md`](./vfs.md)。
 
 审计时间：2026-11-01。进度与验证命令结果见第 4 节执行记录。
 
@@ -93,7 +93,7 @@
 
 - [x] P0-1 统一包含性检查：每条 `Mount` 保存 `host_root`；所有操作经过同一检查；修复嵌套挂载和 TOCTOU 风险（至少拒绝 symlink 逃逸）。
 - [x] P0-2 拒绝根/mount 根的 mutating 操作；拒绝 `rename`/`copy` 的 self/descendant。
-- [x] P0-3 修复 `mount-unix` 编译；新增 `.github/workflows/ci.yml`（Linux 跑 `--features mount-unix` 测试，Windows 跑 `--features mount-windows` 编译检查）。本机仍未装 Windows target，Windows 侧只保证 CI 覆盖。
+- [x] P0-3 修复 `mount-unix` 编译；新增 `.github/workflows/ci.yml`（Linux 跑 `--features mount-unix` 测试，Windows 跑 `--features mount-windows` 编译检查）。本机仍未装 Windows target，Windows 侧只保证 CI 覆盖；另有 best-effort 的 `fuse-runtime` job 跑真实挂载测试（失败不阻塞合并）。
 - [x] P0-4 mountpoint 生命周期：只清理库自己创建的临时目录；卸载失败不删除；卸载移到独立线程并带超时（`MountHandle::unmount_async`、`DEFAULT_UNMOUNT_TIMEOUT`），Drop 超时后不再阻塞调用方。
 - [x] P0-5 修复 MountFs 的 open/create/truncate/set_len/rmdir 语义，补回归测试。
 - [x] P0-6 执行根策略：只有“单根挂载、可写、无额外 mount”才允许 `Direct`；否则走 mount/materializer。
@@ -111,7 +111,7 @@
 
 - [ ] axum per-tenant registry、配额持久化、上传下载、快照/回滚（本仓库目前没有 axum 依赖，未开始）。
 - [x] materializer：`Workspace::materialize` / `materialize_execution_root`（只读导出 + `flush_back` 写回），`ExecutionRoot::Materialized`；monty 的 `mount_workspace_or_materialize` 已接线。
-- [ ] FUSE/WinFsp 的 access/opendir/flush/cleanup；`statfs`/权限位已由 `MountFs` + `VfsMetadata::mode` 覆盖。
+- [x] FUSE 的 `opendir`/`readdirplus`/flush/`statfs`/权限位；Windows 侧仍未运行时验证，`access`/`cleanup` 未实现（内核可退化）。
 
 ## 3. 验收命令
 
@@ -146,4 +146,5 @@ FUSE/WinFsp 的运行时验证需要平台环境；至少在 CI 中保证 featur
 | 2026-11-01 | P2 materializer 接线 | `ModManager::mount_workspace_or_materialize` 在 `execution_root()` 不可用时回退到物化执行根（`WorkspaceMount` 说明来源），`flush_materialized_workspace` 把脚本改动写回；新增 3 项单测。CLI 的 `expect` 文案同步更新。 |
 | 2026-11-01 | P2 materializer | 新增 `MaterializeOptions`/`MaterializedWorkspace`/`MaterializeReport`：`Workspace::materialize` 按递归 `list` 重建目录树并写文件（保留 POSIX 权限位），`flush_back` 只写回新增/变化文件（不删除）、只读导出拒绝写回，Drop 清理临时目录；`ExecutionRoot::Materialized` + `Workspace::materialize_execution_root`。新增 `tests/materialize.rs` 7 项。 |
 | 2026-11-01 | P1 收尾 | `Workspace::modify`（CAS：进程内按路径互斥 + 后端支持 `if_match` 时带 ETag 重试，`ConditionNotMatch` 新错误变体映射 EAGAIN）；`VfsMetadata::mode` 与挂载层权限位；FUSE `path_from_os` 对非 UTF-8 返回 `EILSEQ`；`tracing` 事件接入写/删/改名/复制/挂载；`MountHandle` 卸载超时与 `unmount_async`；新增 `.github/workflows/ci.yml`；新增 `tests/cas.rs` 4 项、`tests/capabilities.rs` 3 项、`tests/paths.rs` 1 项、`mounting` 卸载单测 3 项；`edit` 工具改用 `Workspace::modify`。 |
-| 2026-11-01 | 验证（最终） | `cargo clippy -p tower-agent-vfs -p tower-agent-plugin-tools -p tower-agent-plugin-monty --all-targets`（含 `--features mount-unix`）无警告。`cargo test -p tower-agent-vfs`：lib 25 + `audit` 2 + `capabilities` 3 + `cas` 4 + `materialize` 7 + `namespace` 3 + `paths` 5 + `security` 13 = 62 项全过；`cargo test -p tower-agent-vfs --features mount-unix` 同上。`cargo test -p tower-agent-plugin-monty` 32 项、`cargo test -p tower-agent-plugin-tools` 37+13 项全过。`cargo test --workspace --no-fail-fast`：79 个测试目标全部 `ok`，0 失败（含 doc-tests）。 |
+| 2026-11-01 | FUSE 运行时验证 | 开发机装好 `fusermount3` 后跑通真实挂载。修复三个只有运行时才暴露的问题：① `fuse3` 未启用 `unprivileged` feature，非 root 直接 `mount(2)` 得到 EPERM；② 缺 `opendir`/`readdirplus`，`read_dir` 直接 ENOSYS；③ busy 挂载点卸载失败。对应改动：非 root 走 `mount_with_unprivileged`、实现 `opendir`/`readdirplus` 并返回 `.`/`..`、卸载失败退化为 `fusermount3 -u -z`。新增 `tests/fuse_runtime.rs` 6 项（`#[ignore]`）：读写、mkdir/readdir/rmdir、rename、truncate、O_TRUNC、删除、只读拒绝、300 KiB 多块写、追加写、busy 挂载点卸载、shell 在挂载点内执行、嵌套挂载可见性；连续 3 次运行全绿、无残留挂载。 |
+| 2026-11-01 | 验证（最终） | `cargo clippy -p tower-agent-vfs -p tower-agent-plugin-tools -p tower-agent-plugin-monty --all-targets`（含 `--features mount-unix`）无警告。`cargo test -p tower-agent-vfs`：lib 25 + `audit` 2 + `capabilities` 3 + `cas` 4 + `materialize` 7 + `namespace` 3 + `paths` 5 + `security` 13 = 62 项全过；`cargo test -p tower-agent-vfs --features mount-unix` 同上。`cargo test -p tower-agent-plugin-monty` 32 项、`cargo test -p tower-agent-plugin-tools` 37+13 项全过。`cargo test --workspace --no-fail-fast`：全部测试目标 `ok`，0 失败（含 doc-tests）。`cargo test -p tower-agent-vfs --features mount-unix --test fuse_runtime -- --ignored`：6 项真实 FUSE 挂载测试通过（连续 3 次，无残留挂载）。 |

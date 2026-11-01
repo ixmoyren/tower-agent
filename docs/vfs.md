@@ -54,7 +54,11 @@ OpenDAL
   - `mount-windows` → `mount_windows(workspace, options, mountpoint)`，实现 WinFsp `FileSystemContext`
   - 两者共用 `OpenDalMountFs`，因此 POSIX 语义只维护一份
   - Windows 构建使用 `vendor/winfsp-sys` 的预生成 bindings，不需要 libclang；运行时仍需安装 WinFsp
-  - FUSE mount 需要 `/dev/fuse` 和 root（当前未启用 `unprivileged` feature）；WinFsp 需要已安装的驱动
+  - **FUSE 运行时已验证**（WSL2 + fuse3 3.18，非 root）：`cargo test -p tower-agent-vfs --features mount-unix --test fuse_runtime -- --ignored` 覆盖读写、mkdir/readdir/rmdir、rename、truncate、O_TRUNC、删除、只读挂载、big-write（300 KiB 多块）、追加写、busy 挂载点卸载、shell 在挂载点内执行、嵌套挂载可见性。
+  - 非 root 通过 setuid 的 `fusermount3` 挂载（fuse3 的 `unprivileged` feature）；root 直接用 `mount(2)`。
+  - 目录操作补了 `opendir` 与 `readdirplus`（fuse3 默认返回 ENOSYS，会让 `std::fs::read_dir` 直接失败），并返回 POSIX 要求的 `.`/`..` 项。
+  - 卸载先 `fusermount3 -u`，遇到 busy 退化为 `fusermount3 -u -z`（惰性卸载）；两者都失败才保留挂载点。
+  - **约束**：FUSE 服务任务运行在调用 `mount_unix` 的 tokio runtime 上；不要在 current-thread runtime 的线程里做阻塞式 `std::fs` 操作（会死锁），用 multi-thread runtime 或 `spawn_blocking`。
 - **monty 文件权限已移出解释器，且已删除 `monty-fs`**：`ModManager` 只保存 `Workspace` 的执行根；`fs::handle_os_call` 直接映射 `OsFunctionCall` 到 `/work`，路径越界/`..` 由宿主拒绝；`ScriptPermissions.fs` 对 monty 不再生效；wasmtime 仅负责 CPU/内存/trap 隔离。
 - **能力降级**：`read_range` 在远端不支持 range 时整文件读取再切片；`rename` 跨挂载或后端不支持时退化为 copy + delete；`copy` 支持目录递归；`WriteOptions.if_match` 走 OpenDAL `write_with.if_match`。
 - **安全问题**：每个 `Mount` 可携带自己的 `host_root`；`read/read_range/stat/list/write/create_dir/remove/rename/copy/host_path` 全部经过同一个包含性检查（canonicalize 最近存在的祖先），拒绝符号链接逃出**该挂载**的宿主根。工作区根和每个挂载根都拒绝被修改/删除；`rename`/`copy` 拒绝自嵌套。
@@ -74,8 +78,8 @@ OpenDAL
 ## 未实现（后续阶段）
 
 1. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
-2. **FUSE/WinFsp 运行时验证**：适配器代码已接好并通过编译/单测；CI（`.github/workflows/ci.yml`）覆盖 Linux 的 `mount-unix` 测试与 Windows 的 `mount-windows` 编译检查，但开发机没有 `fusermount3`/WinFsp 驱动，真实挂载仍未跑过。
-3. **P2 剩余项**：axum per-tenant registry、配额持久化、上传下载、快照/回滚；FUSE/WinFsp 的 `access`/`opendir`/`cleanup` 等扩展操作。
+2. **WinFsp 运行时验证**：Windows 侧只有编译检查（CI），没有在装有 WinFsp 驱动的机器上跑过真实挂载；FUSE 侧已完成运行时验证（见上）。
+3. **P2 剩余项**：axum per-tenant registry、配额持久化、上传下载、快照/回滚；FUSE/WinFsp 的 `access`/`cleanup` 等扩展操作（`opendir`/`readdirplus` 已实现）。
 4. **P1 剩余项**：跨进程 CAS（后端不支持 `if_match` 时仍只有进程内互斥）、非 UTF-8 的完整支持（需要放弃 OpenDAL 的字符串 key）。
 
 ## 约束
