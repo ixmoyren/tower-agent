@@ -348,7 +348,11 @@ fn attrs(path: &VfsPath, metadata: &crate::VfsMetadata) -> MountFileAttr {
         path: path.clone(),
         kind: metadata.kind,
         len: metadata.len,
-        mtime: metadata.last_modified.map(|time| time.into_inner().as_second()),
+        mtime: metadata.last_modified.and_then(|time| {
+            time.duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|duration| duration.as_secs() as i64)
+        }),
         mode: metadata.mode.unwrap_or(fallback) & 0o7777,
     }
 }
@@ -690,7 +694,7 @@ impl MountFs for OpenDalMountFs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "opendal"))]
 mod tests {
     use super::*;
 

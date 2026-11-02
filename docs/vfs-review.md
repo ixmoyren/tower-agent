@@ -133,3 +133,34 @@ cargo clippy -p tower-agent-vfs -p tower-agent-plugin-tools --all-targets --feat
 ```
 
 结果：全部通过；`mount | grep tower-agent-vfs` 无残留；clippy 零警告。
+
+## 8. 后端抽象重构（2026-11-02）
+
+按「默认 `std::fs`、OpenDAL 可选」的模型落地：
+
+- 新增 `Backend` trait（`read` / `read_range` / `stat` / `list` / `write` / `create_dir` / `delete` / `rename` / `capabilities`），`Workspace` 只依赖它。
+- `StdFsBackend`：`tokio::fs` 直连宿主目录——真实权限位、流式 range 读、同目录 tmp+rename 原子写、跨设备 rename 返回 `Unsupported` 交给 copy+delete。`Workspace::local` 与 `mount_host` 默认用它。
+- `OpenDalBackend`：包任意 `Operator`，保留原有的 `if_not_exists` / `if_match` / 目录 fallback；Memory/S3 等走这里。
+- `opendal` 变成可选 feature（默认开启）；`--no-default-features` 只编本地后端。`Workspace::memory`、`memory_operator`、`WorkspaceBuilder::mount(Operator)` 都在 feature 下。
+- `VfsMetadata::last_modified` 从 OpenDAL `Timestamp` 改为 `SystemTime`，公共 API 不再泄漏 OpenDAL 类型。
+- `Mount`/`Resolved` 持有 `Arc<dyn Backend>`；FUSE/WinFsp、materializer、配额、审计、CAS、命名空间合成全部不变。
+- 原生后端列目录跳过非 UTF-8 名字；临时文件 `.tower-agent-tmp-*` 与历史 `.tower-agent-atomic/` 对命名空间隐藏。
+
+验证：
+
+```sh
+cargo test -p tower-agent-vfs                                   # 默认（含 opendal）
+cargo test -p tower-agent-vfs --no-default-features --test backend
+cargo test -p tower-agent-vfs --features mount-unix --test fuse_runtime -- --ignored   # 6 项真实挂载
+cargo test -p tower-agent-vfs --features mount-unix --test mount_quota -- --ignored
+cargo test --workspace --no-fail-fast
+cargo clippy -p tower-agent-vfs --all-targets --features mount-unix
+```
+
+结果全部通过；`--no-default-features` 也能编译并运行本地后端测试；FUSE 测试在新后端上仍然通过。
+
+### 遗留
+
+- 本地后端没有 ETag，`if_match` / CAS 只对 OpenDAL 后端生效（进程内仍有路径锁）。
+- `mount_with_prefix` 的 prefix 对原生后端意味着「宿主根下的子目录」；两种后端的语义一致，但文档需要说清楚。
+- WinFsp 仍只有编译检查。

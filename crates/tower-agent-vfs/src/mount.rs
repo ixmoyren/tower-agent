@@ -1,13 +1,12 @@
-//! 挂载表：虚拟路径 → OpenDAL Operator。
+//! 挂载表：虚拟路径 → 存储后端。
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use opendal::Operator;
-
-use crate::{VfsError, VfsPath};
+use crate::{Backend, VfsError, VfsPath};
 
 /// 挂载读写模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +29,7 @@ impl MountMode {
 #[derive(Clone)]
 pub struct Mount {
     path: VfsPath,
-    operator: Operator,
+    backend: Arc<dyn Backend>,
     prefix: String,
     mode: MountMode,
     host_root: Option<PathBuf>,
@@ -47,26 +46,37 @@ impl std::fmt::Debug for Mount {
 }
 
 impl Mount {
-    /// 在 `path` 挂载一个 OpenDAL Operator。
+    /// 在 `path` 挂载一个 OpenDAL Operator（`opendal` feature）。
+    #[cfg(feature = "opendal")]
     #[must_use]
-    pub fn new(path: VfsPath, operator: Operator, mode: MountMode) -> Self {
+    pub fn new(path: VfsPath, operator: opendal::Operator, mode: MountMode) -> Self {
+        Self::from_backend(
+            path,
+            Arc::new(crate::OpenDalBackend::new(operator)),
+            mode,
+        )
+    }
+
+    /// 在 `path` 挂载任意 [`Backend`]。
+    #[must_use]
+    pub fn from_backend(path: VfsPath, backend: Arc<dyn Backend>, mode: MountMode) -> Self {
         Self {
             path,
-            operator,
+            backend,
             prefix: String::new(),
             mode,
             host_root: None,
         }
     }
 
-    /// 指定 Operator 内的 key 前缀。
+    /// 指定后端内的 key 前缀。
     #[must_use]
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into().trim_matches('/').to_owned();
         self
     }
 
-    /// 标记该挂载的 Operator 对应哪个宿主目录。
+    /// 标记该挂载的后端对应哪个宿主目录。
     ///
     /// 只有本地 `Fs` 挂载需要；用于把虚拟路径的符号链接包含性检查约束在
     /// **该挂载自己的** 根目录内，而不是工作区根目录内。
@@ -82,10 +92,10 @@ impl Mount {
         &self.path
     }
 
-    /// 后端 Operator。
+    /// 后端。
     #[must_use]
-    pub fn operator(&self) -> &Operator {
-        &self.operator
+    pub fn backend(&self) -> &Arc<dyn Backend> {
+        &self.backend
     }
 
     /// key 前缀。
@@ -112,8 +122,8 @@ impl Mount {
 pub struct Resolved {
     /// 命中的挂载点。
     pub mount: VfsPath,
-    /// 后端 Operator。
-    pub operator: Operator,
+    /// 命中的后端。
+    pub backend: Arc<dyn Backend>,
     /// 后端 key。
     pub key: String,
     /// 读写模式。
@@ -122,7 +132,7 @@ pub struct Resolved {
     pub host_root: Option<PathBuf>,
 }
 
-/// 虚拟路径到 OpenDAL Operator 的路由表。
+/// 虚拟路径到 [`Backend`] 的路由表。
 #[derive(Default)]
 pub struct MountTable {
     mounts: BTreeMap<VfsPath, Mount>,
@@ -173,7 +183,7 @@ impl MountTable {
 
         Ok(Resolved {
             mount: mount.path().clone(),
-            operator: mount.operator().clone(),
+            backend: Arc::clone(mount.backend()),
             key,
             mode: mount.mode(),
             host_root: mount.host_root().map(Path::to_path_buf),
@@ -223,14 +233,17 @@ fn join_key(prefix: &str, relative: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "opendal")]
     use opendal::services::Memory;
 
     use super::*;
 
-    fn operator() -> Operator {
-        Operator::new(Memory::default()).unwrap()
+    #[cfg(feature = "opendal")]
+    fn operator() -> opendal::Operator {
+        opendal::Operator::new(Memory::default()).unwrap()
     }
 
+    #[cfg(feature = "opendal")]
     #[test]
     fn longest_prefix_wins() {
         let mut table = MountTable::new();

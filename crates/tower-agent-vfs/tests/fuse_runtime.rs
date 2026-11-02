@@ -7,7 +7,7 @@
 //! cargo test -p tower-agent-vfs --features mount-unix --test fuse_runtime -- --ignored --nocapture
 //! ```
 
-#![cfg(all(feature = "mount-unix", unix))]
+#![cfg(all(feature = "mount-unix", unix, feature = "opendal"))]
 
 use std::path::Path;
 

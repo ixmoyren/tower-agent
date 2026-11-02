@@ -125,15 +125,18 @@ async fn local_files_report_posix_mode_and_exec_bit() {
     assert_eq!(mode & 0o777, 0o755, "exec bit must survive the VFS layer");
 
     // 对象存储没有权限位。
-    let memory = Workspace::memory().unwrap();
-    memory
-        .write(&memory.resolve("a.txt").unwrap(), b"x")
-        .await
-        .unwrap();
-    assert!(memory
-        .stat(&memory.resolve("a.txt").unwrap())
-        .await
-        .unwrap()
-        .mode
-        .is_none());
+    #[cfg(feature = "opendal")]
+    {
+        let memory = Workspace::memory().unwrap();
+        memory
+            .write(&memory.resolve("a.txt").unwrap(), b"x")
+            .await
+            .unwrap();
+        assert!(memory
+            .stat(&memory.resolve("a.txt").unwrap())
+            .await
+            .unwrap()
+            .mode
+            .is_none());
+    }
 }

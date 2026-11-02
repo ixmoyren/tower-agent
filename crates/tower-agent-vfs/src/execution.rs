@@ -150,6 +150,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "opendal")]
     #[test]
     fn memory_workspace_requires_mount() {
         let workspace = Workspace::memory().unwrap();

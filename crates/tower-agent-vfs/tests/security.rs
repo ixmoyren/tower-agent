@@ -1,5 +1,7 @@
 //! 路径包含性与根路径保护的回归测试。
 
+#![cfg(feature = "opendal")]
+
 use tower_agent_vfs::{MountMode, VfsError, VfsPath, Workspace, WriteOptions};
 
 fn options(create_parent: bool) -> WriteOptions {
@@ -228,7 +230,9 @@ async fn last_modified_is_typed_timestamp() {
     let file = workspace.resolve("stamp.txt").unwrap();
     workspace.write(&file, b"x").await.unwrap();
     if let Some(stamp) = workspace.stat(&file).await.unwrap().last_modified {
-        let _seconds = stamp.into_inner().as_second();
+        let _seconds = stamp
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs());
     }
 }
 

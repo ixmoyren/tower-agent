@@ -1,5 +1,7 @@
 //! 挂载命名空间（挂载点合成、联合遍历、shadow）的回归测试。
 
+#![cfg(feature = "opendal")]
+
 use tower_agent_vfs::{MountMode, VfsKind, VfsPath, Workspace};
 
 fn has(entries: &[tower_agent_vfs::VfsEntry], path: &str) -> bool {

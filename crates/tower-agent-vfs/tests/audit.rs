@@ -1,5 +1,7 @@
 //! 修改操作审计。
 
+#![cfg(feature = "opendal")]
+
 use std::sync::{Arc, Mutex};
 
 use tower_agent_vfs::{

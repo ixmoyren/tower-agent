@@ -7,14 +7,16 @@ description = "Workspace virtual filesystem for tower-agent, backed by Apache Op
 build = "build.rs"
 
 [features]
-default = []
+default = ["opendal"]
+# OpenDAL 后端（Memory / S3 等）；只要本地 std::fs 后端时可以关掉。
+opendal = ["dep:opendal"]
 mount-unix = ["dep:fuse3", "dep:rustix"]
 mount-windows = ["dep:winfsp"]
 
 [dependencies]
 async-trait = "0.1"
 futures-util = { workspace = true }
-opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"] }
+opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"], optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = "0.1"

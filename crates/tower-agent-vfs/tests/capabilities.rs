@@ -1,5 +1,7 @@
 //! 能力声明与实际行为的端到端一致性。
 
+#![cfg(feature = "opendal")]
+
 use tower_agent_vfs::{MountMode, VfsPath, Workspace, WorkspaceBuilder, WorkspaceId, WriteOptions};
 
 fn memory_workspace(mode: MountMode) -> Workspace {

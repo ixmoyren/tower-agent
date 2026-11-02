@@ -1,5 +1,7 @@
 //! 读-改-写（compare-and-swap）。
 
+#![cfg(feature = "opendal")]
+
 use tower_agent_vfs::{MountMode, VfsPath, WorkspaceBuilder, WorkspaceId};
 
 fn workspace() -> tower_agent_vfs::Workspace {

@@ -7,8 +7,8 @@
 工作区不是宿主路径，也不是 `cwd` 的别名，而是一个带命名空间、挂载和能力的虚拟文件系统：
 
 - 工具只看到 `/src/main.rs` 这样的虚拟路径；
-- CLI 的默认后端是 OpenDAL `services::Fs`，root = 启动目录；
-- axum 可以按租户提供 `Memory` / `S3` / 其他 OpenDAL service；
+- CLI 的默认后端是原生 `std::fs`，root = 启动目录；
+- axum 可以按租户提供 `Memory` / `S3` / 其他 OpenDAL service（`opendal` feature）；
 - wasmtime / shell 这类只能吃宿主目录的执行器，通过 materializer 把 VFS 导出成临时目录。
 
 ## 分层
@@ -16,33 +16,33 @@
 ```text
 tower-agent-vfs
 ├─ VfsPath                 虚拟绝对路径
-├─ MountTable              / → (Operator, prefix, mode)
-├─ Workspace               挂载 + 权限 + 能力 + 配额
+├─ MountTable              / → (Backend, prefix, mode)
+├─ Workspace               挂载 + 权限 + 能力 + 配额 + 审计 + 命名空间
+├─ Backend                 存储抽象
+│  ├─ StdFsBackend         本地默认（tokio::fs，直接落宿主目录）
+│  └─ OpenDalBackend       Memory / S3 …（optional "opendal" feature）
 └─ 工具层                  只依赖 Workspace
-
-OpenDAL
-├─ services::Fs            CLI 默认
-├─ services::Memory        axum 临时 workspace / 测试
-├─ services::S3/Gcs/...    按 feature 开启
-└─ layers: retry/timeout/tracing/concurrency
 ```
 
-**OpenDAL 是存储抽象**；`tower-agent-vfs` 是工作区语义层。不要另外定义一套 `VirtualFs` trait 去重复 OpenDAL 的操作。
+**`Workspace` 是工作区语义层，`Backend` 是存储抽象**：本地默认用原生 `std::fs`
+（真实权限位、流式读写、tmp+rename 原子写）；需要对象存储时启用 `opendal`
+feature，把任意 `Operator` 包成 `OpenDalBackend`。FUSE 不属于 VFS 的必需链路，
+只在把工作区交给 shell / wasmtime / monty 这类只认宿主路径的执行器时才使用。
 
 ## 已实现（Phase 1 + 工具/CLI 接线）
 
 - `VfsPath`：`\` 规范化、`.` 折叠、拒绝越根 `..`、`/` 根。
 - `MountMode` / `Mount` / `MountTable`：最长前缀匹配、每挂载 prefix、只读模式、重复挂载拒绝。
-- `Workspace::local(cwd)`：OpenDAL `services::Fs`，root 为 cwd，`host_root()` 供物化 fast path。
-- `Workspace::memory()`：OpenDAL `services::Memory`。
+- `Workspace::local(cwd)`：原生 `StdFsBackend`，root 为 cwd，`host_root()` 供物化 fast path。
+- `Workspace::memory()`：`OpenDalBackend`（`services::Memory`，`opendal` feature）。
 - `read` / `write` / `stat` / `list` / `create_dir` / `remove` / `rename` / `copy`。
 - `WriteOptions { create_parent, overwrite, atomic, if_match }`：
   - `overwrite: false` 映射到 OpenDAL `if_not_exists(true)`，已存在则返回条件失败（默认仍是覆盖，保持历史行为）；
   - `if_match` 走 OpenDAL `write_with().if_match(etag)`；
-  - `atomic: true` 在本地 `Fs` 上由 `atomic_write_dir`（工作区内的 `.tower-agent-atomic/`）保证先写临时文件再 rename；该目录对命名空间隐藏。
+  - `atomic: true` 在本地后端上是「同目录临时文件 + rename」；OpenDAL 后端由服务端的单对象原子性保证。临时文件/历史遗留的 `.tower-agent-atomic/` 对命名空间隐藏。
 - 配额按**当前占用**计算：覆盖成更短内容、删除都会回收；写入前做原子 reservation，并发写不会共同越限（进程内，不持久化）。可用 `Workspace::used_bytes()` 查询。
-- `VfsMetadata::last_modified` 是 OpenDAL 的 `Timestamp`（不再是字符串），挂载层直接取秒数作为 mtime。
-- `WorkspaceCapabilities`：从 `Operator::info().capability()` 读取 OpenDAL effective capability，再叠加挂载读写模式。
+- `VfsMetadata::last_modified` 是 `Option<SystemTime>`（原生后端来自 `metadata.modified()`，OpenDAL 后端由 `Timestamp` 转换），挂载层取 Unix 秒作为 mtime。
+- `WorkspaceCapabilities`：从 `Backend::capabilities()` 读取后端能力，再叠加挂载读写模式。
 - 单元测试：路径规范化、挂载最长前缀、Memory 往返、Fs 后端、只读拒绝。
 - **六个内置工具已切到 `Workspace`**：`read/write/edit/grep/find/ls` 的构造器接受 `Workspace`，保留 `create_*_tool(cwd)` 兼容包装。
 - `HostPlugins::new(cwd)` 现在构造本地 `Workspace`，`HostPlugins::with_workspace` 供自定义工作区接入。
@@ -60,10 +60,11 @@ OpenDAL
   - 卸载先 `fusermount3 -u`，遇到 busy 退化为 `fusermount3 -u -z`（惰性卸载）；两者都失败才保留挂载点。
   - **约束**：FUSE 服务任务运行在调用 `mount_unix` 的 tokio runtime 上；不要在 current-thread runtime 的线程里做阻塞式 `std::fs` 操作（会死锁），用 multi-thread runtime 或 `spawn_blocking`。
   - CLI 的 `fuse` feature 默认关闭（避免强制 FUSE 头文件依赖）；`cargo build -p tower-agent-cli --features fuse` 后，shell/codemode 才能在挂载点里执行。
-  - 外部进程经 FUSE 访问时，每次 I/O 都会走 OpenDAL，重 IO 场景比直接宿主目录慢；大文件还受 `MountFs` 整文件缓冲限制。
+  - `opendal` feature 默认开启，但可以关掉：`cargo build -p tower-agent-vfs --no-default-features` 只保留本地 `std::fs` 后端。
+  - 外部进程经 FUSE 访问时，每次 I/O 都会经过 `MountFs`（再落到 `StdFsBackend` 或 `OpenDalBackend`），重 IO 场景比直接宿主目录慢；大文件还受整文件缓冲限制。
   - 写入记账取决于执行根：FUSE 挂载点上的写入走 `MountFs` → `Workspace::write`，配额与审计生效（超额返回 `ENOSPC`，不会静默丢弃）；`Direct` 回退给宿主目录时，外部进程的写绕过 VFS 配额/审计/只读。
 - **monty 文件权限已移出解释器，且已删除 `monty-fs`**：`ModManager` 只保存 `Workspace` 的执行根；`fs::handle_os_call` 直接映射 `OsFunctionCall` 到 `/work`，路径越界/`..` 由宿主拒绝；`ScriptPermissions.fs` 对 monty 不再生效；wasmtime 仅负责 CPU/内存/trap 隔离。
-- **能力降级**：`read_range` 在远端不支持 range 时整文件读取再切片；`rename` 跨挂载或后端不支持时退化为 copy + delete；`copy` 支持目录递归；`WriteOptions.if_match` 走 OpenDAL `write_with.if_match`。
+- **能力降级**：`read_range` 在远端不支持 range 时整文件读取再切片；`rename` 跨挂载或后端不支持时退化为 copy + delete；`copy` 支持目录递归；`WriteOptions.if_match` 由后端实现（OpenDAL `write_with.if_match`；原生 `std::fs` 不具备 ETag，报告为不支持）。
 - **安全问题**：每个 `Mount` 可携带自己的 `host_root`；`read/read_range/stat/list/write/create_dir/remove/rename/copy/host_path` 全部经过同一个包含性检查（canonicalize 最近存在的祖先），拒绝符号链接逃出**该挂载**的宿主根。工作区根和每个挂载根都拒绝被修改/删除；`rename`/`copy` 拒绝自嵌套。
 - **挂载命名空间**：`stat`/`list` 合成挂载点及其祖先目录，隐藏被更深挂载 shadow 的根后端条目；`list` 可递归进入子挂载。存在额外挂载时 `host_path()` 返回 `None`，`find`/`grep` 因此走虚拟路径遍历，不会读到被遮挡的宿主内容。
 - **路径解析**：`Workspace::resolve` 把落在某个挂载 `host_root` 之下的宿主绝对路径映射回虚拟路径（最长匹配，嵌套挂载优先于根挂载）；普通绝对路径和相对路径仍按虚拟路径处理。
@@ -85,7 +86,7 @@ OpenDAL
 1. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
 2. **WinFsp 运行时验证**：Windows 侧只有编译检查（CI），没有在装有 WinFsp 驱动的机器上跑过真实挂载；FUSE 侧已完成运行时验证（见上）。
 3. **P2 剩余项**：axum per-tenant registry、配额持久化、上传下载、快照/回滚；FUSE/WinFsp 的 `access`/`cleanup` 等扩展操作（`opendir`/`readdirplus` 已实现）。
-4. **P1 剩余项**：跨进程 CAS（后端不支持 `if_match` 时仍只有进程内互斥）、非 UTF-8 的完整支持（需要放弃 OpenDAL 的字符串 key）。
+4. **P1 剩余项**：跨进程 CAS（原生后端没有 ETag；OpenDAL 后端支持 `if_match` 时才有）、非 UTF-8 的完整支持（虚拟路径是 UTF-8 字符串）。
 
 ## 约束
 
@@ -94,7 +95,7 @@ OpenDAL
 - 符号链接包含性检查是「最佳努力」：canonicalize 与随后 I/O 之间仍有 TOCTOU 窗口，且不阻止挂载内部的硬链接。
 - 配额是进程内计数，不随重启持久化，也不统计既有文件；跨进程共享同一工作区时不会互相约束。
 - `write` 是整对象覆盖，不支持随机写；`edit` 用 read-modify-write，没有 CAS（只有进程内按文件串行）。
-- 虚拟路径是 UTF-8 字符串，非 UTF-8 文件名无法表示：FUSE 适配器对这类路径返回 `EILSEQ`（而不是 `to_string_lossy` 静默折叠到别的文件）；`Fs` 后端列目录时仍由 OpenDAL 做有损转换。
+- 虚拟路径是 UTF-8 字符串，非 UTF-8 文件名无法表示：FUSE 适配器对这类路径返回 `EILSEQ`；原生后端列目录时直接跳过这类名字（不做有损折叠）。
 - Windows 保留名（`CON`/`NUL` 等）在 Windows 构建上由 `VfsPath::parse` 拒绝；非 Windows 构建允许（宿主文件系统本身允许）。
 - 绝对路径仍按虚拟路径解析（宿主路径只能通过 `host_path()` 获取）。
 - FUSE/WinFsp 的 `mount-unix` 已能编译并通过单测，但运行时验证仍需要 `/dev/fuse`；`mount-windows` 未在 CI 交叉编译。

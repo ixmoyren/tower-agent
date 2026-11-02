@@ -1,5 +1,7 @@
 //! materializer：导出到宿主目录并写回。
 
+#![cfg(feature = "opendal")]
+
 use tower_agent_vfs::{
     ExecutionRoot, MaterializeOptions, MountMode, VfsPath, WorkspaceBuilder, WorkspaceId,
 };

@@ -1,6 +1,8 @@
-#![cfg(all(feature = "mount-unix", unix))]
-
 //! 挂载层与 VFS 配额/审计的联动。
+
+#![cfg(feature = "opendal")]
+
+#![cfg(all(feature = "mount-unix", unix))]
 
 use std::sync::{Arc, Mutex};
 

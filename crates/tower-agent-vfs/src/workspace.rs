@@ -1,4 +1,4 @@
-//! 工作区：挂载、路径解析与 OpenDAL 操作。
+//! 工作区：挂载、路径解析与文件操作。
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -9,11 +9,10 @@ use std::{
     },
 };
 
-use crate::{Mount, MountMode, MountTable, Resolved, VfsError, VfsPath};
-use opendal::{
-    EntryMode, ErrorKind, Operator,
-    services::{Fs, Memory},
+use crate::{
+    Backend, Mount, MountMode, MountTable, Resolved, StdFsBackend, VfsError, VfsPath,
 };
+use crate::backend::WriteOptions;
 
 /// 工作区稳定标识。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -61,33 +60,6 @@ pub struct WorkspaceQuota {
     pub max_total_bytes: Option<u64>,
 }
 
-/// 写选项。
-///
-/// `Default` 保持历史的覆盖语义；需要「不存在才创建」时显式设
-/// `overwrite: false`（映射到 OpenDAL `if_not_exists`）。
-#[derive(Debug, Clone)]
-pub struct WriteOptions {
-    /// 自动创建父目录。
-    pub create_parent: bool,
-    /// 覆盖已有文件；`false` 时已存在则返回条件失败。
-    pub overwrite: bool,
-    /// 请求原子写（Fs 后端由 `atomic_write_dir` 保证，其他后端为单对象原子）。
-    pub atomic: bool,
-    /// 乐观并发：仅当远端 ETag 匹配时写入。
-    pub if_match: Option<String>,
-}
-
-impl Default for WriteOptions {
-    fn default() -> Self {
-        Self {
-            create_parent: false,
-            overwrite: true,
-            atomic: false,
-            if_match: None,
-        }
-    }
-}
-
 /// 文件类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VfsKind {
@@ -109,7 +81,7 @@ pub struct VfsMetadata {
     /// ETag（后端支持时）。
     pub etag: Option<String>,
     /// 最后修改时间。
-    pub last_modified: Option<opendal::raw::Timestamp>,
+    pub last_modified: Option<std::time::SystemTime>,
     /// Content-Type（后端支持时）。
     pub content_type: Option<String>,
     /// POSIX 权限位（仅本地 `Fs` 挂载且宿主可 stat 时提供）。
@@ -237,14 +209,27 @@ impl WorkspaceBuilder {
         }
     }
 
-    /// 在 `/` 以外挂载一个 Operator。
+    /// 在 `/` 以外挂载一个 OpenDAL `Operator`（`opendal` feature）。
+    #[cfg(feature = "opendal")]
     pub fn mount(
         mut self,
         path: VfsPath,
-        operator: Operator,
+        operator: opendal::Operator,
         mode: MountMode,
     ) -> Result<Self, VfsError> {
         self.mounts.insert(Mount::new(path, operator, mode))?;
+        Ok(self)
+    }
+
+    /// 在 `/` 以外挂载任意 [`Backend`]。
+    pub fn mount_backend(
+        mut self,
+        path: VfsPath,
+        backend: Arc<dyn Backend>,
+        mode: MountMode,
+    ) -> Result<Self, VfsError> {
+        self.mounts
+            .insert(Mount::from_backend(path, backend, mode))?;
         Ok(self)
     }
 
@@ -257,11 +242,12 @@ impl WorkspaceBuilder {
         Ok(self)
     }
 
-    /// 挂载带 prefix 的 Operator。
+    /// 挂载带 prefix 的 OpenDAL `Operator`（`opendal` feature）。
+    #[cfg(feature = "opendal")]
     pub fn mount_with_prefix(
         mut self,
         path: VfsPath,
-        operator: Operator,
+        operator: opendal::Operator,
         prefix: impl Into<String>,
         mode: MountMode,
     ) -> Result<Self, VfsError> {
@@ -313,7 +299,7 @@ impl WorkspaceBuilder {
 }
 
 impl Workspace {
-    /// CLI 默认实现：OpenDAL `services::Fs`，root 为给定目录。
+    /// CLI 默认实现：原生 `std::fs`，root 为给定目录。
     pub fn local(root: impl AsRef<Path>) -> Result<Self, VfsError> {
         let root = root.as_ref();
         let root = if root.is_absolute() {
@@ -326,32 +312,25 @@ impl Workspace {
         std::fs::create_dir_all(&root).map_err(|error| VfsError::Backend(error.to_string()))?;
         let root = root.canonicalize().unwrap_or(root);
 
-        let root_string = root.to_string_lossy().into_owned();
-        // 让 Fs 后端的写入先落到工作区内的临时目录再 rename，从而真正原子；
-        // 临时目录随工作区创建，随工作区根存在。
-        let atomic_dir = root.join(ATOMIC_WRITE_DIR);
-        let atomic_dir_string = atomic_dir.to_string_lossy().into_owned();
-        let builder = opendal::services::Fs::default()
-            .root(&root_string)
-            .atomic_write_dir(&atomic_dir_string);
-        let operator =
-            Operator::new(builder).map_err(|error| VfsError::Backend(error.to_string()))?;
-
+        let backend = StdFsBackend::new(root.clone());
         WorkspaceBuilder::new(WorkspaceId::from_path(&root))
             .add_mount(
-                Mount::new(VfsPath::root(), operator, MountMode::ReadWrite)
-                    .with_host_root(root.clone()),
+                Mount::from_backend(
+                    VfsPath::root(),
+                    Arc::new(backend),
+                    MountMode::ReadWrite,
+                )
+                .with_host_root(root.clone()),
             )?
             .host_root(&root)
             .build()
     }
 
-    /// 内存工作区，适合测试或 axum 临时任务。
+    /// 内存工作区，适合测试或 axum 临时任务（`opendal` feature）。
+    #[cfg(feature = "opendal")]
     pub fn memory() -> Result<Self, VfsError> {
-        let operator = Operator::new(Memory::default())
-            .map_err(|error| VfsError::Backend(error.to_string()))?;
         WorkspaceBuilder::new(WorkspaceId::new("memory"))
-            .mount(VfsPath::root(), operator, MountMode::ReadWrite)?
+            .mount(VfsPath::root(), crate::memory_operator(), MountMode::ReadWrite)?
             .build()
     }
 
@@ -532,16 +511,17 @@ impl Workspace {
                 host.display()
             )));
         }
-        let root = host.to_string_lossy().into_owned();
-        let operator = Operator::new(Fs::default().root(&root))
-            .map_err(|error| VfsError::Backend(error.to_string()))?;
-        self.mount(Mount::new(virtual_path, operator, mode).with_host_root(host.to_path_buf()))
+        let backend = StdFsBackend::new(host.clone());
+        self.mount(
+            Mount::from_backend(virtual_path, Arc::new(backend), mode)
+                .with_host_root(host.to_path_buf()),
+        )
     }
 
-    /// 能力查询（挂载模式 + OpenDAL effective capability）。
+    /// 能力查询（挂载模式 + 后端能力）。
     pub fn capabilities_at(&self, path: &VfsPath) -> Result<WorkspaceCapabilities, VfsError> {
         let resolved = self.resolve_path(path)?;
-        let capability = resolved.operator.info().capability();
+        let capability = resolved.backend.capabilities();
         let writable = resolved.mode.writable();
         Ok(WorkspaceCapabilities {
             read: capability.read,
@@ -551,12 +531,12 @@ impl Workspace {
             rename: capability.write && writable,
             copy: capability.read && capability.write && writable,
             create_dir: capability.write && writable,
-            append: capability.write_can_append && writable,
-            read_if_match: capability.read_with_if_match,
-            write_if_match: capability.write_with_if_match && writable,
+            append: capability.append && writable,
+            read_if_match: capability.read_if_match,
+            write_if_match: capability.write_if_match && writable,
             native_rename: capability.rename && writable,
             native_copy: capability.copy && writable,
-            write_if_not_exists: capability.write_with_if_not_exists && writable,
+            write_if_not_exists: capability.write_if_not_exists && writable,
         })
     }
 
@@ -564,12 +544,7 @@ impl Workspace {
     pub async fn read(&self, path: &VfsPath) -> Result<Vec<u8>, VfsError> {
         let resolved = self.resolve_path(path)?;
         self.ensure_contained(path, &resolved)?;
-        let buffer = resolved
-            .operator
-            .read(&resolved.key)
-            .await
-            .map_err(|error| map_error(path, error))?;
-        Ok(buffer.to_vec())
+        resolved.backend.read(&resolved.key).await
     }
 
     /// 读取 `[start, end)` 字节区间。
@@ -586,31 +561,15 @@ impl Workspace {
         if end <= start {
             return Ok(Vec::new());
         }
-        let metadata = resolved
-            .operator
-            .stat(&resolved.key)
-            .await
-            .map_err(|error| map_error(path, error))?;
-        let len = metadata.content_length();
+        let len = resolved.backend.stat(&resolved.key).await?.len;
         if start >= len {
             return Ok(Vec::new());
         }
         let end = end.min(len);
-        match resolved
-            .operator
-            .read_with(&resolved.key)
-            .range(start..end)
+        resolved
+            .backend
+            .read_range(&resolved.key, start, end)
             .await
-        {
-            Ok(buffer) => Ok(buffer.to_vec()),
-            Err(error) if error.kind() == ErrorKind::Unsupported => {
-                let data = self.read(path).await?;
-                let start = usize::try_from(start).unwrap_or(usize::MAX).min(data.len());
-                let end = usize::try_from(end).unwrap_or(usize::MAX).min(data.len());
-                Ok(data[start..end].to_vec())
-            }
-            Err(error) => Err(map_error(path, error)),
-        }
     }
 
     /// 写整个文件。
@@ -747,37 +706,19 @@ impl Workspace {
         // 直接查后端而不是 `stat`：`stat` 会做 namespace 合成与包含性检查，
         // 且这里只需要长度，不必走完整元数据路径。
         let old_len = resolved
-            .operator
+            .backend
             .stat(&resolved.key)
             .await
             .ok()
-            .filter(|metadata| metadata.mode() == EntryMode::FILE)
-            .map_or(0, |metadata| metadata.content_length());
+            .filter(|metadata| metadata.kind == VfsKind::File)
+            .map_or(0, |metadata| metadata.len);
         let delta = i64::try_from(new_len).unwrap_or(i64::MAX)
             - i64::try_from(old_len).unwrap_or(i64::MAX);
         let reservation = self.reserve_quota(u64::try_from(delta.max(0)).unwrap_or(0))?;
-        if !options.overwrite {
-            resolved
-                .operator
-                .write_with(&resolved.key, opendal::Buffer::from(data.to_vec()))
-                .if_not_exists(true)
-                .await
-                .map_err(|error| {
-                    self.release_quota(reservation);
-                    map_error(path, error)
-                })?;
-            self.commit_quota(reservation, delta);
-            return Ok(());
-        }
-        let buffer = opendal::Buffer::from(data.to_vec());
-        let mut write = resolved.operator.write_with(&resolved.key, buffer);
-        if let Some(etag) = options.if_match.as_deref() {
-            write = write.if_match(etag);
-        }
-        write.await.map_err(|error| {
+        if let Err(error) = resolved.backend.write(&resolved.key, data, &options).await {
             self.release_quota(reservation);
-            map_error(path, error)
-        })?;
+            return Err(error);
+        }
         self.commit_quota(reservation, delta);
         Ok(())
     }
@@ -895,20 +836,16 @@ impl Workspace {
             return Ok(synthetic_dir(path));
         }
         self.ensure_contained(path, &resolved)?;
-        let mut metadata = resolved.operator.stat(&resolved.key).await;
-        // 对象存储 / Memory 可能只物化 `d/` 而不物化 `d`；目录 stat 需要回退。
-        if metadata
-            .as_ref()
-            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
-            && !resolved.key.is_empty()
-        {
-            let key = format!("{}/", resolved.key.trim_end_matches('/'));
-            metadata = resolved.operator.stat(&key).await;
-        }
-        let metadata = metadata.map_err(|error| map_error(path, error))?;
-        let mut vfs = metadata_to_vfs(path, &metadata);
-        vfs.mode = host_mode(&resolved);
-        Ok(vfs)
+        let metadata = resolved.backend.stat(&resolved.key).await?;
+        Ok(VfsMetadata {
+            path: path.clone(),
+            kind: metadata.kind,
+            len: metadata.len,
+            etag: metadata.etag,
+            last_modified: metadata.last_modified,
+            content_type: metadata.content_type,
+            mode: metadata.mode,
+        })
     }
 
     /// 列出目录。
@@ -919,26 +856,15 @@ impl Workspace {
         let resolved = self.resolve_path(path)?;
         self.ensure_contained(path, &resolved)?;
         let namespace_dir = self.is_namespace_dir(path)?;
-        let list_key = if resolved.key.is_empty() {
-            String::new()
-        } else {
-            format!("{}/", resolved.key.trim_end_matches('/'))
-        };
-        let mut entries = match resolved
-            .operator
-            .list_with(&list_key)
-            .recursive(recursive)
-            .await
-        {
+        let entries = match resolved.backend.list(&resolved.key, recursive).await {
             Ok(entries) => entries,
             // 合成目录在根后端里可能根本不存在；它不是错误。
-            Err(error) if namespace_dir && error.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(map_error(path, error)),
+            Err(VfsError::NotFound(_)) if namespace_dir => Vec::new(),
+            Err(error) => return Err(error),
         };
 
         if entries.is_empty() && !recursive && !namespace_dir {
-            // 后端对文件/不存在路径的 list 往往返回空列表；用 stat 区分：
-            // 文件 -> ENOTDIR，不存在 -> NotFound，空目录 -> 空列表。
+            // 后端对文件的 list 可能返回空列表；用 stat 区分“文件/空目录”。
             match self.stat(path).await {
                 Ok(metadata) if metadata.kind == VfsKind::File => {
                     return Err(VfsError::NotADirectory(path.to_string()));
@@ -952,19 +878,21 @@ impl Workspace {
         }
 
         let mut result: BTreeMap<VfsPath, VfsEntry> = BTreeMap::new();
-        for entry in entries.drain(..) {
-            let key = entry.path().trim_matches('/');
-            if key == resolved.key.trim_matches('/') {
+        let base = resolved.key.trim_matches('/');
+        for entry in entries {
+            let key = entry.key.trim_matches('/');
+            if key == base {
                 // 有些后端（Fs）会把被列出的目录本身也返回。
                 continue;
             }
-            let relative = if resolved.key.is_empty() {
+            let relative = if base.is_empty() {
                 key
             } else {
-                key.strip_prefix(resolved.key.trim_matches('/'))
-                    .unwrap_or(key)
-                    .trim_start_matches('/')
+                key.strip_prefix(base).unwrap_or(key).trim_start_matches('/')
             };
+            if relative.is_empty() {
+                continue;
+            }
             let vpath = path.join(relative)?;
             if self.is_shadowed_by_child_mount(&resolved.mount, &vpath)? {
                 continue;
@@ -972,13 +900,12 @@ impl Workspace {
             if is_hidden_internal(&vpath) {
                 continue;
             }
-            let metadata = entry.metadata();
             result.insert(
                 vpath.clone(),
                 VfsEntry {
                     path: vpath,
-                    kind: kind_from_mode(metadata.mode()),
-                    len: metadata.content_length(),
+                    kind: entry.kind,
+                    len: entry.len,
                 },
             );
         }
@@ -1075,15 +1002,7 @@ impl Workspace {
         if !resolved.mode.writable() {
             return Err(VfsError::ReadOnly(path.to_string()));
         }
-        match resolved
-            .operator
-            .create_dir(&format!("{}/", resolved.key.trim_end_matches('/')))
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::Unsupported => Ok(()),
-            Err(error) => Err(map_error(path, error)),
-        }
+        resolved.backend.create_dir(&resolved.key).await
     }
 
     /// 删除文件或目录。
@@ -1149,71 +1068,20 @@ impl Workspace {
             if !entries.is_empty() {
                 return Err(VfsError::DirectoryNotEmpty(path.to_string()));
             }
-            let key = resolved.key.trim_end_matches('/').to_owned();
-            return match resolved
-                .operator
-                .delete_with(&key)
-                .recursive(true)
-                .await
-            {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == ErrorKind::NotFound => resolved
-                    .operator
-                    .delete_with(&format!("{key}/"))
-                    .recursive(true)
-                    .await
-                    .map_err(|error| map_error(path, error)),
-                Err(error) => Err(map_error(path, error)),
-            };
+            return resolved.backend.delete(&resolved.key, true).await;
         }
-        let key = resolved.key.trim_end_matches('/').to_owned();
-        if recursive {
-            match resolved.operator.delete_with(&key).recursive(true).await {
-                Ok(()) => {
-                    if freed > 0 {
-                        self.inner
-                            .used_bytes
-                            .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
-                                Some(current.saturating_sub(freed))
-                            })
-                            .ok();
-                    }
-                    Ok(())
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    // 目录可能只以 `d/` 的形式存在。
-                    resolved
-                        .operator
-                        .delete_with(&format!("{key}/"))
-                        .recursive(true)
-                        .await
-                        .map_err(|error| map_error(path, error))
-                }
-                Err(error) => Err(map_error(path, error)),
-            }
-        } else {
-            match resolved.operator.delete(&key).await {
-                Ok(()) => {
-                    if freed > 0 {
-                        // `used_bytes` 只统计本进程写入；删除一个外部创建的文件时
-                        // 不能直接 `fetch_sub`（会下溢），用饱和减法。
-                        self.inner
-                            .used_bytes
-                            .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
-                                Some(current.saturating_sub(freed))
-                            })
-                            .ok();
-                    }
-                    Ok(())
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => resolved
-                    .operator
-                    .delete(&format!("{key}/"))
-                    .await
-                    .map_err(|error| map_error(path, error)),
-                Err(error) => Err(map_error(path, error)),
-            }
+        resolved.backend.delete(&resolved.key, recursive).await?;
+        if freed > 0 {
+            // `used_bytes` 只统计本进程写入；删除外部创建的文件时不能直接
+            // `fetch_sub`（会下溢），用饱和减法。
+            self.inner
+                .used_bytes
+                .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
+                    Some(current.saturating_sub(freed))
+                })
+                .ok();
         }
+        Ok(())
     }
 
     /// 重命名/移动。
@@ -1242,13 +1110,13 @@ impl Workspace {
         self.ensure_destination_writable(to)?;
         if from_resolved.mount == to_resolved.mount {
             match from_resolved
-                .operator
+                .backend
                 .rename(&from_resolved.key, &to_resolved.key)
                 .await
             {
                 Ok(()) => return Ok(()),
-                Err(error) if error.kind() == ErrorKind::Unsupported => {}
-                Err(error) => return Err(map_error(from, error)),
+                Err(VfsError::Unsupported { .. }) => {}
+                Err(error) => return Err(error),
             }
         }
         self.copy(from, to).await?;
@@ -1427,16 +1295,8 @@ impl Workspace {
             }
         }
         for dir in dirs.into_iter().rev() {
-            match resolved.operator.create_dir(&format!("{dir}/")).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::Unsupported => {}
-                Err(error) => {
-                    return Err(map_error(
-                        &VfsPath::from_key(&dir).unwrap_or_else(|_| VfsPath::root()),
-                        error,
-                    ));
-                }
-            }
+            // 对象存储可能不支持目录（create_dir 是 no-op），本地 Fs 则创建目录。
+            resolved.backend.create_dir(&dir).await?;
         }
         Ok(())
     }
@@ -1450,12 +1310,6 @@ fn parent_key(key: &str) -> Option<String> {
     key.rsplit_once('/').map(|(parent, _)| parent.to_owned())
 }
 
-fn kind_from_mode(mode: EntryMode) -> VfsKind {
-    match mode {
-        EntryMode::DIR => VfsKind::Directory,
-        _ => VfsKind::File,
-    }
-}
 
 fn normalize_host(input: &str) -> String {
     input.replace('\\', "/")
@@ -1470,32 +1324,12 @@ fn fold_for_compare(input: &str) -> String {
     }
 }
 
-/// 本地 `Fs` 挂载的 POSIX 权限位；非本地或 stat 失败时为 `None`。
-fn host_mode(resolved: &Resolved) -> Option<u32> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let root = resolved.host_root.as_ref()?;
-        let host = if resolved.key.is_empty() {
-            root.clone()
-        } else {
-            root.join(resolved.key.trim_matches('/'))
-        };
-        std::fs::metadata(host)
-            .ok()
-            .map(|metadata| metadata.permissions().mode())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = resolved;
-        None
-    }
-}
 
 fn is_hidden_internal(path: &VfsPath) -> bool {
-    path.key()
-        .split('/')
-        .any(|segment| segment == ATOMIC_WRITE_DIR)
+    path.key().split('/').any(|segment| {
+        // 历史工作区可能留有 OpenDAL 原子写目录；原生后端的临时文件也要隐藏。
+        segment == ATOMIC_WRITE_DIR || segment.starts_with(".tower-agent-tmp-")
+    })
 }
 
 fn synthetic_dir(path: &VfsPath) -> VfsMetadata {
@@ -1510,36 +1344,9 @@ fn synthetic_dir(path: &VfsPath) -> VfsMetadata {
     }
 }
 
-fn metadata_to_vfs(path: &VfsPath, metadata: &opendal::Metadata) -> VfsMetadata {
-    VfsMetadata {
-        path: path.clone(),
-        kind: kind_from_mode(metadata.mode()),
-        len: metadata.content_length(),
-        etag: metadata.etag().map(str::to_owned),
-        last_modified: metadata.last_modified(),
-        content_type: metadata.content_type().map(str::to_owned),
-        mode: None,
-    }
-}
 
-fn map_error(path: &VfsPath, error: opendal::Error) -> VfsError {
-    match error.kind() {
-        ErrorKind::NotFound => VfsError::NotFound(path.to_string()),
-        ErrorKind::PermissionDenied => VfsError::PermissionDenied(path.to_string()),
-        ErrorKind::ConditionNotMatch => VfsError::ConditionNotMatch(format!("{path}: {error}")),
-        // 用 VFS 的语义类型表达，而不是笼统的 Backend。
-        ErrorKind::IsADirectory => VfsError::IsADirectory(format!("{path}: {error}")),
-        ErrorKind::NotADirectory => VfsError::NotADirectory(format!("{path}: {error}")),
-        ErrorKind::AlreadyExists => VfsError::ConditionNotMatch(format!("{path}: {error}")),
-        ErrorKind::Unsupported => VfsError::Unsupported {
-            operation: "storage operation".to_owned(),
-            message: format!("{path}: {error}"),
-        },
-        _ => VfsError::Backend(format!("{path}: {error}")),
-    }
-}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "opendal"))]
 mod tests {
     use super::*;
 
@@ -1670,9 +1477,10 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "opendal")]
     #[tokio::test]
     async fn readonly_mount_rejects_writes() {
-        let operator = Operator::new(Memory::default()).unwrap();
+        let operator = crate::memory_operator();
         let workspace = WorkspaceBuilder::new(WorkspaceId::new("ro"))
             .mount(VfsPath::root(), operator, MountMode::ReadOnly)
             .unwrap()
