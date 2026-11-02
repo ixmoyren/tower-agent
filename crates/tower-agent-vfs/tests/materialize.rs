@@ -136,3 +136,31 @@ async fn local_workspace_stays_direct() {
         .unwrap();
     assert!(matches!(root, ExecutionRoot::Direct(_)));
 }
+
+#[tokio::test]
+async fn flush_back_creates_missing_parent_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(dir.path()).unwrap();
+    workspace
+        .write(&workspace.resolve("seed.txt").unwrap(), b"seed")
+        .await
+        .unwrap();
+
+    let materialized = workspace
+        .materialize(MaterializeOptions::writable())
+        .await
+        .unwrap();
+    std::fs::create_dir_all(materialized.path().join("new/nested")).unwrap();
+    std::fs::write(materialized.path().join("new/nested/file.txt"), b"deep").unwrap();
+
+    let report = materialized.flush_back().await.unwrap();
+    assert_eq!(report.written, 1);
+    assert_eq!(
+        workspace
+            .read(&workspace.resolve("new/nested/file.txt").unwrap())
+            .await
+            .unwrap(),
+        b"deep"
+    );
+    assert!(dir.path().join("new/nested/file.txt").exists());
+}

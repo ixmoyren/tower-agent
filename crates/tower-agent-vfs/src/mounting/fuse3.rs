@@ -166,6 +166,14 @@ fn path_from_os(path: &OsStr) -> Result<VfsPath, fuse3::Errno> {
     VfsPath::parse(text).map_err(|_| libc::ENOENT.into())
 }
 
+/// 把父路径与目录项名拼成虚拟路径；非 UTF-8 名字返回 `EILSEQ`。
+fn join_name(parent: &VfsPath, name: &OsStr) -> Result<VfsPath, fuse3::Errno> {
+    let Some(name) = name.to_str() else {
+        return Err(libc::EILSEQ.into());
+    };
+    parent.join(name).map_err(|_| libc::EINVAL.into())
+}
+
 fn kind_from_vfs(kind: VfsKind) -> FileType {
     match kind {
         VfsKind::File => FileType::RegularFile,
@@ -213,7 +221,9 @@ fn io_error(error: VfsError) -> fuse3::Errno {
         VfsError::DirectoryNotEmpty(_) => libc::ENOTEMPTY.into(),
         VfsError::ConditionNotMatch(_) => libc::EAGAIN.into(),
         VfsError::NotADirectory(_) => libc::ENOTDIR.into(),
+        VfsError::IsADirectory(_) => libc::EISDIR.into(),
         VfsError::MountHasChildren(_) => libc::EBUSY.into(),
+        VfsError::QuotaExceeded => libc::ENOSPC.into(),
         VfsError::Unsupported { .. } => libc::EOPNOTSUPP.into(),
         VfsError::InvalidPath(_) => libc::EINVAL.into(),
         _ => libc::EIO.into(),
@@ -288,8 +298,7 @@ impl PathFilesystem for Fuse3Adapter {
         _mode: u32,
         _umask: u32,
     ) -> fuse3::Result<ReplyEntry> {
-        let parent = path_from_os(parent)?;
-        let path = parent.join(&name.to_string_lossy())?;
+        let path = join_name(&path_from_os(parent)?, name)?;
         let attr = self.fs.mkdir(&path).await.map_err(io_error)?;
         Ok(ReplyEntry {
             ttl: TTL,
@@ -298,12 +307,12 @@ impl PathFilesystem for Fuse3Adapter {
     }
 
     async fn unlink(&self, _req: Request, parent: &OsStr, name: &OsStr) -> fuse3::Result<()> {
-        let path = path_from_os(parent)?.join(&name.to_string_lossy())?;
+        let path = join_name(&path_from_os(parent)?, name)?;
         self.fs.unlink(&path).await.map_err(io_error)
     }
 
     async fn rmdir(&self, _req: Request, parent: &OsStr, name: &OsStr) -> fuse3::Result<()> {
-        let path = path_from_os(parent)?.join(&name.to_string_lossy())?;
+        let path = join_name(&path_from_os(parent)?, name)?;
         self.fs.rmdir(&path).await.map_err(io_error)
     }
 
@@ -315,8 +324,8 @@ impl PathFilesystem for Fuse3Adapter {
         parent: &OsStr,
         name: &OsStr,
     ) -> fuse3::Result<()> {
-        let from = path_from_os(origin_parent)?.join(&origin_name.to_string_lossy())?;
-        let to = path_from_os(parent)?.join(&name.to_string_lossy())?;
+        let from = join_name(&path_from_os(origin_parent)?, origin_name)?;
+        let to = join_name(&path_from_os(parent)?, name)?;
         self.fs.rename(&from, &to).await.map_err(io_error)
     }
 
@@ -340,10 +349,9 @@ impl PathFilesystem for Fuse3Adapter {
         parent: &OsStr,
         name: &OsStr,
         _mode: u32,
-        flags: u32,
+        _flags: u32,
     ) -> fuse3::Result<ReplyCreated> {
-        let parent = path_from_os(parent)?;
-        let path = parent.join(&name.to_string_lossy())?;
+        let path = join_name(&path_from_os(parent)?, name)?;
         let fh = self
             .fs
             .open(&path, true, true, true, true)
@@ -355,7 +363,9 @@ impl PathFilesystem for Fuse3Adapter {
             attr: attr_from_vfs(&attr),
             generation: 0,
             fh,
-            flags,
+            // 不要把 open(2) 的 flags 原样回给内核：位定义不同
+            // （例如 O_WRONLY=1 会被当成 FOPEN_DIRECT_IO）。
+            flags: 0,
         })
     }
 

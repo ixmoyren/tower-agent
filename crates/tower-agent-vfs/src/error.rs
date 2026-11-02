@@ -23,6 +23,9 @@ pub enum VfsError {
     /// 期望目录，但路径是文件。
     #[error("not a directory: {0}")]
     NotADirectory(String),
+    /// 期望文件，但路径是目录。
+    #[error("is a directory: {0}")]
+    IsADirectory(String),
     /// 路径下有仍在挂载的子挂载，不能整体删除。
     #[error("cannot remove `{0}`: it contains mounted subdirectories")]
     MountHasChildren(String),

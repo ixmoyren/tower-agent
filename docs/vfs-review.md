@@ -38,7 +38,7 @@
 | `tower-agent-plugin-tools` | 是 | `read/write/edit/ls` 全部走 `Workspace`；`write` 用 `atomic` + `write_with`，`edit` 用 `Workspace::modify`（CAS），`create_parent` 走 VFS | ● | `find`/`grep` 在“无额外挂载”时用 `host_path()` 走 `ignore` 遍历，绕过审计/配额（只读，风险低）；`read` 整文件读取，未用 `read_range` |
 | `tower-agent-plugin-monty` | 是 | 通过 `ExecutionRoot` 拿 `/work`；本地单根 → `Direct`，其余 → `Materialized`；`mount_workspace_or_materialize` + `flush_materialized_workspace` | ◐ | `fs.rs` 直接 `std::fs`，路径只做词法包含（`root.join` + `starts_with`），符号链接可逃逸；只读工作区物化后仍可写（写后丢弃） |
 | `tower-agent-plugin-rquickjs`（codemode） | 否 | 把执行根（可含 FUSE 挂载点）**只读**挂进 wasm `/work`；挂载来自 `codemode::Mount` | ◐ | 执行根可见 VFS 挂载视图；但 codemode 的额外挂载仍是独立配置，配额/审计不可见 |
-| `tower-agent-plugin-shell` | 否（经宿主函数） | brush shell；每次调用前通过宿主函数 `workspace_root` 把 cwd 切到执行根 | ◐ | 执行根由宿主提供，不再固定进程 cwd；但 shell 本身仍是宿主进程，写入不经过 VFS 配额/审计（只读由 FUSE 只读挂载保证） |
+| `tower-agent-plugin-shell` | 否（经宿主函数） | brush shell；每次调用前通过宿主函数 `workspace_root` 把 cwd 切到执行根 | ◐ | 执行根是 FUSE 挂载点时，写入经 `MountFs` → `Workspace`，配额/审计/只读全部生效；回退到 `Direct`（宿主目录）时绕过 VFS（见第 4 节） |
 | `tower-agent-cli` | 是 | `build_workspace(cwd, --mount)` 构造工作区；`--features fuse` 时 `mount_execution_root()` 并把挂载点交给 shell/codemode；`Session` 持有 `Workspace` 与执行根 | ●（带 fuse） | 默认构建（无 `fuse`）仍回退宿主目录 |
 | `tower-agent`（assembly） | 是 | `HostPlugins` 持有 `Workspace` 与 `exec_root`；`host()` 把执行根注入 `Host` 和 codemode | ◐ | 非本地工作区（Memory/S3）仍被 `with_workspace` 拒绝；未调用 `with_exec_root` 的宿主回退 `cwd` |
 | `tower-agent-plugin-sdk` | 否 | codemode 会话根与 `Mount`（宿主目录） | — | 与 VFS 无交集 |
@@ -56,6 +56,7 @@
    - `TPA_SHELL_PLUGIN=target/debug/libtower_agent_plugin_shell.so cargo test -p tower-agent-plugin --features dynamic --test shell_dynamic`：加载真实 shell 动态库，`pwd` 输出宿主提供的执行根（不是进程 cwd）；
    - `tower-agent-plugin-host` 的 `bridge_answers_workspace_root` 覆盖插件→宿主的同步查询（`AbiHostCall` → `AbiHostResult`）。
    注意：默认构建不带 FUSE；非 CLI 宿主（axum、测试）需要自己调用 `mount_execution_root()` 并传给 `HostPlugins::with_exec_root`。
+   **写入是否记账取决于执行根形态**：FUSE 挂载点上的写入经 `MountFs` 缓冲后调用 `Workspace::write`，因此配额（`used_bytes`）和审计事件都生效——`mount_quota.rs` 断言了 `used_bytes == 5`、存在 `write /a.txt` 事件、超额写入返回 `ENOSPC` 且不落数据。`Direct`（单根本地工作区、无额外挂载）直接给宿主目录，外部进程绕过 VFS 的配额/审计/只读检查，这是 `Direct` 的固有代价。
 ### P0（安全性/一致性）
 
 2. **monty `fs.rs` 的符号链接逃逸**。`path_arg` 只做词法检查；执行根里若有一个指向外部的 symlink（本地工作区很常见），脚本可通过 `/work/link/secret` 读到工作区外文件。建议：复用 `Workspace::ensure_contained` 的 canonicalize 逻辑，或在 `Direct` 根上先做一次包含性校验。
@@ -92,3 +93,43 @@ cargo clippy -p tower-agent-vfs --all-targets --features mount-unix
 ```
 
 结果：全部通过，`mount | grep tower-agent-vfs` 无残留；clippy 无警告。
+
+## 7. 第二轮复审（2026-11-02）
+
+重点检查最近改动（执行根接线、挂载配额、命名空间合成）之后的回归与遗漏。又修了 9 处：
+
+| # | 问题 | 证据 | 修复 |
+|---|---|---|---|
+| 1 | `list` 对不存在路径返回 `Ok([])` | Memory/Fs 对缺失路径的 `list` 都是空列表，“不存在”和“空目录”无法区分 | 空结果且非合成目录时 `stat` 判定：文件 → `NotADirectory`，缺失 → `NotFound` |
+| 2 | `copy`/`rename` 写进含只读子挂载的目标会中途失败 | 复制 `/a` → `/b`（`/b/ro` 只读）时，前面的文件已写入，之后才报错，留下半成品 | 新增 `ensure_destination_writable`，复制前检查目标子树的挂载模式 |
+| 3 | `materialize` 写回缺父目录 | 副本里新建 `new/nested/file` 后 `flush_back` 在本地 Fs 上失败（父目录不存在） | `flush_back` 改用 `create_parent: true` |
+| 4 | FUSE `create` 把 open flags 原样回给内核 | `O_WRONLY=1` 与 `FOPEN_DIRECT_IO=1` 位重叠，可能意外开启 direct IO | `ReplyCreated.flags = 0` |
+| 5 | FUSE 目录项名用 `to_string_lossy` | 非 UTF-8 文件名会被折叠成另一个路径（例如 unlink 到错文件） | 新增 `join_name`：非 UTF-8 → `EILSEQ`；`MountFs::lookup` 同样严格 |
+| 6 | `unlink` 可能删掉目录 | 内核不应对目录发 unlink，但并发/异常下会落到 `remove(path,false)`（空目录会被删） | 先 `stat`：目录 → `IsADirectory`（`EISDIR`） |
+| 7 | 删除既有内容导致 `used_bytes` 下溢 | `used_bytes` 只统计本进程写入；删除一个外部创建的大文件时 `fetch_sub` 回绕成 `u64::MAX` | 改为饱和 `try_update` |
+| 8 | OpenDAL 的目录错误都落到 `Backend` | `read(dir)`/`list(file)` 报 `Backend(...)`，工具错误码显示 EIO | 新增 `VfsError::IsADirectory`，`IsADirectory`/`NotADirectory` 分别映射 `EISDIR`/`ENOTDIR` |
+| 9 | `remove` 对同一路径 stat 两次、`set_len` 有冗余分支、两处 clippy 告警 | 可读性/静态检查 | 合并为一次 stat、清理冗余分支与告警 |
+
+新增回归测试 4 项：`list` 缺失路径、只读子挂载复制预检、`flush_back` 建父目录、外部内容删除不下溢。
+
+### 仍然存在（按优先级）
+
+1. **Windows 适配器错误映射粗糙**：WinFsp 几乎所有失败都返回 `STATUS_OBJECT_NAME_NOT_FOUND`（读写只读挂载、配额超限都报“找不到”）；`get_volume_info` 固定 1 GiB。没有 Windows 运行环境，本轮未改。
+2. **`Direct` 执行根绕过配额/审计**（见第 4 节）：单根本地工作区直接给宿主目录，shell/monty 的写不记账。
+3. **`copy` 语义**：不保留 mode/mtime，目标目录已存在时静默合并，失败无回滚。
+4. **`MountFs` 整文件缓冲**：大文件 `open` 读全量、`flush` 重写整对象。
+5. **`setattr` 静默忽略 chmod/chown/utimes**：返回当前属性，调用方以为成功。
+6. **`materialize` 全量内存**：逐文件 `read` 后写盘，超大工作区有 OOM 风险。
+7. **运行时挂载不做 I/O 校验**：`Workspace::mount` 允许把新挂载放到一个已存在的文件路径上，直到第一次访问才报错。
+
+### 验证
+
+```sh
+cargo test -p tower-agent-vfs --features mount-unix      # lib 26 + 7 套集成
+cargo test -p tower-agent-vfs --features mount-unix --test fuse_runtime -- --ignored
+cargo test -p tower-agent-vfs --features mount-unix --test mount_quota -- --ignored
+cargo test --workspace --no-fail-fast
+cargo clippy -p tower-agent-vfs -p tower-agent-plugin-tools --all-targets --features tower-agent-vfs/mount-unix
+```
+
+结果：全部通过；`mount | grep tower-agent-vfs` 无残留；clippy 零警告。

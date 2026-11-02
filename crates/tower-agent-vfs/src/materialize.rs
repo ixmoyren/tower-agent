@@ -145,7 +145,18 @@ impl MaterializedWorkspace {
                 if unchanged {
                     continue;
                 }
-                self.inner.workspace.write(&virtual_path, &data).await?;
+                // 副本里可能有工作区还不存在的嵌套目录；写回时补齐父目录。
+                self.inner
+                    .workspace
+                    .write_with(
+                        &virtual_path,
+                        &data,
+                        crate::WriteOptions {
+                            create_parent: true,
+                            ..crate::WriteOptions::default()
+                        },
+                    )
+                    .await?;
                 report.written += 1;
             }
         }

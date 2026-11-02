@@ -30,6 +30,7 @@ libc = "0.2"
 rustix = { version = "1", features = ["process"], optional = true }
 
 [dev-dependencies]
+libc = "0.2"
 tempfile = { workspace = true }
 
 [lints]

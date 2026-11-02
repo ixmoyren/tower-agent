@@ -486,3 +486,71 @@ async fn non_recursive_remove_of_a_directory_is_posix_like() {
         Err(tower_agent_vfs::VfsError::NotFound(_))
     ));
 }
+
+#[tokio::test]
+async fn listing_a_missing_path_is_not_found() {
+    let workspace = tower_agent_vfs::Workspace::memory().unwrap();
+    assert!(matches!(
+        workspace
+            .list(&workspace.resolve("missing").unwrap(), false)
+            .await,
+        Err(tower_agent_vfs::VfsError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn copy_into_a_directory_with_a_read_only_mount_fails_before_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let ro = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.txt"), b"data").unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(root.path()).unwrap();
+    workspace
+        .mount_host(
+            ro.path(),
+            tower_agent_vfs::VfsPath::parse("/dest/ro").unwrap(),
+            tower_agent_vfs::MountMode::ReadOnly,
+        )
+        .unwrap();
+
+    let source = workspace.resolve("a.txt").unwrap();
+    assert!(matches!(
+        workspace.copy(&source, &workspace.resolve("dest").unwrap()).await,
+        Err(tower_agent_vfs::VfsError::ReadOnly(_))
+    ));
+    // 提前失败：目标目录没有被创建，也没有半成品文件。
+    assert!(!root.path().join("dest").exists());
+    assert!(!root.path().join("dest/a.txt").exists());
+}
+
+#[tokio::test]
+async fn deleting_external_content_does_not_underflow_usage() {
+    // 工作区里本来就有内容（不是本进程写的）：直接走后端。
+    let operator = tower_agent_vfs::memory_operator();
+    operator.write("external.txt", "0123456789").await.unwrap();
+    let workspace = tower_agent_vfs::WorkspaceBuilder::new(
+        tower_agent_vfs::WorkspaceId::new("underflow"),
+    )
+    .mount(
+        tower_agent_vfs::VfsPath::root(),
+        operator,
+        tower_agent_vfs::MountMode::ReadWrite,
+    )
+    .unwrap()
+    .quota(tower_agent_vfs::WorkspaceQuota {
+        max_write_bytes: None,
+        max_total_bytes: Some(100),
+    })
+    .build()
+    .unwrap();
+
+    assert_eq!(workspace.used_bytes(), 0);
+    workspace
+        .remove(&workspace.resolve("external.txt").unwrap(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        workspace.used_bytes(),
+        0,
+        "deleting pre-existing content must not underflow usage"
+    );
+}

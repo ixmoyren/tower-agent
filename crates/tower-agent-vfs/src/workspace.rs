@@ -936,14 +936,19 @@ impl Workspace {
             Err(error) => return Err(map_error(path, error)),
         };
 
-        if entries.is_empty()
-            && !recursive
-            && let Ok(metadata) = self.stat(path).await
-            && metadata.kind == VfsKind::File
-        {
-            // 后端对文件的 list 往往返回空列表；显式报 ENOTDIR，避免上层
-            // 把「列一个文件」误认为「空目录」。
-            return Err(VfsError::NotADirectory(path.to_string()));
+        if entries.is_empty() && !recursive && !namespace_dir {
+            // 后端对文件/不存在路径的 list 往往返回空列表；用 stat 区分：
+            // 文件 -> ENOTDIR，不存在 -> NotFound，空目录 -> 空列表。
+            match self.stat(path).await {
+                Ok(metadata) if metadata.kind == VfsKind::File => {
+                    return Err(VfsError::NotADirectory(path.to_string()));
+                }
+                Ok(_) => {}
+                Err(VfsError::NotFound(_)) => {
+                    return Err(VfsError::NotFound(path.to_string()));
+                }
+                Err(_) => {}
+            }
         }
 
         let mut result: BTreeMap<VfsPath, VfsEntry> = BTreeMap::new();
@@ -1100,6 +1105,12 @@ impl Workspace {
         {
             return Err(VfsError::MountHasChildren(format!("{path} (contains {child})")));
         }
+        // 非递归删除只需要一次 stat：既用来回收配额，也用来判断是不是目录。
+        let existing = if recursive {
+            None
+        } else {
+            self.stat(path).await.ok()
+        };
         // 删除要回收配额占用；先取大小，失败则不阻塞删除。递归删除只统计
         // 本挂载内的文件（子挂载的内容不会被这次删除影响）。
         let freed = if recursive {
@@ -1122,17 +1133,17 @@ impl Workspace {
                 Err(_) => 0,
             }
         } else {
-            self.stat(path)
-                .await
-                .ok()
+            existing
+                .as_ref()
                 .filter(|metadata| metadata.kind == VfsKind::File)
                 .map_or(0, |metadata| metadata.len)
         };
         // 非递归删除目录：有内容报 `DirectoryNotEmpty`，空目录按递归删除清掉
         // 对象存储的 `d/` 标记（否则 Memory 会返回 Ok 但目录仍在）。
         if !recursive
-            && let Ok(metadata) = self.stat(path).await
-            && metadata.kind == VfsKind::Directory
+            && existing
+                .as_ref()
+                .is_some_and(|metadata| metadata.kind == VfsKind::Directory)
         {
             let entries = self.list(path, false).await?;
             if !entries.is_empty() {
@@ -1184,7 +1195,14 @@ impl Workspace {
             match resolved.operator.delete(&key).await {
                 Ok(()) => {
                     if freed > 0 {
-                        self.inner.used_bytes.fetch_sub(freed, Ordering::AcqRel);
+                        // `used_bytes` 只统计本进程写入；删除一个外部创建的文件时
+                        // 不能直接 `fetch_sub`（会下溢），用饱和减法。
+                        self.inner
+                            .used_bytes
+                            .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
+                                Some(current.saturating_sub(freed))
+                            })
+                            .ok();
                     }
                     Ok(())
                 }
@@ -1221,6 +1239,7 @@ impl Workspace {
         if !from_resolved.mode.writable() || !to_resolved.mode.writable() {
             return Err(VfsError::ReadOnly(format!("{from} -> {to}")));
         }
+        self.ensure_destination_writable(to)?;
         if from_resolved.mount == to_resolved.mount {
             match from_resolved
                 .operator
@@ -1257,6 +1276,7 @@ impl Workspace {
         if !to_resolved.mode.writable() {
             return Err(VfsError::ReadOnly(to.to_string()));
         }
+        self.ensure_destination_writable(to)?;
         let metadata = match self.stat(from).await {
             Ok(metadata) => metadata,
             Err(VfsError::NotFound(_)) => {
@@ -1319,6 +1339,23 @@ impl Workspace {
             .read()
             .map_err(|_| VfsError::Backend("mount table poisoned".to_owned()))?
             .resolve(path)
+    }
+
+    /// 目标路径下若有只读子挂载，复制/重命名会中途失败并留下半成品；
+    /// 提前检查，保证要么成功要么不动。
+    fn ensure_destination_writable(&self, to: &VfsPath) -> Result<(), VfsError> {
+        let mounts = self.mounts()?;
+        for mount in mounts {
+            if mount != *to && mount.starts_with_mount(to) {
+                let resolved = self.resolve_path(&mount)?;
+                if !resolved.mode.writable() {
+                    return Err(VfsError::ReadOnly(format!(
+                        "{to} contains read-only mount {mount}"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 拒绝修改工作区根或某个挂载的根。
@@ -1490,6 +1527,10 @@ fn map_error(path: &VfsPath, error: opendal::Error) -> VfsError {
         ErrorKind::NotFound => VfsError::NotFound(path.to_string()),
         ErrorKind::PermissionDenied => VfsError::PermissionDenied(path.to_string()),
         ErrorKind::ConditionNotMatch => VfsError::ConditionNotMatch(format!("{path}: {error}")),
+        // 用 VFS 的语义类型表达，而不是笼统的 Backend。
+        ErrorKind::IsADirectory => VfsError::IsADirectory(format!("{path}: {error}")),
+        ErrorKind::NotADirectory => VfsError::NotADirectory(format!("{path}: {error}")),
+        ErrorKind::AlreadyExists => VfsError::ConditionNotMatch(format!("{path}: {error}")),
         ErrorKind::Unsupported => VfsError::Unsupported {
             operation: "storage operation".to_owned(),
             message: format!("{path}: {error}"),

@@ -61,6 +61,7 @@ OpenDAL
   - **约束**：FUSE 服务任务运行在调用 `mount_unix` 的 tokio runtime 上；不要在 current-thread runtime 的线程里做阻塞式 `std::fs` 操作（会死锁），用 multi-thread runtime 或 `spawn_blocking`。
   - CLI 的 `fuse` feature 默认关闭（避免强制 FUSE 头文件依赖）；`cargo build -p tower-agent-cli --features fuse` 后，shell/codemode 才能在挂载点里执行。
   - 外部进程经 FUSE 访问时，每次 I/O 都会走 OpenDAL，重 IO 场景比直接宿主目录慢；大文件还受 `MountFs` 整文件缓冲限制。
+  - 写入记账取决于执行根：FUSE 挂载点上的写入走 `MountFs` → `Workspace::write`，配额与审计生效（超额返回 `ENOSPC`，不会静默丢弃）；`Direct` 回退给宿主目录时，外部进程的写绕过 VFS 配额/审计/只读。
 - **monty 文件权限已移出解释器，且已删除 `monty-fs`**：`ModManager` 只保存 `Workspace` 的执行根；`fs::handle_os_call` 直接映射 `OsFunctionCall` 到 `/work`，路径越界/`..` 由宿主拒绝；`ScriptPermissions.fs` 对 monty 不再生效；wasmtime 仅负责 CPU/内存/trap 隔离。
 - **能力降级**：`read_range` 在远端不支持 range 时整文件读取再切片；`rename` 跨挂载或后端不支持时退化为 copy + delete；`copy` 支持目录递归；`WriteOptions.if_match` 走 OpenDAL `write_with.if_match`。
 - **安全问题**：每个 `Mount` 可携带自己的 `host_root`；`read/read_range/stat/list/write/create_dir/remove/rename/copy/host_path` 全部经过同一个包含性检查（canonicalize 最近存在的祖先），拒绝符号链接逃出**该挂载**的宿主根。工作区根和每个挂载根都拒绝被修改/删除；`rename`/`copy` 拒绝自嵌套。

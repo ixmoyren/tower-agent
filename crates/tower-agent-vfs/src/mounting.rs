@@ -285,6 +285,19 @@ impl OpenDalMountFs {
         &self.workspace
     }
 
+    /// 按写入后的文件长度检查工作区配额；超额返回 `QuotaExceeded`（映射 ENOSPC）。
+    fn ensure_quota_headroom(&self, handle: u64, end: usize) -> Result<(), VfsError> {
+        let Some(max) = self.workspace.quota().max_total_bytes else {
+            return Ok(());
+        };
+        let old_len = self.with_handle(handle, |file| file.data.len())?;
+        let delta = u64::try_from(end.saturating_sub(old_len)).unwrap_or(u64::MAX);
+        if self.workspace.used_bytes().saturating_add(delta) > max {
+            return Err(VfsError::QuotaExceeded);
+        }
+        Ok(())
+    }
+
     fn with_handle<T>(
         &self,
         handle: u64,
@@ -364,7 +377,9 @@ impl MountFs for OpenDalMountFs {
         parent: &VfsPath,
         name: &std::ffi::OsStr,
     ) -> Result<MountFileAttr, VfsError> {
-        let name = name.to_string_lossy();
+        let name = name
+            .to_str()
+            .ok_or_else(|| VfsError::InvalidPath("non-UTF-8 path component".to_owned()))?;
         if name == "." {
             return self.getattr(parent).await;
         }
@@ -373,7 +388,7 @@ impl MountFs for OpenDalMountFs {
                 .getattr(&parent.parent().unwrap_or_else(VfsPath::root))
                 .await;
         }
-        let path = parent.join(&name)?;
+        let path = parent.join(name)?;
         self.getattr(&path).await
     }
 
@@ -451,6 +466,9 @@ impl MountFs for OpenDalMountFs {
             .ok_or_else(|| VfsError::InvalidPath(format!("offset {offset} overflows")))?;
         let written = u32::try_from(data.len())
             .map_err(|_| VfsError::InvalidPath("write is too large".to_owned()))?;
+        // 配额要在 write 时就拒绝：挂载层是整文件缓冲，数据要到 flush/release
+        // 才写回 Workspace；那时再报错，调用方已经拿到成功返回值了。
+        self.ensure_quota_headroom(handle, end)?;
         self.with_handle(handle, |file| {
             if file.read_only {
                 return Err(VfsError::ReadOnly(file.path.to_string()));
@@ -567,6 +585,13 @@ impl MountFs for OpenDalMountFs {
         if self.options.read_only {
             return Err(VfsError::ReadOnly(path.to_string()));
         }
+        // POSIX：unlink 只接受非目录（目录由 rmdir 负责）；并发下内核可能先
+        // 把路径做成目录，这里显式报 EISDIR 而不是把它删掉。
+        if let Ok(metadata) = self.workspace.stat(path).await
+            && metadata.kind == VfsKind::Directory
+        {
+            return Err(VfsError::IsADirectory(path.to_string()));
+        }
         self.workspace.remove(path, false).await
     }
 
@@ -584,6 +609,36 @@ impl MountFs for OpenDalMountFs {
         let len = usize::try_from(len)
             .map_err(|_| VfsError::InvalidPath("file size is too large".to_owned()))?;
 
+        // 增长同样要在返回前检查配额（原因同 write）。
+        {
+            let current = {
+                let handles = self
+                    .handles
+                    .lock()
+                    .map_err(|_| VfsError::Backend("mount handle table poisoned".to_owned()))?;
+                handles
+                    .values()
+                    .find(|file| file.path == *path)
+                    .map(|file| file.data.len())
+            };
+            let current = match current {
+                Some(len) => len,
+                None => usize::try_from(
+                    self.workspace
+                        .stat(path)
+                        .await
+                        .map(|metadata| metadata.len)
+                        .unwrap_or(0),
+                )
+                .unwrap_or(0),
+            };
+            if let Some(max) = self.workspace.quota().max_total_bytes {
+                let delta = u64::try_from(len.saturating_sub(current)).unwrap_or(u64::MAX);
+                if self.workspace.used_bytes().saturating_add(delta) > max {
+                    return Err(VfsError::QuotaExceeded);
+                }
+            }
+        }
         // 有打开句柄时改缓冲区，不能先改对象再让 release 用旧缓冲覆盖回去。
         let mut updated_handle = false;
         {
