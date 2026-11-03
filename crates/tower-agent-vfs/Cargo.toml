@@ -10,7 +10,7 @@ build = "build.rs"
 default = ["opendal"]
 # OpenDAL 后端（Memory / S3 等）；只要本地 std::fs 后端时可以关掉。
 opendal = ["dep:opendal"]
-mount-unix = ["dep:fuse3", "dep:rustix"]
+mount-unix = ["dep:fuse3"]
 mount-windows = ["dep:winfsp"]
 
 [dependencies]
@@ -29,7 +29,7 @@ winfsp = { version = "0.13", features = ["system"], optional = true }
 # `Session::mount` 会直接 mount(2)，普通用户得到 EPERM。
 fuse3 = { version = "0.9", features = ["tokio-runtime", "unprivileged"], optional = true }
 libc = "0.2"
-rustix = { version = "1", features = ["process"], optional = true }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 libc = "0.2"

@@ -1,6 +1,6 @@
 # 工作区虚拟文件系统（VFS）
 
-状态：**alpha（Phase 1 语义基本成型，仍在整改）**。设计审计与整改进度见 [`vfs-audit.md`](./vfs-audit.md)，整改后的复审（含各 crate 采用度）见 [`vfs-review.md`](./vfs-review.md)。工具、wasmtime、CLI/axum 的接入按下面的阶段继续。
+状态：**alpha（Phase 1 语义基本成型，仍在整改）**。设计审计与整改进度见 [`vfs-audit.md`](./vfs-audit.md)，整改后的复审（含各 crate 采用度）见 [`vfs-review.md`](./vfs-review.md)，并发模型见 [`vfs-concurrency.md`](./vfs-concurrency.md)。工具、wasmtime、CLI/axum 的接入按下面的阶段继续。
 
 ## 目标
 
@@ -78,7 +78,7 @@ feature，把任意 `Operator` 包成 `OpenDalBackend`。FUSE 不属于 VFS 的�
 - **卸载**：`MountHandle` 的卸载放到独立线程并带超时（`DEFAULT_UNMOUNT_TIMEOUT`，可用 `with_timeout` 覆盖），`unmount_async` 供异步调用；超时后 Drop 不再阻塞，后台线程继续完成卸载。
 - **可观测性**：`tracing` 事件覆盖写/删/改名/复制/挂载/配额超限；`audit_sink` 提供结构化审计回调。
 - **审计**：`WorkspaceBuilder::audit_sink` 注入回调，`write`/`create_dir`/`remove`/`rename`/`copy`/`mount`/`unmount` 每次尝试（含被拒绝的越权尝试）都会产生 `VfsAuditEvent { operation, path, target }`。
-- **并发**：`edit` 与 `write` 插件共用同一个按文件的 `FileMutationQueue`，同一文件上的 read-modify-write 与整文件覆盖不会互相丢更新（跨进程/跨实例仍无锁）。
+- **并发**：`Workspace` 内部有两层锁——进程级路径锁（「后端作用域 + key」，`Weak` 回收，30s 超时返回 `LockTimeout`）与本地跨进程 `flock`（锁文件在临时目录，advisory）。`write`/`edit`/`remove`/`create_dir`/`rename` 都经过它；同一宿主目录上的多个 `Workspace`（多会话 / subagent）和多个 `tower-agent` 进程不会丢更新。本地后端另有弱 ETag（len+mtime+inode）让 `modify` 发现非协作写者的冲突。`copy` 与读取不加锁。详见 [`vfs-concurrency.md`](./vfs-concurrency.md)。
 - **VFS `.gitignore`**：`find` / `grep` 的非宿主分支会加载 Workspace 内的 `.gitignore`，使用 `ignore::gitignore` 匹配虚拟路径；深层规则优先，支持 `!` 取反。
 
 ## 未实现（后续阶段）
@@ -86,7 +86,7 @@ feature，把任意 `Operator` 包成 `OpenDalBackend`。FUSE 不属于 VFS 的�
 1. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
 2. **WinFsp 运行时验证**：Windows 侧只有编译检查（CI），没有在装有 WinFsp 驱动的机器上跑过真实挂载；FUSE 侧已完成运行时验证（见上）。
 3. **P2 剩余项**：axum per-tenant registry、配额持久化、上传下载、快照/回滚；FUSE/WinFsp 的 `access`/`cleanup` 等扩展操作（`opendir`/`readdirplus` 已实现）。
-4. **P1 剩余项**：跨进程 CAS（原生后端没有 ETag；OpenDAL 后端支持 `if_match` 时才有）、非 UTF-8 的完整支持（虚拟路径是 UTF-8 字符串）。
+4. **P1 剩余项**：Windows 的跨进程锁（`LockFileEx`）尚未实现；OpenDAL 后端在支持 `write_with_if_match` 时已有条件写。非 UTF-8 的完整支持仍受限于 UTF-8 虚拟路径。
 
 ## 约束
 

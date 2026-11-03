@@ -1,10 +1,10 @@
 //! 工作区：挂载、路径解析与文件操作。
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -167,8 +167,12 @@ struct Inner {
     used_bytes: AtomicU64,
     host_root: Option<PathBuf>,
     audit: Option<AuditSink>,
-    /// 进程内按路径的读-改-写互斥（跨进程不生效）。
-    path_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// 一次操作持有的锁：进程内路径锁 + 跨进程文件锁。
+struct HeldLocks {
+    _local: Vec<tokio::sync::OwnedMutexGuard<()>>,
+    _cross: Vec<crate::CrossProcessGuard>,
 }
 
 /// 一个工作区。
@@ -292,7 +296,6 @@ impl WorkspaceBuilder {
                 used_bytes: AtomicU64::new(0),
                 host_root: self.host_root,
                 audit: self.audit,
-                path_locks: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -659,6 +662,7 @@ impl Workspace {
     ) -> Result<(), VfsError> {
         self.audit("write", path, None);
         tracing::debug!(path = %path, bytes = data.len(), "vfs write");
+        let _guards = self.lock_paths(&[path]).await?;
         self.write_inner(path, data, options).await
     }
 
@@ -736,25 +740,52 @@ impl Workspace {
         Ok((data, etag))
     }
 
-    /// 取该路径的进程内互斥锁。
-    async fn lock_path(&self, path: &VfsPath) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = {
-            let mut locks = self
-                .inner
-                .path_locks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // 长生命周期进程里路径会一直累积；超过阈值时清掉没有持有者的锁。
-            if locks.len() > 1024 {
-                locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    /// 取一组路径的锁：进程内互斥 + 跨进程 advisory 锁。
+    ///
+    /// 锁按「后端作用域 + key」注册在进程级表里（见 [`crate::locks`]）：
+    /// 同一宿主目录上的多个 `Workspace` 实例（多会话 / subagent）会共享同一
+    /// 把锁；原生 `Fs` 后端再叠加 `flock`，让多个 `tower-agent` 进程也串行化。
+    ///
+    /// 多路径（`rename`）按 key 排序后依次获取，避免 ABBA 死锁。
+    async fn lock_paths(&self, paths: &[&VfsPath]) -> Result<HeldLocks, VfsError> {
+        let mut entries: Vec<(String, Arc<dyn Backend>, String)> = Vec::with_capacity(paths.len());
+        for path in paths {
+            let resolved = self.resolve_path(path)?;
+            let scope = resolved
+                .backend
+                .lock_scope()
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.inner.id.as_str().to_owned());
+            let key = resolved.key.trim_matches('/').to_owned();
+            entries.push((format!("{scope}\u{0}{key}"), resolved.backend, key));
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        entries.dedup_by(|left, right| left.0 == right.0);
+
+        let mut local = Vec::with_capacity(entries.len());
+        let mut cross = Vec::with_capacity(entries.len());
+        for (sort_key, backend, key) in entries {
+            let lock = crate::locks::global_lock(&sort_key);
+            let guard = tokio::time::timeout(crate::locks::LOCK_TIMEOUT, lock.lock_owned())
+                .await
+                .map_err(|_| {
+                    VfsError::LockTimeout(format!(
+                        "waiting for path lock timed out after {:?}",
+                        crate::locks::LOCK_TIMEOUT
+                    ))
+                })?;
+            local.push(guard);
+            if let Some(guard) = backend
+                .cross_process_lock(&key, crate::locks::LOCK_TIMEOUT)
+                .await?
+            {
+                cross.push(guard);
             }
-            Arc::clone(
-                locks
-                    .entry(path.as_str().to_owned())
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
-        lock.lock_owned().await
+        }
+        Ok(HeldLocks {
+            _local: local,
+            _cross: cross,
+        })
     }
 
     /// 读-改-写（compare-and-swap）。
@@ -779,7 +810,7 @@ impl Workspace {
     {
         self.audit("modify", path, None);
         tracing::debug!(path = %path, "vfs modify");
-        let _guard = self.lock_path(path).await;
+        let _guards = self.lock_paths(&[path]).await?;
         let attempts = max_attempts.max(1);
         for attempt in 1..=attempts {
             let (data, etag) = self.read_with_etag(path).await?;
@@ -803,6 +834,7 @@ impl Workspace {
                     &new_content,
                     WriteOptions {
                         overwrite: true,
+                        atomic: true,
                         if_match: conditional,
                         ..WriteOptions::default()
                     },
@@ -996,6 +1028,12 @@ impl Workspace {
     pub async fn create_dir(&self, path: &VfsPath) -> Result<(), VfsError> {
         self.audit("create_dir", path, None);
         tracing::debug!(path = %path, "vfs create_dir");
+        let _guards = self.lock_paths(&[path]).await?;
+        self.create_dir_inner(path).await
+    }
+
+    /// 创建目录实现；`copy`（在 `rename` 已持锁时）复用，避免重复加锁。
+    async fn create_dir_inner(&self, path: &VfsPath) -> Result<(), VfsError> {
         let resolved = self.resolve_path(path)?;
         self.ensure_not_root(path, &resolved)?;
         self.ensure_contained(path, &resolved)?;
@@ -1009,6 +1047,12 @@ impl Workspace {
     pub async fn remove(&self, path: &VfsPath, recursive: bool) -> Result<(), VfsError> {
         self.audit("remove", path, None);
         tracing::debug!(path = %path, recursive, "vfs remove");
+        let _guards = self.lock_paths(&[path]).await?;
+        self.remove_inner(path, recursive).await
+    }
+
+    /// 删除实现；`rename` 在已持有锁时复用。
+    async fn remove_inner(&self, path: &VfsPath, recursive: bool) -> Result<(), VfsError> {
         let resolved = self.resolve_path(path)?;
         self.ensure_not_root(path, &resolved)?;
         self.ensure_contained(path, &resolved)?;
@@ -1090,6 +1134,7 @@ impl Workspace {
     pub async fn rename(&self, from: &VfsPath, to: &VfsPath) -> Result<(), VfsError> {
         self.audit("rename", from, Some(to));
         tracing::debug!(from = %from, to = %to, "vfs rename");
+        let _guards = self.lock_paths(&[from, to]).await?;
         let from_resolved = self.resolve_path(from)?;
         let to_resolved = self.resolve_path(to)?;
         self.ensure_not_root(from, &from_resolved)?;
@@ -1120,7 +1165,7 @@ impl Workspace {
             }
         }
         self.copy(from, to).await?;
-        self.remove(from, true).await
+        self.remove_inner(from, true).await
     }
 
     /// 复制文件或目录。
@@ -1165,14 +1210,14 @@ impl Workspace {
             Err(error) => return Err(error),
         };
         if metadata.kind == VfsKind::Directory {
-            self.create_dir(to).await?;
+            self.create_dir_inner(to).await?;
             for entry in self.list(from, true).await? {
                 let Some(relative) = entry.path.strip_mount(from) else {
                     continue;
                 };
                 let target = to.join(&relative)?;
                 if entry.kind == VfsKind::Directory {
-                    self.create_dir(&target).await?;
+                    self.create_dir_inner(&target).await?;
                 } else {
                     let data = self.read(&entry.path).await?;
                     self.write_inner(

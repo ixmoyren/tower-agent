@@ -224,6 +224,7 @@ fn io_error(error: VfsError) -> fuse3::Errno {
         VfsError::IsADirectory(_) => libc::EISDIR.into(),
         VfsError::MountHasChildren(_) => libc::EBUSY.into(),
         VfsError::QuotaExceeded => libc::ENOSPC.into(),
+        VfsError::LockTimeout(_) => libc::EBUSY.into(),
         VfsError::Unsupported { .. } => libc::EOPNOTSUPP.into(),
         VfsError::InvalidPath(_) => libc::EINVAL.into(),
         _ => libc::EIO.into(),

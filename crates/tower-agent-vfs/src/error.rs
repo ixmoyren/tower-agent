@@ -40,6 +40,9 @@ pub enum VfsError {
         /// 后端说明。
         message: String,
     },
+    /// 等待路径锁超时（同一文件上的另一个修改迟迟不结束）。
+    #[error("lock timeout: {0}")]
+    LockTimeout(String),
     /// 工作区配额超限。
     #[error("workspace quota exceeded")]
     QuotaExceeded,

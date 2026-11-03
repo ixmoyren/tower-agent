@@ -15,6 +15,7 @@ mod backend;
 mod backends;
 mod error;
 mod execution;
+mod locks;
 mod mount;
 mod mounting;
 mod materialize;
@@ -22,6 +23,7 @@ mod path;
 mod workspace;
 
 pub use backend::{Backend, BackendCapabilities, BackendEntry, BackendMetadata, WriteOptions};
+pub use locks::CrossProcessGuard;
 pub use backends::StdFsBackend;
 #[cfg(feature = "opendal")]
 pub use backends::OpenDalBackend;
