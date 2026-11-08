@@ -476,15 +476,22 @@ fn load_mcp_plugin(
     Ok(Some(Arc::new(plugin)))
 }
 
-/// 为 shell / codemode 准备执行根。
+/// 为只认宿主路径的执行器准备执行根。
 ///
-/// 本地单根工作区直接返回宿主目录；有多余挂载（或非本地后端）时挂一次 FUSE，
-/// 让外部进程看到带挂载的 VFS 视图。失败时返回 `None`，调用方回退到 `cwd`。
+/// 本地单根工作区直接返回宿主目录；其他工作区物化到临时目录（不再提供 FUSE
+/// 视图）。本地工作区即使有额外挂载也优先 `Direct`（shell 只看到根挂载，
+/// 但写回不会丢）。失败时返回 `None`，调用方回退到 `cwd`。
 fn prepare_execution_root(
     runtime: &tokio::runtime::Runtime,
-    workspace: &tower_agent_vfs::Workspace,
-) -> Option<tower_agent_vfs::ExecutionRoot> {
-    match runtime.block_on(workspace.mount_execution_root()) {
+    workspace: &tower_agent_sandbox::Workspace,
+) -> Option<tower_agent_sandbox::ExecutionRoot> {
+    let root = workspace.execution_root().or_else(|_| {
+        runtime.block_on(
+            workspace
+                .materialize_execution_root(tower_agent_sandbox::MaterializeOptions::writable()),
+        )
+    });
+    match root {
         Ok(root) => Some(root),
         Err(error) => {
             eprintln!(
@@ -495,8 +502,8 @@ fn prepare_execution_root(
     }
 }
 
-fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Workspace, String> {
-    let workspace = tower_agent_vfs::Workspace::local(cwd).map_err(|error| error.to_string())?;
+fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_sandbox::Workspace, String> {
+    let workspace = tower_agent_sandbox::Workspace::local(cwd).map_err(|error| error.to_string())?;
     for spec in specs {
         let mount = tower_agent_plugin_sdk::codemode::Mount::parse(spec)?;
         let explicit_guest = spec.split(':').skip(1).any(|part| part.starts_with('/'));
@@ -516,12 +523,12 @@ fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Work
             cwd.join(&mount.host)
         };
         let mode = if mount.read_only {
-            tower_agent_vfs::MountMode::ReadOnly
+            tower_agent_sandbox::MountMode::ReadOnly
         } else {
-            tower_agent_vfs::MountMode::ReadWrite
+            tower_agent_sandbox::MountMode::ReadWrite
         };
         let virtual_path =
-            tower_agent_vfs::VfsPath::parse(&guest).map_err(|error| error.to_string())?;
+            tower_agent_sandbox::VfsPath::parse(&guest).map_err(|error| error.to_string())?;
         workspace
             .mount_host(host, virtual_path, mode)
             .map_err(|error| error.to_string())?;
@@ -1096,33 +1103,6 @@ fn default_workers() -> usize {
 mod tests {
     use super::*;
     use crate::session::write_event;
-
-    #[test]
-    #[cfg(all(unix, feature = "fuse"))]
-    #[ignore = "requires /dev/fuse and fusermount3"]
-    fn execution_root_mounts_when_the_workspace_has_extra_mounts() {
-        let root = tempfile::tempdir().expect("temp dir");
-        let data = root.path().join("data");
-        std::fs::create_dir_all(&data).expect("data dir");
-        std::fs::write(data.join("note.txt"), "mounted").expect("note");
-        let workspace = build_workspace(root.path(), &["data:/data:ro".to_owned()])
-            .expect("workspace with mount");
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let exec_root = prepare_execution_root(&runtime, &workspace).expect("execution root");
-        assert!(
-            matches!(exec_root, tower_agent_vfs::ExecutionRoot::Mounted(_)),
-            "extra mounts must force a FUSE mount, got {exec_root:?}"
-        );
-        // 外部进程（shell/wasmtime）通过这个路径看到挂载视图。
-        assert_eq!(
-            std::fs::read(exec_root.path().join("data/note.txt")).unwrap(),
-            b"mounted"
-        );
-    }
 
     #[tokio::test]
     async fn workspace_mounts_are_visible_to_vfs() {

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use tower_agent_plugin_sdk::PluginError;
-use tower_agent_plugin_sdk::wasmtime::{
+use tower_agent_sandbox::wasm::{
     HostState, Sandbox as GenericSandbox, SandboxEngine, SandboxError, SandboxOptions,
 };
 use wasmtime::Store;
@@ -101,7 +101,7 @@ impl Sandbox {
 }
 
 /// monty 沙箱实例池（引擎 = `SandboxEngine`，实例 = `Sandbox`）。
-pub type SandboxPool = tower_agent_plugin_sdk::wasmtime::SandboxPool<SandboxEngine, Sandbox>;
+pub type SandboxPool = tower_agent_sandbox::wasm::SandboxPool<SandboxEngine, Sandbox>;
 
 /// 建一个 monty 沙箱池：惰性编译内嵌组件，最多保留 `max_idle` 个空闲实例。
 #[must_use]

@@ -8,7 +8,7 @@
 //! - **命令在宿主**：本 crate 实现 `exec`，把每个命令跑成一份新的 coreutils 组件实例
 //!   （内存 stdio，会话根映射成 guest 的 `/`）；
 //! - 引擎、WASI、内存上限、JIT 缓存复用
-//!   [`tower_agent_plugin_sdk::wasmtime`].
+//!   [`tower_agent_sandbox::wasm`].
 //!
 //! 每次 `run` 都新建 `Store`：组件只编译一次（JIT 缓存），实例用完即丢——所以 guest trap
 //! （例如 JS 深递归、脚本超时）只影响那一次调用，不需要额外的「丢弃实例」逻辑。
@@ -42,10 +42,10 @@ pub use tower_agent_plugin_sdk::codemode::{
     Mount, SessionRoot, clear_session_in, default_session_dir, list_sessions_in,
     session_name_is_valid, sessions_root, sessions_root_in,
 };
-use tower_agent_plugin_sdk::wasmtime::{HostState, SandboxEngine, SandboxError, SandboxOptions};
+use tower_agent_sandbox::wasm::{HostState, SandboxEngine, SandboxError, SandboxOptions};
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
-use wasmtime::{Store, StoreLimitsBuilder};
-use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtxBuilder};
+use wasmtime::Store;
+use wasmtime_wasi::WasiCtxBuilder;
 
 /// guest 的导出类型（`run` 的入参与结果）。
 pub use self::component::exports::tower_agent::codemode::sandbox::{
@@ -166,7 +166,7 @@ pub const COMMANDS: &[&str] = &[
 /// codemode 的构造选项。
 #[derive(Debug, Clone)]
 pub struct CodemodeOptions {
-    /// 会话根目录：映射成 guest 的 `/`，也是脚本里 `fs.*` 的可见范围。
+    /// 会话根目录：映射成 guest 的 `/`（guest 的 `fs.*` 经 WASI VFS 访问工作区）。
     pub session_root: PathBuf,
     /// 除会话根之外的挂载（例如把工作区只读挂到 `/work`）。
     pub mounts: Vec<Mount>,
@@ -226,34 +226,6 @@ impl CodemodeOptions {
     }
 }
 
-/// 把「会话根 + 额外挂载」装成 preopen，供 guest 与命令组件共用同一套可见范围。
-pub(crate) fn preopen(
-    builder: &mut WasiCtxBuilder,
-    root: &Path,
-    mounts: &[Mount],
-) -> Result<(), CodemodeError> {
-    builder
-        .preopened_dir(root, "/", FsPerms::ReadWrite)
-        .map_err(|e| CodemodeError::Link(format!("preopen {}: {e}", root.display())))?;
-    for mount in mounts {
-        let perms = if mount.read_only {
-            FsPerms::ReadOnly
-        } else {
-            FsPerms::ReadWrite
-        };
-        builder
-            .preopened_dir(&mount.host, &mount.guest, perms)
-            .map_err(|e| {
-                CodemodeError::Link(format!(
-                    "preopen {} → {}: {e}",
-                    mount.host.display(),
-                    mount.guest
-                ))
-            })?;
-    }
-    Ok(())
-}
-
 /// guest 引擎的默认 wasmtime 选项。
 fn guest_sandbox_options() -> SandboxOptions {
     SandboxOptions {
@@ -284,7 +256,6 @@ pub struct CodemodeHost {
     engine: Arc<SandboxEngine>,
     backend: Arc<HostBackend>,
     root: PathBuf,
-    mounts: Vec<Mount>,
     /// 同一宿主可能被 codemode 工具与 JS JIT 共享；串行化脚本执行，避免
     /// `current_source` / `script_tools` 交叉污染。
     run_lock: tokio::sync::Mutex<()>,
@@ -310,6 +281,12 @@ impl CodemodeHost {
             options.command_timeout,
             &options.sandbox,
         )?);
+        // JS guest 自己的 std::fs 也走同一套工作区 VFS，而不是宿主 preopen。
+        let mut sandbox_options = options.sandbox.clone();
+        sandbox_options.vfs = Some(exec::workspace_with_mounts(
+            &options.session_root,
+            &options.mounts,
+        )?);
         let backend = Arc::new(HostBackend {
             exec,
             host,
@@ -319,7 +296,7 @@ impl CodemodeHost {
             this: Mutex::new(Weak::new()),
         });
 
-        let mut engine = SandboxEngine::new(&options.sandbox_wasm, options.sandbox.clone())?;
+        let mut engine = SandboxEngine::new(&options.sandbox_wasm, sandbox_options)?;
         let backend_for_exec = Arc::clone(&backend);
         engine
             .linker_mut()
@@ -537,7 +514,6 @@ impl CodemodeHost {
             engine: Arc::new(engine),
             backend: Arc::clone(&backend),
             root: options.session_root,
-            mounts: options.mounts,
             run_lock: tokio::sync::Mutex::new(()),
         });
         *backend.this.lock().expect("codemode host weak poisoned") = Arc::downgrade(&host);
@@ -653,23 +629,11 @@ impl CodemodeHost {
         runtime.block_on(self.run_async(code, timeout_ms))
     }
 
-    /// 新建 guest 的 `Store`：会话根 preopen 成 guest 的 `/`。
+    /// 新建 guest 的 `Store`：文件系统由引擎上的工作区 VFS 提供。
     fn store(&self) -> Result<Store<HostState>, CodemodeError> {
         let mut builder = WasiCtxBuilder::new();
         builder.args(&["codemode"]);
-        preopen(&mut builder, &self.root, &self.mounts)?;
-        let mut store = Store::new(
-            self.engine.engine(),
-            HostState {
-                ctx: builder.build(),
-                table: ResourceTable::new(),
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(self.engine.memory_limit())
-                    .build(),
-            },
-        );
-        store.limiter(|state| &mut state.limits);
-        Ok(store)
+        Ok(self.engine.new_store_with_ctx(builder.build()))
     }
 }
 

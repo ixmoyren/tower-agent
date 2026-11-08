@@ -30,7 +30,7 @@ tower-agent-runtime = { path = "crates/tower-agent-runtime" }
 tower-agent-provider = { path = "crates/tower-agent-provider" }
 tower-agent-plugin-providers = { path = "crates/tower-agent-plugin-providers" }
 tower-agent-plugin-tools = { path = "crates/tower-agent-plugin-tools" }
-tower-agent-vfs = { path = "crates/tower-agent-vfs" }
+tower-agent-sandbox = { path = "crates/tower-agent-sandbox" }
 tower-agent-plugin = { path = "crates/tower-agent-plugin" }
 tower-agent-plugin-sdk = { path = "crates/tower-agent-plugin-sdk" }
 tower-agent-plugin-host = { path = "crates/tower-agent-plugin-host" }
@@ -54,4 +54,3 @@ all = { level = "warn", priority = -1 }
 ratatui-core = { git = "https://github.com/ratatui/ratatui.git" }
 ratatui-widgets = { git = "https://github.com/ratatui/ratatui.git" }
 ratatui-termina = { git = "https://github.com/ratatui/ratatui.git" }
-winfsp-sys = { path = "vendor/winfsp-sys" }

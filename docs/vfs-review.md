@@ -2,6 +2,8 @@
 
 复审时间：2026-11-01（在 [`vfs-audit.md`](./vfs-audit.md) 整改完成之后）。
 范围：`crates/tower-agent-vfs` 的设计与实现，以及所有 crate 对它的采用程度。
+
+> 现状（2026-11）：FUSE/WinFsp 适配器已移除，本文中的挂载相关内容仅作历史记录；`tower-agent-vfs` 已并入 `tower-agent-sandbox`（`vfs`/`wasm`/`wasi` 三个模块），本文保留为历史复审记录；命令中的 crate 名已过时。
 方法：读代码（vfs 源码 4.4k 行 + 各 crate 调用点）、真实 FUSE 挂载、定向探针（临时测试，已删除）。
 
 ## 1. 结论

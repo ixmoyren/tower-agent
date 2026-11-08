@@ -11,7 +11,7 @@ use std::{
 };
 
 use tokio::sync::Mutex as AsyncMutex;
-use tower_agent_vfs::VfsPath;
+use tower_agent_sandbox::VfsPath;
 
 /// 按文件串行化的修改队列。
 #[derive(Clone, Default)]

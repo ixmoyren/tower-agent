@@ -25,7 +25,7 @@ use tower_agent_plugin_sdk::ProviderPluginRegistration;
 #[cfg(feature = "jit")]
 use tower_agent_plugin_sdk::jit::ScriptRuntimeCatalog;
 use tower_agent_provider::{ProviderPlugin, ProviderRegistry};
-use tower_agent_vfs::Workspace;
+use tower_agent_sandbox::Workspace;
 
 #[cfg(feature = "codemode")]
 pub use tower_agent_plugin_sdk::codemode::{Mount, SessionRoot};

@@ -121,7 +121,7 @@ Codemode: 写一段 <Python | JavaScript> 脚本完成任务，脚本在沙箱�
 脚本能"改 agent 行为"，靠的是宿主把扩展点暴露成 host function。扩展点清单、与 pi extensions 的逐条对照、以及"哪些点现在还没有"都在 [`sdk.md`](./sdk.md)。这里只给结论：
 
 - **扩展点定义在 `tower-agent-plugin-sdk`**（已定，见 0.9 Q7）： **不新增 `tower-agent-sdk` crate**，作者 API 直接长在现有的 plugin-sdk 上；Rust 插件与沙箱脚本用同一套名字与语义（`registerTool` ↔ `tool_register`，`pi.on("tool_call")` ↔ `on("tool_call", …)`）。
-- **脚本侧的扩展点受权限约束**：`ModPermissions` 扩成 `ScriptPermissions`，每一种扩展点一个开关（`tools` / `register_tools` / `hooks` / `commands` / `ui` / `state` / `fs` / `exec`）。注意：**monty 的 `fs` 开关已废弃**，文件访问统一由 `tower-agent-vfs::Workspace` 的挂载模式决定；rquickjs 仍使用 `fs` 开关控制 WASI 能力。
+- **脚本侧的扩展点受权限约束**：`ModPermissions` 扩成 `ScriptPermissions`，每一种扩展点一个开关（`tools` / `register_tools` / `hooks` / `commands` / `ui` / `state` / `fs` / `exec`）。注意：**monty 的 `fs` 开关已废弃**，文件访问统一由 `tower-agent-sandbox::Workspace` 的挂载模式决定；rquickjs 仍使用 `fs` 开关控制 WASI 能力；其 `exec` 命令层已切到 `tower-agent-sandbox::wasi::VfsCommandSandbox`，coreutils 的文件读写走 `Workspace` 而不是宿主 preopen；JS guest 自己的 `std::fs` 也通过 `SandboxOptions::vfs` 走同一套 VFS。宿主侧 `CapabilitySurface::fs_read/write/read_dir/exists/mkdir/remove` 也已实现为 `Workspace` 操作（`ExecCapabilitySurface` 的 `fs` 权限默认开启），因此 guest `fs.*` 与宿主能力面共享同一套挂载/只读/配额语义。
 - **扩展点的数量受运行时的钩子面限制**：现在 runtime 只有 10 个 `AgentEvent`（纯通知）+ `BeforeToolCallLayer` / `AfterToolResultLayer` / `CompactionHook`。pi 有 41 个事件且多数可 transform / block。所以"脚本改行为"的第一步是 **把 runtime 的事件面补到够用**（详见 `sdk.md` §3 的缺口列）。
 
 ### 0.7 落地阶段（按可独立验收的粒度切）

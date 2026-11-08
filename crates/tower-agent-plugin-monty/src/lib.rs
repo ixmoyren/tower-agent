@@ -84,14 +84,23 @@ mod tests {
     }
 
     fn manager_with_ui(ui: UiState, registry: PluginRegistry) -> Arc<ModManager> {
+        manager_with_workspace(
+            ui,
+            registry,
+            tower_agent_sandbox::Workspace::local(std::env::current_dir().expect("cwd"))
+                .expect("local workspace"),
+        )
+    }
+
+    fn manager_with_workspace(
+        ui: UiState,
+        registry: PluginRegistry,
+        workspace: tower_agent_sandbox::Workspace,
+    ) -> Arc<ModManager> {
         let host = tower_agent_plugin_host::Host::new(ui, registry);
         let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
         let jit = tower_agent_plugin_sdk::jit_host::JitHost::new(Arc::clone(&services));
-        let manager = ModManager::runtime(
-            services,
-            tower_agent_vfs::Workspace::local(std::env::current_dir().expect("cwd"))
-                .expect("local workspace"),
-        );
+        let manager = ModManager::runtime(services, workspace);
         let runtime = MontyRuntime::new(Arc::clone(&manager));
         jit.register_runtime(runtime)
             .expect("register monty runtime");
@@ -1165,6 +1174,43 @@ def roundtrip(args):
             std::fs::read_to_string(dir.path().join("sub/x.txt")).unwrap(),
             "x"
         );
+    }
+
+    #[tokio::test]
+    async fn mod_reads_read_only_mount_through_workspace_and_cannot_write() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("note.txt"), "hello from mount").expect("write note");
+
+        let workspace = tower_agent_sandbox::Workspace::memory().expect("memory workspace");
+        workspace
+            .mount_host(
+                dir.path(),
+                tower_agent_sandbox::VfsPath::parse("/ro").expect("vfs path"),
+                tower_agent_sandbox::MountMode::ReadOnly,
+            )
+            .expect("mount read-only");
+        let manager = manager_with_workspace(UiState::new(), PluginRegistry::new(), workspace);
+
+        let code = "\
+from pathlib import Path
+
+tool_register(\"read_ro\", \"read_ro\", \"\", {\"type\": \"object\"})
+tool_register(\"write_ro\", \"write_ro\", \"\", {\"type\": \"object\"})
+
+def read_ro(args):
+    return Path(\"/work/ro/note.txt\").read_text()
+
+def write_ro(args):
+    Path(\"/work/ro/x.txt\").write_text(\"x\")
+    return \"ok\"
+";
+        manager.write("ro", code).await.expect("write mod");
+        let text = call_mod_tool(&tool(&manager, "read_ro"), json!({})).await;
+        assert_eq!(text, "hello from mount");
+
+        let blocked = call_mod_tool(&tool(&manager, "write_ro"), json!({})).await;
+        assert_ne!(blocked, "ok", "read-only mount must reject writes");
+        assert!(!dir.path().join("x.txt").exists());
     }
 
     #[tokio::test]

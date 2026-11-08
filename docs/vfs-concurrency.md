@@ -10,7 +10,7 @@
 |---|---|---|
 | 同一会话的工具 | read/write/edit/grep/find/ls | 一个 `Workspace` 克隆 |
 | subagent / 多对话 | 多个 `Workspace` 实例（可能同一进程） | 同一宿主目录或同一远端 bucket |
-| 外部进程 | shell、monty、FUSE 挂载点、用户编辑器 | 同一批文件，但不经过 VFS API |
+| 外部进程 | 用户编辑器、真实工具链 | 同一批文件，但不经过 VFS API |
 
 “并发读写问题”具体是：
 
@@ -32,11 +32,11 @@ L3 远端条件写（后端已具备）
 
 ### L1：进程内跨 Workspace 路径锁（已实现）
 
-- 注册表在 [locks.rs](../crates/tower-agent-vfs/src/locks.rs)：`key = 后端作用域 + "\0" + 后端 key`，`Weak` 引用，表超过 4096 项时清理无持有者的条目。
+- 注册表在 [locks.rs](../crates/tower-agent-sandbox/src/locks.rs)：`key = 后端作用域 + "\0" + 后端 key`，`Weak` 引用，表超过 4096 项时清理无持有者的条目。
 - 后端作用域来自 `Backend::lock_scope()`：`StdFsBackend` 返回规范化的宿主根，因此**同一目录上的多个 `Workspace` 实例（两个会话、两个 subagent）共享同一把锁**；远端后端返回 `None`，退化为按 `WorkspaceId` 隔离（跨进程一致性交给 L3）。
 - 加锁的操作：`write_with`、`modify`、`remove`、`create_dir`、`rename`（from/to 两把，按 key 排序获取）。读取（`read`/`list`/`stat`）不加锁。
 - 嵌套调用使用 `*_inner` 变体（`write_inner`、`remove_inner`、`create_dir_inner`），避免同一把锁重入死锁；`rename` 的 copy+delete fallback 全部走 inner 版本。
-- 等待超过 `LOCK_TIMEOUT`（30s）返回 `VfsError::LockTimeout`（FUSE 映射 `EBUSY`，工具错误码 `EBUSY`），避免一个挂起的修改拖死整个会话。
+- 等待超过 `LOCK_TIMEOUT`（30s）返回 `VfsError::LockTimeout`（工具错误码 `EBUSY`），避免一个挂起的修改拖死整个会话。
 - `modify` 的写回使用 `atomic: true`：本地后端是 tmp+rename，读者只会看到旧内容或新内容，不会看到半截。
 
 已覆盖的保证：
@@ -96,10 +96,10 @@ L3 远端条件写（后端已具备）
 ## 6. 验证
 
 ```sh
-cargo test -p tower-agent-vfs --test concurrency          # 40 路并发 modify / write vs modify / 跨挂载 rename
-cargo test -p tower-agent-vfs --test backend              # flock 冲突 + 弱 ETag 条件写
-cargo test -p tower-agent-vfs --lib locks                 # 锁表共享与回收
-cargo test -p tower-agent-vfs                             # 全量
+cargo test -p tower-agent-sandbox --test concurrency          # 40 路并发 modify / write vs modify / 跨挂载 rename
+cargo test -p tower-agent-sandbox --test backend              # flock 冲突 + 弱 ETag 条件写
+cargo test -p tower-agent-sandbox --lib locks                 # 锁表共享与回收
+cargo test -p tower-agent-sandbox                             # 全量
 cargo test --workspace --no-fail-fast
 ```
 

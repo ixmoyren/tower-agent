@@ -227,7 +227,7 @@ fn execution_root_is_shared_with_plugins_and_codemode() {
     use tower_agent_core::UiState;
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let workspace = tower_agent_vfs::Workspace::local(dir.path()).expect("workspace");
+    let workspace = tower_agent_sandbox::Workspace::local(dir.path()).expect("workspace");
     let mount = dir.path().join("fuse-mount");
     let host = tower_agent::assembly::HostPlugins::with_workspace(workspace)
         .expect("plugins")
@@ -242,7 +242,7 @@ fn execution_root_defaults_to_the_workspace_host_root() {
     use tower_agent_core::UiState;
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let workspace = tower_agent_vfs::Workspace::local(dir.path()).expect("workspace");
+    let workspace = tower_agent_sandbox::Workspace::local(dir.path()).expect("workspace");
     let expected = workspace.host_root().expect("host root").to_path_buf();
     let host = tower_agent::assembly::HostPlugins::with_workspace(workspace)
         .expect("plugins")

@@ -44,7 +44,7 @@ fn loads_shell_plugin_metadata_and_runs_a_command() {
         eprintln!("skipping: set TPA_SHELL_PLUGIN to the built shell plugin");
         return;
     };
-    // 宿主提供的执行根：shell 的 `pwd` 必须落在这里，而不是进程 cwd。
+    // 宿主提供的执行根会构成本地 Workspace；guest 的 `/` 就是它。
     let root = tempfile::tempdir().expect("temp dir");
     let root_path = root.path().to_path_buf();
     let host_root = root_path.clone();
@@ -88,9 +88,65 @@ fn loads_shell_plugin_metadata_and_runs_a_command() {
     assert!(result.ok, "{}", result.content.as_str());
     assert_eq!(
         result.content.as_str().trim(),
-        root_path.canonicalize().unwrap().to_string_lossy(),
-        "shell must run in the host-provided workspace root"
+        "/",
+        "shell 的 `/` 是宿主提供的 workspace root"
     );
+
+    // 同一条会话上变量跨命令保留。
+    let call = AbiToolCall {
+        id: "shell-state-1".to_owned(),
+        tool: "shell".to_owned(),
+        args: AbiValue::from_json(&serde_json::json!({
+            "command": "X=persisted"
+        })),
+    };
+    let request = rkyv::to_bytes::<rkyv::rancor::Error>(&call).expect("archive request");
+    let response = plugin.call_archived(&request).expect("call plugin");
+    let result = rkyv::access::<ArchivedAbiToolResult, rkyv::rancor::Error>(&response)
+        .expect("access response");
+    assert!(result.ok, "{}", result.content.as_str());
+
+    let call = AbiToolCall {
+        id: "shell-state-2".to_owned(),
+        tool: "shell".to_owned(),
+        args: AbiValue::from_json(&serde_json::json!({
+            "command": "printf '%s\n' \"$X\""
+        })),
+    };
+    let request = rkyv::to_bytes::<rkyv::rancor::Error>(&call).expect("archive request");
+    let response = plugin.call_archived(&request).expect("call plugin");
+    let result = rkyv::access::<ArchivedAbiToolResult, rkyv::rancor::Error>(&response)
+        .expect("access response");
+    assert!(result.ok, "{}", result.content.as_str());
+    assert_eq!(result.content.as_str(), "persisted\n");
+
+    // cwd 不跨命令保留。
+    let call = AbiToolCall {
+        id: "shell-cwd-1".to_owned(),
+        tool: "shell".to_owned(),
+        args: AbiValue::from_json(&serde_json::json!({
+            "command": "mkdir -p /d && cd /d && pwd"
+        })),
+    };
+    let request = rkyv::to_bytes::<rkyv::rancor::Error>(&call).expect("archive request");
+    let response = plugin.call_archived(&request).expect("call plugin");
+    let result = rkyv::access::<ArchivedAbiToolResult, rkyv::rancor::Error>(&response)
+        .expect("access response");
+    assert!(result.ok, "{}", result.content.as_str());
+    assert_eq!(result.content.as_str().trim(), "/d");
+    assert!(root_path.join("d").is_dir(), "shell 的 /d 应落到 workspace root");
+
+    let call = AbiToolCall {
+        id: "shell-cwd-2".to_owned(),
+        tool: "shell".to_owned(),
+        args: AbiValue::from_json(&serde_json::json!({ "command": "pwd" })),
+    };
+    let request = rkyv::to_bytes::<rkyv::rancor::Error>(&call).expect("archive request");
+    let response = plugin.call_archived(&request).expect("call plugin");
+    let result = rkyv::access::<ArchivedAbiToolResult, rkyv::rancor::Error>(&response)
+        .expect("access response");
+    assert!(result.ok, "{}", result.content.as_str());
+    assert_eq!(result.content.as_str().trim(), "/");
 
     plugin.stop().expect("stop");
     plugin.unload().expect("unload");

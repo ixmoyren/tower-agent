@@ -38,7 +38,7 @@ pub fn tool_parameters() -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "一段 JavaScript。可用：`await exec(name, args, opts)`（跑 coreutils）、`await tool_call(name, args)` / `tool_list()`（宿主工具）、`tool_register(name, handler, description, parameters)` / `tool_unregister(name)`（扩展工具）、`on(event, handler)`（注册 tool_call / tool_result hook）、`fs.readFile/writeFile/readdir`（会话目录）、`console.log`；`return` 的值也会带回。"
+                "description": "一段 JavaScript。可用：`await exec(name, args, opts)`（跑 coreutils）、`await tool_call(name, args)` / `tool_list()`（宿主工具）、`tool_register(name, handler, description, parameters)` / `tool_unregister(name)`（扩展工具）、`on(event, handler)`（注册 tool_call / tool_result hook）、`fs.readFile/writeFile/readdir`（工作区 VFS）、`console.log`；`return` 的值也会带回。"
             },
             "timeout_ms": {
                 "type": "integer",
@@ -61,7 +61,7 @@ pub fn tool_description() -> String {
         "- **命令函数**：每个命令一个函数，参数与命令行一致，可链式（管道由 JS 侧顺序执行）。`await cat(\"/a.txt\").sort().head(\"-n\", \"3\")` 直接得 stdout，字符串；例如 `await wc(\"-l\", \"/a.txt\")`。",
         "- 想拿退出码/原始 stderr 就用 `.result()`：`const r = await cat(\"/missing\").result()` → `{ code, stdout, stderr }`（不抛）；`await <cmd>` 遇非零退出会抛异常。",
         "- 逃生口：`await exec(\"sort\", [\"-n\", \"/a.txt\"], { stdin: \"4\\n2\\n\" })` → `{ code, stdout, stderr }`；命令共 60 个（cat head tail tac nl fold expand unexpand od cut tr uniq comm join paste split shuf tsort sort wc seq ls cp mv rm mkdir touch mktemp dirname basename realpath readlink ln link unlink truncate true false echo printf test expr date sleep tee yes pwd numfmt factor printenv md5sum sha1sum sha256sum sha512sum b2sum cksum sum base64 base32 basenc）。",
-        "- `fs.readFile(path)` / `fs.writeFile(path, text)` / `fs.readdir(path)` / `fs.exists(path)` / `fs.mkdir(path)` / `fs.rm(path)`：`/` 是会话根（越界路径会抛错）。",
+        "- `fs.readFile(path)` / `fs.writeFile(path, text)` / `fs.readdir(path)` / `fs.exists(path)` / `fs.mkdir(path)` / `fs.rm(path)`：`/` 是工作区根，读写走 VFS（挂载、只读与配额生效；越界路径会抛错）。",
         "- `await tool_call(name, args)` 调用宿主工具，返回文本结果；`tool_list()` 返回可用工具元数据。",
         "- `tool_register(name, handler, description, parameters[, outputSchema])` 注册一个脚本函数作为新工具；`tool_unregister(name)` 只注销脚本自己注册的工具。",
         "- `on(\"tool_call\" | \"tool_result\", handler)` 注册脚本 hook；同名事件重复注册会替换，脚本卸载时自动注销。",

@@ -1,6 +1,6 @@
 [package]
 name = "tower-agent-plugin-shell"
-description = "Dynamic tower-agent shell tool backed by an embedded bash-compatible brush session."
+description = "Dynamic tower-agent shell tool backed by bashkit over the workspace VFS."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,8 +13,8 @@ crate-type = ["cdylib", "rlib"]
 unsafe_code = "allow"
 
 [dependencies]
-brush-core = { git = "https://github.com/reubeno/brush", version = "0.5.0" }
-brush-builtins = { git = "https://github.com/reubeno/brush", version = "0.2.0" }
+bashkit = { version = "0.20", default-features = false }
+tower-agent-sandbox = { workspace = true }
 futures-util.workspace = true
 serde_json.workspace = true
 stabby.workspace = true

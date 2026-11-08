@@ -1,9 +1,10 @@
 //! 动态 `tool.shell` 插件。
 //!
 //! 本模块实现模型可见声明和同步动态插件 ABI。shell 实现拥有独立的 Tokio 运行时，
-//! 并在多次调用之间复用持久 brush 会话。
+//! 并在多次调用之间复用持久 bashkit 会话；文件系统由 `workspace_fs::WorkspaceFs` 走工作区 VFS。
 
 mod shell;
+pub mod workspace_fs;
 
 use std::{
     cell::RefCell,

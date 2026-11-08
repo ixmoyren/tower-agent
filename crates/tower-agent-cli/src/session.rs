@@ -25,7 +25,7 @@ use tower_agent_plugin::{PermissionPolicy, StaticPlugin};
 #[cfg(feature = "monty")]
 use tower_agent_plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
 use tower_agent_plugin_sdk::storage::{ConfigScope, ProviderCredential};
-use tower_agent_vfs::Workspace;
+use tower_agent_sandbox::Workspace;
 
 use crate::store::CliStore;
 use tower_agent_provider::{

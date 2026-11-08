@@ -1,37 +1,28 @@
-//! `shell` 工具：统一的 shell 执行工具（对应 pi `coding-agent` 的 `core/tools/bash.ts` +
-//! `output-accumulator.ts`）。
+//! `shell` 工具：内嵌 bashkit 的 bash 兼容执行器。
 //!
-//! 底层是**内嵌的 brush**（`brush-core` + `brush-builtins`，bash 兼容的 Rust 实现）：命令在
-//! **当前进程内**解释执行，不再依赖外部的 `bash` / `pwsh` 可执行文件，因此 Windows / macOS /
-//! Linux 行为一致。stdout/stderr 经 OS 管道合并流式收集；展示输出按尾截断（默认 2000 行 /
-//! 50KB），一旦截断就把完整输出落到临时文件并在结果里给出路径。部分结果通过
-//! [`ToolResultStream`] 的中间项推送（对应 pi 的节流 `onUpdate`，间隔 100ms）。
+//! 命令在**当前进程内**由 bashkit 解释执行，文件系统通过
+//! [`tower_agent_sandbox::WorkspaceFs`] 落到工作区 VFS（挂载、只读、配额、审计
+//! 全部生效），不依赖宿主 bash、也不把工作区投影成宿主目录。
 //!
-//! 与 pi 的差别（见 design.md 第 9 节第 4.ii 步）：
-//! - 不再区分 bash / PowerShell，也没有 PowerShell 分支（PI 的 `powershell.ts` 不再对应）。
-//! - 不注入 `PI_*` 会话环境变量（`ToolCallRequest` 不携带会话上下文）。
-//! - 同一个工具复用一条**持久 shell 会话**：变量 / 函数 / 别名跨命令保留。**工作目录不保留**
-//!   ——每条命令开始前都把 shell 的 cwd 钉回 workspace，`cd` 只影响当前这条命令：既留下了
-//!   shell 状态，又不会让 cwd 漂到别处、与 read / write / grep 这些锚在 workspace 的工具分歧。
-//! - 超时 / 取消 / `exit` 会作废整条会话（专属线程 + 独立 runtime 一起拆掉），连带经
-//!   `kill_external_commands_on_drop` 收掉 `cmd &` 留下的后台子进程；下一条命令重建会话。
+//! - 同一个工具复用一条持久 bashkit 会话：变量 / 函数 / 别名跨命令保留；
+//! - 每条命令开始前把 cwd 钉回 `/`，`cd` 只影响当前这条命令；
+//! - stdout / stderr 合并进同一个累加器，展示输出按尾截断（默认 2000 行 / 50KB），
+//!   截断时把完整输出落到临时文件；
+//! - 超时 / 取消会作废整条会话，下一条命令重建。
 
 use std::{
-    collections::HashMap,
-    io::{self, Read as _},
-    path::{Path, PathBuf},
-    sync::Arc,
+    path::Path,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
-use brush_builtins::{BuiltinSet, ShellBuilderExt as _};
-use brush_core::{
-    ProfileLoadBehavior, RcLoadBehavior, Shell, SourceInfo,
-    openfiles::{self, OpenFile, OpenFiles},
-};
+use bashkit::{Bash, ExecOptions};
 use futures_util::future::BoxFuture;
 use tokio::{
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, mpsc},
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
@@ -42,51 +33,15 @@ use tower_agent_plugin_tools::truncate::{
 };
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
+use crate::workspace_fs::WorkspaceFs;
+use tower_agent_sandbox::Workspace;
 
-/// pi 的 `BASH_UPDATE_THROTTLE_MS`。
-const UPDATE_THROTTLE: Duration = Duration::from_millis(100);
-/// `structuredContent.output` 的上限（pi `STRUCTURED_OUTPUT_MAX_BYTES`）。
+/// `structuredContent.output` 的上限。
 const STRUCTURED_OUTPUT_MAX_BYTES: usize = 1024 * 1024;
-/// `timeout` 参数（秒）的上限（pi `MAX_TIMEOUT_MS / 1000`）。
+/// `timeout` 参数（秒）的上限。
 const MAX_TIMEOUT_SECONDS: f64 = 2_147_483.647;
 /// 截断时完整输出落盘用的临时文件前缀。
-const TEMP_PREFIX: &str = "brush-shell";
-/// 命令结束后等待输出管道排空的上限（避免残留孙进程吊着写端）。
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-/// 正常完成后的排空预算：此时 shell 已把写端换回空设备，管道里只剩已写入的缓冲；
-/// 只有 `cmd &` 这类后台进程还攥着写端，没必要为它等满 [`DRAIN_TIMEOUT`]。
-const POST_COMMAND_DRAIN: Duration = Duration::from_millis(500);
-
-/// 发往会话线程的一条命令。
-struct SessionRequest {
-    /// 要执行的 shell 命令。
-    command: String,
-    /// 本次命令的 stdout / stderr 写端（每命令一根新管道）。
-    stdout: io::PipeWriter,
-    stderr: io::PipeWriter,
-    /// 取消本次命令的信号（超时 / 用户中断）。
-    cancel: oneshot::Receiver<()>,
-    /// 命令终态回执。
-    done: oneshot::Sender<SessionOutcome>,
-}
-
-/// 一条命令在会话里的终态。
-enum SessionOutcome {
-    /// 命令跑完，携带退出码；会话继续可用。
-    Completed(i32),
-    /// `exit`（或 `errexit`）让 shell 退出，携带退出码；会话随之结束。
-    Exited(i32),
-    /// 本次执行报错（解析 / 执行）；会话仍可用。
-    Error(String),
-    /// 被取消；会话随收尾一起作废。
-    Cancelled,
-}
-
-/// 一个持久 shell 会话的句柄。
-#[derive(Clone)]
-struct SessionHandle {
-    tx: mpsc::Sender<SessionRequest>,
-}
+const TEMP_PREFIX: &str = "bashkit-shell";
 
 /// `shell` 工具的选项。
 #[derive(Debug, Clone, Default)]
@@ -95,19 +50,23 @@ pub struct ShellToolOptions {
     pub command_prefix: Option<String>,
 }
 
-/// 执行 shell 命令的工具（内嵌 brush，bash 兼容）。
-///
-/// 同一个工具（克隆之间共享）**复用一条持久 shell 会话**：环境变量、导出的变量、函数与
-/// 别名等跨命令保留。**工作目录不保留**——每条命令开始前都把 shell 的 cwd 钉回工具的
-/// `cwd`（workspace），因此 `cd` 只影响当前这一条命令，不会漂到别的目录、也不会让 shell
-/// 与 read / write / grep 这些锚在 workspace 的工具产生分歧。
+/// 一个持久 bashkit 会话。
+struct Session {
+    /// 构建会话时的工作区代号；`set_workspace_root` 后失效。
+    generation: u64,
+    bash: Bash,
+}
+
+/// 执行 shell 命令的工具（内嵌 bashkit）。
 #[derive(Clone)]
 pub struct ShellTool {
-    /// 当前工作目录；可在运行时被宿主改写（例如切到 FUSE 执行根）。
-    cwd: Arc<std::sync::RwLock<Arc<Path>>>,
+    /// 当前工作目录（宿主目录，用于构造本地 Workspace）。
+    cwd: Arc<RwLock<Arc<Path>>>,
     command_prefix: Option<String>,
-    /// 持久会话；惰性创建，超时 / `exit` 后作废，下一条命令重建。
-    session: Arc<Mutex<Option<SessionHandle>>>,
+    /// 持久会话；惰性创建，超时 / 取消 / 换根后作废。
+    session: Arc<Mutex<Option<Session>>>,
+    /// 工作区代号：`set_workspace_root` 递增，用于让旧会话失效。
+    generation: Arc<AtomicU64>,
 }
 
 impl ShellTool {
@@ -122,9 +81,10 @@ impl ShellTool {
     /// 用工作目录与选项构造。
     pub fn with_options(cwd: impl AsRef<Path>, options: ShellToolOptions) -> Self {
         Self {
-            cwd: Arc::new(std::sync::RwLock::new(Arc::from(cwd.as_ref()))),
+            cwd: Arc::new(RwLock::new(Arc::from(cwd.as_ref()))),
             command_prefix: options.command_prefix,
             session: Arc::new(Mutex::new(None)),
+            generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -137,24 +97,30 @@ impl ShellTool {
             .clone()
     }
 
-    /// 改写工作目录（例如切到 FUSE 挂载点）。
+    /// 改写工作目录（宿主切换执行根时调用）。
     pub fn set_workspace_root(&self, root: impl AsRef<Path>) {
+        let next: Arc<Path> = Arc::from(root.as_ref());
         let mut slot = self
             .cwd
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *slot = Arc::from(root.as_ref());
+        if **slot != *next {
+            *slot = next;
+            // 只有真的换根才让旧会话失效，避免每次工具调用都丢 shell 状态。
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// 与实例无关的模型可见描述。
     pub(crate) fn description_text() -> String {
         format!(
-            "Execute a bash-compatible shell command in the current working directory. Shell \
-            state (variables, functions, aliases) persists across calls, but every command \
-            starts in the working directory (`cd` only affects the current command). Returns \
-            stdout and stderr. Output is truncated to last {} lines or {}KB (whichever is hit \
-            first). If truncated, full output is saved to a temp file. Optionally provide a \
-            timeout in seconds.",
+            "Execute a bash-compatible shell command inside the workspace. Shell state \
+            (variables, functions, aliases) persists across calls, but every command starts \
+            at the workspace root (`cd` only affects the current command). Commands run in \
+            bashkit's virtual shell: host executables such as cargo, git, or node are not \
+            available. Returns stdout and stderr. Output is truncated to last {} lines or \
+            {}KB (whichever is hit first). If truncated, full output is saved to a temp file. \
+            Optionally provide a timeout in seconds.",
             DEFAULT_MAX_LINES,
             DEFAULT_MAX_BYTES / 1024
         )
@@ -172,7 +138,6 @@ impl ShellTool {
         })
     }
 
-    /// 运行一次命令，把部分结果与终态结果推入 `updates`。
     async fn run(
         &self,
         args: &Arguments,
@@ -186,23 +151,27 @@ impl ShellTool {
                 return;
             }
         };
-        // 调用方配置的命令前缀按行前置到命令本体。
         let command = match self.command_prefix.as_deref() {
             Some(prefix) => format!("{prefix}\n{command}"),
             None => command,
         };
-        let cwd = self.cwd();
-        if tokio::fs::metadata(&cwd).await.is_err() {
-            let _ = updates
-                .send(error_result(format!(
-                    "Working directory does not exist: {}\nCannot execute shell commands.",
-                    cwd.display()
-                )))
-                .await;
-            return;
-        }
+        // 每条命令从工作区根开始；`cd` 只影响本条命令。
+        let script = format!("cd /\n{command}");
 
-        // 对应 pi 的 `onUpdate({ content: [], details: undefined })`。
+        let cwd = self.cwd();
+        let workspace = match Workspace::local(&cwd) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                let _ = updates
+                    .send(error_result(format!(
+                        "Working directory does not exist: {}\nCannot execute shell commands: {error}",
+                        cwd.display()
+                    )))
+                    .await;
+                return;
+            }
+        };
+
         let _ = updates
             .send(AgentToolResult {
                 content: Vec::new(),
@@ -210,157 +179,61 @@ impl ShellTool {
             })
             .await;
 
-        // 同一条会话上的命令必须串行；锁在整个命令期间持有（超时 / 取消会作废会话）。
+        let generation = self.generation.load(Ordering::SeqCst);
         let mut session = self.session.lock().await;
-        if session.is_none() {
-            match spawn_session(cwd.to_path_buf()) {
-                Ok(handle) => *session = Some(handle),
-                Err(error) => {
-                    let _ = updates
-                        .send(error_result(format!(
-                            "Failed to start shell session: {error}"
-                        )))
-                        .await;
-                    return;
-                }
-            }
+        if session
+            .as_ref()
+            .is_none_or(|session| session.generation != generation)
+        {
+            let bash = Bash::builder()
+                .cwd("/")
+                .fs(Arc::new(WorkspaceFs::new(workspace)))
+                .build();
+            *session = Some(Session { generation, bash });
+        }
+        let bash = &mut session.as_mut().expect("session ensured").bash;
+
+        let mut options = ExecOptions::new();
+        if let Some(seconds) = timeout {
+            options = options.timeout(Duration::from_secs_f64(seconds));
         }
 
-        // stdout/stderr 各接一根 OS 管道：内建命令与外部命令都写这里；阻塞读线程把
-        // chunk 送回本任务，合并进累加器（顺序与旧实现一致）。
-        let (stdout_reader, stdout_writer) = match io::pipe() {
-            Ok(pipe) => pipe,
-            Err(error) => {
-                let _ = updates
-                    .send(error_result(format!(
-                        "Failed to create output pipe: {error}"
-                    )))
-                    .await;
-                return;
-            }
-        };
-        let (stderr_reader, stderr_writer) = match io::pipe() {
-            Ok(pipe) => pipe,
-            Err(error) => {
-                let _ = updates
-                    .send(error_result(format!(
-                        "Failed to create output pipe: {error}"
-                    )))
-                    .await;
-                return;
-            }
-        };
-        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
-        spawn_pipe_reader(stdout_reader, tx.clone());
-        spawn_pipe_reader(stderr_reader, tx.clone());
-        drop(tx);
-
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-        let (done_tx, mut done_rx) = oneshot::channel::<SessionOutcome>();
-        let request = SessionRequest {
-            command,
-            stdout: stdout_writer,
-            stderr: stderr_writer,
-            cancel: cancel_rx,
-            done: done_tx,
-        };
-        let sender = session.as_ref().expect("session ensured above").tx.clone();
-        if let Err(error) = sender.send(request).await {
-            // 会话线程已经退出（例如上一条命令让 shell `exit` 了）：丢掉这次请求，
-            // 句柄作废，下一次调用重建。
-            drop(error.0);
-            *session = None;
-            let _ = updates
-                .send(error_result(
-                    "Shell session is no longer available".to_owned(),
-                ))
-                .await;
-            return;
-        }
-
-        let mut accumulator = OutputAccumulator::new(TEMP_PREFIX);
         let started = Instant::now();
         let deadline = timeout.map(|seconds| started + Duration::from_secs_f64(seconds));
-        let mut last_update = started;
+        let mut accumulator = OutputAccumulator::new(TEMP_PREFIX);
         let mut terminated: Option<String> = None;
-        let mut exit_code: i32 = 0;
-        let mut rx_open = true;
-        let mut done_received = false;
-        let mut session_dead = false;
+        let mut exit_code = 0;
 
-        loop {
-            tokio::select! {
-                chunk = rx.recv(), if rx_open => {
-                    match chunk {
-                        Some(chunk) => accumulator.append(&chunk),
-                        None => rx_open = false,
-                    }
-                }
-                outcome = &mut done_rx => {
-                    done_received = true;
-                    match outcome {
-                        Ok(SessionOutcome::Completed(code)) => exit_code = code,
-                        Ok(SessionOutcome::Exited(code)) => {
-                            exit_code = code;
-                            session_dead = true;
-                        }
-                        Ok(SessionOutcome::Error(message)) => terminated = Some(message),
-                        Ok(SessionOutcome::Cancelled) => {
-                            terminated = Some("Command aborted".into());
-                            session_dead = true;
-                        }
-                        Err(_) => {
-                            terminated = Some("Shell session exited unexpectedly".into());
-                            session_dead = true;
-                        }
-                    }
-                    break;
-                }
-                () = sleep_until(deadline) => {
-                    terminated = Some(format!(
-                        "Command timed out after {} seconds",
-                        timeout.unwrap_or_default()
-                    ));
-                    break;
-                }
-                () = wait_for_cancel(&signal) => {
-                    terminated = Some("Command aborted".into());
-                    break;
-                }
+        let outcome = tokio::select! {
+            result = bash.exec_with_options(&script, options) => Some(result),
+            () = sleep_until(deadline) => {
+                terminated = Some(format!(
+                    "Command timed out after {} seconds",
+                    timeout.unwrap_or_default()
+                ));
+                None
             }
-
-            if last_update.elapsed() >= UPDATE_THROTTLE {
-                last_update = Instant::now();
-                let snapshot = accumulator.snapshot();
-                if snapshot.truncated {
-                    let _ = updates.send(partial_result(&snapshot)).await;
-                }
-            }
-        }
-
-        if terminated.is_some() && !done_received {
-            // 被打断的命令可能把会话留在未知状态：作废整个会话（会话线程会拆掉
-            // runtime，连带收掉 `cmd &` 留下的后台子进程）。
-            let _ = cancel_tx.send(());
-            let _ = tokio::time::timeout(DRAIN_TIMEOUT, &mut done_rx).await;
-            session_dead = true;
-        }
-        if session_dead {
-            *session = None;
-        }
-        // 写端随会话 / shell 拆除而关闭；读线程随之读到 EOF。给排空一个上限，
-        // 万一还有残留进程吊着写端，也不拖住本轮结果。
-        let drain = async {
-            while let Some(chunk) = rx.recv().await {
-                accumulator.append(&chunk);
+            () = wait_for_cancel(&signal) => {
+                terminated = Some("Command aborted".into());
+                None
             }
         };
-        let drain_budget = if terminated.is_some() {
-            DRAIN_TIMEOUT
-        } else {
-            POST_COMMAND_DRAIN
-        };
-        let _ = tokio::time::timeout(drain_budget, drain).await;
+
+        match outcome {
+            Some(Ok(result)) => {
+                accumulator.append(result.stdout.to_string().as_bytes());
+                accumulator.append(result.stderr.to_string().as_bytes());
+                exit_code = result.exit_code;
+            }
+            Some(Err(error)) => {
+                terminated = Some(format!("Shell execution failed: {error}"));
+            }
+            None => {
+                // 超时 / 取消：bash 可能停在命令中间，整条会话作废。
+                *session = None;
+            }
+        }
+        drop(session);
         accumulator.finish();
         let snapshot = accumulator.snapshot();
         let (mut text, details) = format_output(&snapshot, &mut accumulator);
@@ -418,155 +291,6 @@ impl Service<ToolCallRequest> for ShellTool {
     }
 }
 
-/// 起一条持久 shell 会话：专属 OS 线程 + 独立 runtime 持有一个 brush `Shell`，
-/// 通过 channel 逐条接收命令。
-///
-/// 用独立 runtime 是为了超时 / 取消时能**整块拆掉**它——brush 里 `cmd &` 跑在
-/// detached 的 tokio 任务里（句柄摸不到进程），只有丢弃 runtime 才会触发
-/// `kill_external_commands_on_drop` 收掉它们的子进程。
-fn spawn_session(cwd: PathBuf) -> Result<SessionHandle, std::io::Error> {
-    let (tx, mut rx) = mpsc::channel::<SessionRequest>(1);
-    std::thread::Builder::new()
-        .name("brush-shell-session".to_owned())
-        .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-            else {
-                // runtime 都建不起来：让在等的请求立刻收到错误，别干等。
-                while let Some(request) = rx.blocking_recv() {
-                    let _ = request.done.send(SessionOutcome::Error(
-                        "Failed to start shell runtime".to_owned(),
-                    ));
-                }
-                return;
-            };
-
-            runtime.block_on(async move {
-                let mut shell: Option<Shell> = None;
-                while let Some(request) = rx.recv().await {
-                    let SessionRequest {
-                        command,
-                        stdout,
-                        stderr,
-                        cancel,
-                        done,
-                    } = request;
-                    if shell.is_none() {
-                        match build_shell(&cwd).await {
-                            Ok(built) => shell = Some(built),
-                            Err(error) => {
-                                let _ = done.send(SessionOutcome::Error(format!(
-                                    "Failed to start shell: {error}"
-                                )));
-                                continue;
-                            }
-                        }
-                    }
-                    let shell = shell.as_mut().expect("shell built above");
-                    // 每条命令：换成本次的输出管道，并把工作目录钉回 workspace。
-                    shell
-                        .open_files_mut()
-                        .set_fd(OpenFiles::STDOUT_FD, OpenFile::from(stdout));
-                    shell
-                        .open_files_mut()
-                        .set_fd(OpenFiles::STDERR_FD, OpenFile::from(stderr));
-                    if let Err(error) = shell.set_working_dir(&cwd) {
-                        let _ = done.send(SessionOutcome::Error(format!(
-                            "Failed to reset working directory: {error}"
-                        )));
-                        continue;
-                    }
-
-                    let params = shell.default_exec_params();
-                    let source_info = SourceInfo::default();
-                    let outcome = tokio::select! {
-                        result = shell.run_string(command, &source_info, &params) => {
-                            match result {
-                                Ok(result) => {
-                                    let code = i32::from(u8::from(result.exit_code));
-                                    if result.is_exit() {
-                                        SessionOutcome::Exited(code)
-                                    } else {
-                                        SessionOutcome::Completed(code)
-                                    }
-                                }
-                                Err(error) => SessionOutcome::Error(format!("Shell error: {error}")),
-                            }
-                        }
-                        _ = cancel => SessionOutcome::Cancelled,
-                    };
-                    // 把本次命令的写端换回空设备：调用方的读线程会立刻读到 EOF，
-                    // 不必等下一次命令覆盖 fd（否则每条命令都要空等排空超时）。
-                    if let Ok(null) = openfiles::null() {
-                        shell
-                            .open_files_mut()
-                            .set_fd(OpenFiles::STDOUT_FD, null);
-                    }
-                    if let Ok(null) = openfiles::null() {
-                        shell
-                            .open_files_mut()
-                            .set_fd(OpenFiles::STDERR_FD, null);
-                    }
-                    let stop = matches!(
-                        outcome,
-                        SessionOutcome::Exited(_) | SessionOutcome::Cancelled
-                    );
-                    let _ = done.send(outcome);
-                    if stop {
-                        break;
-                    }
-                }
-            });
-            // 拆掉 runtime：收掉本次会话留下的后台子进程（kill_on_drop）。
-            drop(runtime);
-        })?;
-    Ok(SessionHandle { tx })
-}
-
-/// 建一个 brush shell：工作目录 = 工具的 cwd，三个标准 fd 先指向空设备（每条命令再
-/// 换成本次的输出管道）。不加载用户的 profile / rc，保证行为可预测。
-async fn build_shell(cwd: &Path) -> Result<Shell, brush_core::Error> {
-    let mut fds = HashMap::new();
-    fds.insert(OpenFiles::STDIN_FD, openfiles::null()?);
-    fds.insert(OpenFiles::STDOUT_FD, openfiles::null()?);
-    fds.insert(OpenFiles::STDERR_FD, openfiles::null()?);
-    Shell::builder()
-        .working_dir(cwd.to_path_buf())
-        .fds(fds)
-        .profile(ProfileLoadBehavior::Skip)
-        .rc(RcLoadBehavior::Skip)
-        .kill_external_commands_on_drop(true)
-        .default_builtins(BuiltinSet::BashMode)
-        .build()
-        .await
-}
-
-/// 在独立线程里把管道内容按 chunk 送回执行任务。
-///
-/// 用普通线程而不是 `spawn_blocking`：读端会一直阻塞到写端关闭，不该占用调用方
-/// runtime 的阻塞线程池。
-fn spawn_pipe_reader(mut reader: io::PipeReader, tx: mpsc::Sender<Vec<u8>>) {
-    let _ = std::thread::Builder::new()
-        .name("brush-shell-pipe".to_owned())
-        .spawn(move || {
-            let mut buffer = vec![0u8; 8192];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        if tx.blocking_send(buffer[..count].to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        });
-}
-
 async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -576,7 +300,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 
 async fn wait_for_cancel(signal: &Option<CancellationToken>) {
     match signal {
-        Some(token) => token.cancelled().await,
+        Some(signal) => signal.cancelled().await,
         None => std::future::pending().await,
     }
 }
@@ -595,17 +319,6 @@ fn parse_shell_args(args: &Arguments) -> Result<(String, Option<f64>), String> {
         }
     }
     Ok((command, timeout))
-}
-
-fn partial_result(snapshot: &Snapshot) -> AgentToolResult {
-    AgentToolResult {
-        content: text_content(snapshot.content.clone()),
-        details: Some(serde_json::json!({
-            "truncation": snapshot.truncated.then(|| truncation_json(snapshot)),
-            "fullOutputPath": snapshot.full_output_path,
-        })),
-        ..AgentToolResult::default()
-    }
 }
 
 fn format_output(

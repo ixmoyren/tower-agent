@@ -23,7 +23,7 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 tower = { workspace = true }
 tower-agent-runtime = { workspace = true }
-tower-agent-vfs = { workspace = true }
+tower-agent-sandbox = { workspace = true }
 tower-agent-provider = { workspace = true }
 tower-agent-plugin-sdk.workspace = true
 unicode-normalization = "0.1"

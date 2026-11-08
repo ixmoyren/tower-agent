@@ -2,7 +2,7 @@
 //!
 //! 对外只有一个 `run(code, opts)`：在 rquickjs 里跑一段 JS。脚本能用的能力就两类——
 //! **命令**（`exec()` → 宿主 import，宿主再去起 `wasm/coreutils-wasm`）和**会话目录里的文件**
-//! （guest 内 `std::fs`，可见范围由 preopen 决定）。
+//! （guest 内 `std::fs`，经宿主 `wasi:filesystem` 落到 workspace VFS）。
 //!
 //! 上限照 `docs/codemode.md` §7.1：JS 栈 **64 KiB**（不是上游建议的 256 KiB——实测那样深递归会
 //! 硬 trap，64 KiB 才是可捕获的 `RangeError`，见 §3.1）、堆 64 MiB、脚本总超时 30 s（可覆盖）。
@@ -221,7 +221,8 @@ impl Guest for Component {
     }
 }
 
-/// 注册原生能力。`__exec` 之外的文件能力直接走 guest 的 `std::fs`（受 preopen 限制）。
+/// 注册原生能力。`__exec` 之外的文件能力直接走 guest 的 `std::fs`
+/// （由宿主 `wasi:filesystem` 映射到 workspace VFS）。
 fn install(ctx: Ctx<'_>, cwd: Option<String>, fs_allowed: bool) -> Result<(), String> {
     let exec_fn = Function::new(
         ctx.clone(),

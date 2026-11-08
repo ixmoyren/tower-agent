@@ -25,8 +25,7 @@ tower-agent-plugin = { workspace = true }
 tower-agent-provider = { workspace = true, optional = true }
 tower-agent-runtime = { workspace = true }
 thiserror = { workspace = true, optional = true }
-wasmtime = { workspace = true, optional = true }
-wasmtime-wasi = { workspace = true, optional = true }
+tower-agent-sandbox = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -60,8 +59,8 @@ jit = [
 wasmtime = [
     "dep:dirs",
     "dep:thiserror",
-    "dep:wasmtime",
-    "dep:wasmtime-wasi",
+    "dep:tower-agent-sandbox",
+    "tower-agent-sandbox/wasmtime",
 ]
 
 [dev-dependencies]

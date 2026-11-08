@@ -2,11 +2,13 @@
 
 use std::{path::Path, sync::Arc};
 
+use tower_agent_sandbox::{VfsKind, VfsPath, Workspace};
+
 use serde_json::Value;
 use tower_agent_plugin_sdk::codemode::{
     Capability, CapabilityError, CapabilityFuture, CapabilitySurface, ExecOptions,
-    ExecResult as CapabilityExecResult, FsEntry, LogLevel, ScriptPermissions, ToolDescriptor,
-    ToolRegistration, UiPanel,
+    ExecResult as CapabilityExecResult, FsEntry, FsEntryKind, LogLevel, ScriptPermissions,
+    ToolDescriptor, ToolRegistration, UiPanel,
 };
 
 use crate::{
@@ -16,8 +18,9 @@ use crate::{
 
 /// codemode 宿主实现的共享能力面。
 ///
-/// 当前适配器只暴露 `exec` 能力。其余方法存在是因为两个脚本解释器共享同一份
-/// 对象安全契约；在接入对应宿主能力前，它们会安全失败。
+/// 暴露 `exec` 与 `fs` 两类能力；两者都落在 `tower-agent-sandbox` 的
+/// [`Workspace`] 上（挂载、只读、配额、审计全部生效）。其余方法存在是因为
+/// 两个脚本解释器共享同一份对象安全契约，未接入前会安全失败。
 pub struct ExecCapabilitySurface {
     exec: Arc<ExecService>,
     permissions: ScriptPermissions,
@@ -50,6 +53,7 @@ impl ExecCapabilitySurface {
         )?);
         let mut permissions = ScriptPermissions::deny_all();
         permissions.exec = true;
+        permissions.fs = true;
         Ok(Self {
             exec,
             permissions,
@@ -128,28 +132,103 @@ impl CapabilitySurface for ExecCapabilitySurface {
         })
     }
 
-    fn fs_read(&self, _path: &str) -> CapabilityFuture<'_, Vec<u8>> {
-        self.unsupported(Capability::Fs, "fs_read")
+    fn fs_read(&self, path: &str) -> CapabilityFuture<'_, Vec<u8>> {
+        let authorization = self.authorize(Capability::Fs);
+        let workspace = self.exec.workspace().clone();
+        let path = path.to_owned();
+        Box::pin(async move {
+            authorization?;
+            let path = fs_path(&path)?;
+            workspace
+                .read(&path)
+                .await
+                .map_err(|error| fs_error(&path, error))
+        })
     }
 
-    fn fs_write(&self, _path: &str, _contents: Vec<u8>) -> CapabilityFuture<'_, ()> {
-        self.unsupported(Capability::Fs, "fs_write")
+    fn fs_write(&self, path: &str, contents: Vec<u8>) -> CapabilityFuture<'_, ()> {
+        let authorization = self.authorize(Capability::Fs);
+        let workspace = self.exec.workspace().clone();
+        let path = path.to_owned();
+        Box::pin(async move {
+            authorization?;
+            let path = fs_path(&path)?;
+            workspace
+                .write(&path, &contents)
+                .await
+                .map_err(|error| fs_error(&path, error))
+        })
     }
 
-    fn fs_read_dir(&self, _path: &str) -> CapabilityFuture<'_, Vec<FsEntry>> {
-        self.unsupported(Capability::Fs, "fs_read_dir")
+    fn fs_read_dir(&self, path: &str) -> CapabilityFuture<'_, Vec<FsEntry>> {
+        let authorization = self.authorize(Capability::Fs);
+        let workspace = self.exec.workspace().clone();
+        let path = path.to_owned();
+        Box::pin(async move {
+            authorization?;
+            let path = fs_path(&path)?;
+            let entries = workspace
+                .list(&path, false)
+                .await
+                .map_err(|error| fs_error(&path, error))?;
+            let mut result = entries
+                .into_iter()
+                .filter_map(|entry| {
+                    entry.path.file_name().map(|name| FsEntry {
+                        name: name.to_owned(),
+                        kind: match entry.kind {
+                            VfsKind::Directory => FsEntryKind::Directory,
+                            VfsKind::File => FsEntryKind::File,
+                        },
+                    })
+                })
+                .collect::<Vec<_>>();
+            result.sort_by(|left, right| left.name.cmp(&right.name));
+            Ok(result)
+        })
     }
 
-    fn fs_exists(&self, _path: &str) -> CapabilityFuture<'_, bool> {
-        self.unsupported(Capability::Fs, "fs_exists")
+    fn fs_exists(&self, path: &str) -> CapabilityFuture<'_, bool> {
+        let authorization = self.authorize(Capability::Fs);
+        let workspace = self.exec.workspace().clone();
+        let path = path.to_owned();
+        Box::pin(async move {
+            authorization?;
+            let path = fs_path(&path)?;
+            Ok(workspace.stat(&path).await.is_ok())
+        })
     }
 
-    fn fs_mkdir(&self, _path: &str, _recursive: bool) -> CapabilityFuture<'_, ()> {
-        self.unsupported(Capability::Fs, "fs_mkdir")
+    fn fs_mkdir(&self, path: &str, recursive: bool) -> CapabilityFuture<'_, ()> {
+        let authorization = self.authorize(Capability::Fs);
+        let workspace = self.exec.workspace().clone();
+        let path = path.to_owned();
+        Box::pin(async move {
+            authorization?;
+            let path = fs_path(&path)?;
+            if recursive {
+                mkdir_all(&workspace, &path).await
+            } else {
+                workspace
+                    .create_dir(&path)
+                    .await
+                    .map_err(|error| fs_error(&path, error))
+            }
+        })
     }
 
-    fn fs_remove(&self, _path: &str, _recursive: bool) -> CapabilityFuture<'_, ()> {
-        self.unsupported(Capability::Fs, "fs_remove")
+    fn fs_remove(&self, path: &str, recursive: bool) -> CapabilityFuture<'_, ()> {
+        let authorization = self.authorize(Capability::Fs);
+        let workspace = self.exec.workspace().clone();
+        let path = path.to_owned();
+        Box::pin(async move {
+            authorization?;
+            let path = fs_path(&path)?;
+            workspace
+                .remove(&path, recursive)
+                .await
+                .map_err(|error| fs_error(&path, error))
+        })
     }
 
     fn tool_call(&self, _name: &str, _args: Value) -> CapabilityFuture<'_, Value> {
@@ -194,5 +273,98 @@ impl CapabilitySurface for ExecCapabilitySurface {
 
     fn ui_tool_render(&self, _tool: &str, _renderer: Value) -> CapabilityFuture<'_, ()> {
         self.unsupported(Capability::Ui, "ui_tool_render")
+    }
+}
+
+
+fn fs_path(path: &str) -> Result<VfsPath, CapabilityError> {
+    VfsPath::parse(path).map_err(|error| CapabilityError::InvalidRequest {
+        capability: Capability::Fs,
+        message: format!("{path}: {error}"),
+    })
+}
+
+fn fs_error(path: &VfsPath, error: tower_agent_sandbox::VfsError) -> CapabilityError {
+    CapabilityError::Engine {
+        capability: Capability::Fs,
+        message: format!("{path}: {error}"),
+    }
+}
+
+async fn mkdir_all(workspace: &Workspace, path: &VfsPath) -> Result<(), CapabilityError> {
+    let mut pending = Vec::new();
+    let mut current = Some(path.clone());
+    while let Some(directory) = current {
+        if directory.is_root() {
+            break;
+        }
+        pending.push(directory.clone());
+        current = directory.parent();
+    }
+    pending.reverse();
+    for directory in pending {
+        match workspace.stat(&directory).await {
+            Ok(metadata) if metadata.kind == VfsKind::Directory => {}
+            Ok(_) => return Err(fs_error(&directory, tower_agent_sandbox::VfsError::NotADirectory(directory.to_string()))),
+            Err(tower_agent_sandbox::VfsError::NotFound(_)) => {
+                workspace
+                    .create_dir(&directory)
+                    .await
+                    .map_err(|error| fs_error(&directory, error))?;
+            }
+            Err(error) => return Err(fs_error(&directory, error)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Mount, SessionRoot};
+
+    fn surface(root: std::path::PathBuf, mounts: Vec<Mount>) -> ExecCapabilitySurface {
+        ExecCapabilitySurface::new(SessionRoot::Persistent(root), mounts).expect("surface")
+    }
+
+    #[tokio::test]
+    async fn fs_capabilities_use_the_workspace_vfs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let surface = surface(dir.path().to_path_buf(), Vec::new());
+        assert!(surface.permissions().fs);
+
+        surface.fs_write("/a.txt", b"hi".to_vec()).await.unwrap();
+        assert_eq!(surface.fs_read("/a.txt").await.unwrap(), b"hi");
+        assert!(surface.fs_exists("/a.txt").await.unwrap());
+
+        surface.fs_mkdir("/d/e", true).await.unwrap();
+        let entries = surface.fs_read_dir("/").await.unwrap();
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert!(names.contains(&"a.txt"), "entries: {names:?}");
+        assert!(names.contains(&"d"), "entries: {names:?}");
+        assert_eq!(entries.iter().find(|entry| entry.name == "d").unwrap().kind, FsEntryKind::Directory);
+
+        surface.fs_remove("/d", true).await.unwrap();
+        assert!(!surface.fs_exists("/d").await.unwrap());
+        assert!(dir.path().join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn fs_capabilities_respect_read_only_mounts() {
+        let root = tempfile::tempdir().expect("root");
+        let ro = tempfile::tempdir().expect("ro");
+        std::fs::write(ro.path().join("note.txt"), "hello").unwrap();
+        let surface = surface(
+            root.path().to_path_buf(),
+            vec![Mount {
+                host: ro.path().to_path_buf(),
+                guest: "/ro".to_owned(),
+                read_only: true,
+            }],
+        );
+
+        assert_eq!(surface.fs_read("/ro/note.txt").await.unwrap(), b"hello");
+        assert!(surface.fs_write("/ro/x.txt", b"x".to_vec()).await.is_err());
+        assert!(!ro.path().join("x.txt").exists());
     }
 }

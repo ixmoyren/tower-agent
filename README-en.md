@@ -50,7 +50,7 @@ used directly as a library.
 - **Six static built-in tools plus a dynamic shell**: `read` / `edit` / `write` / `grep` /
   `find` / `ls` are composable tower `Layer` plugins. The separate
   `tower-agent-plugin-shell` dynamic plugin embeds
-  [brush](https://github.com/reubeno/brush) and exposes `tool.shell`.
+  [bashkit](https://github.com/everruns/bashkit) over the workspace VFS and exposes `tool.shell`.
 - **MCP client**: the built-in static `tower-agent-plugin-mcp` plugin uses `tower-mcp` to
   connect to stdio or Streamable HTTP MCP servers and adapts remote tools as `AgentTool`s.
 - **Frontend separation**: `tower-agent-plugin-ui` owns rendering-independent state reduction,
@@ -77,7 +77,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
 | `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK                      |
 | `tower-agent-plugin-tools`     | **Static tool plugin collection**: read / edit / write / grep / find / ls                                                                         |
-| `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent brush session exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
+| `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent bashkit session over the workspace VFS, exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
 | `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |
 | `tower-agent-host`             | **Host capability hub**: registry + tool catalog + UI + exec + permissions + hooks + dynamic-plugin bridge; shared by CLI, axum, and other hosts |

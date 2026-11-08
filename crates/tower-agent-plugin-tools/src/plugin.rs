@@ -9,7 +9,7 @@ use semver::Version;
 use tower_agent_plugin_sdk::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
 };
-use tower_agent_vfs::Workspace;
+use tower_agent_sandbox::Workspace;
 
 /// 内置静态工具插件的版本。
 const BUILTIN_VERSION: Version = Version::new(1, 0, 0);

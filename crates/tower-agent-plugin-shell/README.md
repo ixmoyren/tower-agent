@@ -1,8 +1,12 @@
 # tower-agent-plugin-shell
 
 `shell` 工具现在作为独立动态插件（`cdylib`）发布，不再编译进
-`tower-agent-plugin-tools`。插件内部继续使用 brush，保持 bash 兼容和跨命令的
-shell 状态。
+`tower-agent-plugin-tools`。插件内部使用 bashkit（Rust bash 解释器），文件系统
+通过 `tower-agent-sandbox::WorkspaceFs` 走工作区 VFS；变量/函数/别名等 shell
+状态跨命令保留，`cd` 只影响当前命令。
+
+注意：bashkit 是纯 Rust 的虚拟 shell，**不会启动宿主进程**，因此 `cargo`、`git`、
+`node` 这类外部可执行文件不可用；需要真实工具链时应改用容器/宿主执行路线。
 
 ## 构建
 

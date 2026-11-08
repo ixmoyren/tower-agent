@@ -25,8 +25,8 @@ pub trait MontyHost: Send + Sync + 'static {
 
     /// 服务一次沙箱 OS 调用（文件系统等）。`call_json` 是序列化的 `OsFunctionCall`，
     /// 返回值是 `wire` 模块定义的三种结果之一。默认不处理。
-    fn handle_os_call(&self, call_json: &str) -> String {
+    fn handle_os_call(&self, call_json: String) -> BoxFuture<'static, String> {
         let _ = call_json;
-        crate::wire::NOT_HANDLED.to_string()
+        Box::pin(async { crate::wire::NOT_HANDLED.to_string() })
     }
 }

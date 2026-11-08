@@ -24,15 +24,13 @@ use tower_agent_plugin_sdk::jit::{
     HostCall, JitHostServices, JitScriptOptions, JitSummary, JitWriteOptions, ShadowedTool,
 };
 use tower_agent_plugin_sdk::jit_host::JitHost;
-use tower_agent_vfs::{ExecutionRoot, Workspace};
+use tower_agent_sandbox::{ExecutionRoot, Workspace};
 
 /// monty `/work` 执行根的来源。
 #[derive(Debug, Clone)]
 pub enum WorkspaceMount {
     /// 直接使用宿主目录。
     Direct(PathBuf),
-    /// FUSE/WinFsp 挂载点。
-    Mounted(PathBuf),
     /// 物化出的临时目录（改动需要 `flush_materialized_workspace` 写回）。
     Materialized(PathBuf),
 }
@@ -42,7 +40,7 @@ impl WorkspaceMount {
     #[must_use]
     pub fn path(&self) -> &Path {
         match self {
-            Self::Direct(path) | Self::Mounted(path) | Self::Materialized(path) => path,
+            Self::Direct(path) | Self::Materialized(path) => path,
         }
     }
 
@@ -122,8 +120,10 @@ pub struct ModManager {
     requires: Mutex<BTreeMap<String, Vec<String>>>,
     closed: AtomicBool,
     self_weak: OnceLock<Weak<ModManager>>,
-    /// 执行根；`Mounted` 时由它持有挂载生命周期，必须最后 drop。
+    /// 执行根；`Materialized` 时由它持有临时目录，必须最后 drop。
     execution_root: Mutex<Option<ExecutionRoot>>,
+    /// 文件系统覆盖：`set_root` 用本地 Workspace；`None` 表示用主工作区。
+    fs_workspace: Mutex<Option<Workspace>>,
 }
 
 impl std::fmt::Debug for ModManager {
@@ -203,6 +203,7 @@ impl ModManager {
             closed: AtomicBool::new(false),
             self_weak: OnceLock::new(),
             execution_root: Mutex::new(None),
+            fs_workspace: Mutex::new(None),
         });
         let _ = manager.self_weak.set(Arc::downgrade(&manager));
         manager
@@ -291,6 +292,7 @@ impl ModManager {
                 message: error.to_string(),
             })?;
         *self.execution_root.lock().expect("execution root poisoned") = Some(root);
+        *self.fs_workspace.lock().expect("fs workspace poisoned") = None;
         Ok(())
     }
 
@@ -305,7 +307,7 @@ impl ModManager {
             Ok(root) => root,
             Err(_) => self
                 .workspace
-                .materialize_execution_root(tower_agent_vfs::MaterializeOptions::writable())
+                .materialize_execution_root(tower_agent_sandbox::MaterializeOptions::writable())
                 .await
                 .map_err(|error| PluginError::Load {
                     plugin: "workspace".to_owned(),
@@ -314,23 +316,21 @@ impl ModManager {
         };
         let mount = match &root {
             ExecutionRoot::Direct(path) => WorkspaceMount::Direct(path.clone()),
-            ExecutionRoot::Mounted(handle) => {
-                WorkspaceMount::Mounted(handle.mountpoint().to_path_buf())
-            }
             ExecutionRoot::Materialized(materialized) => {
                 WorkspaceMount::Materialized(materialized.path().to_path_buf())
             }
         };
         *self.execution_root.lock().expect("execution root poisoned") = Some(root);
+        *self.fs_workspace.lock().expect("fs workspace poisoned") = None;
         Ok(mount)
     }
 
     /// 把物化副本的改动写回工作区。
     ///
-    /// 执行根不是物化副本（`Direct`/`Mounted`）时返回 `Ok(None)`。
+    /// 执行根不是物化副本（`Direct`/`Materialized`）时返回 `Ok(None)`。
     pub async fn flush_materialized_workspace(
         &self,
-    ) -> Result<Option<tower_agent_vfs::MaterializeReport>, PluginError> {
+    ) -> Result<Option<tower_agent_sandbox::MaterializeReport>, PluginError> {
         // 先取出克隆再释放锁：`MaterializedWorkspace` 是 cheap clone，
         // 避免把 `MutexGuard` 带过 await 点。
         let materialized = {
@@ -359,6 +359,11 @@ impl ModManager {
             plugin: "workspace".to_owned(),
             message: error.to_string(),
         })?;
+        let workspace = Workspace::local(&root).map_err(|error| PluginError::Load {
+            plugin: "workspace".to_owned(),
+            message: error.to_string(),
+        })?;
+        *self.fs_workspace.lock().expect("fs workspace poisoned") = Some(workspace);
         *self.execution_root.lock().expect("execution root poisoned") =
             Some(ExecutionRoot::Direct(root));
         Ok(())
@@ -806,7 +811,7 @@ impl ModManager {
     }
 
     /// 服务一次 OS 调用（由 [`ModHostAdapter::handle_os_call`] 调用）。
-    fn handle_os_call(&self, plugin: &str, call_json: &str) -> String {
+    async fn handle_os_call(&self, plugin: &str, call_json: &str) -> String {
         let _ = plugin;
         let call: OsFunctionCall = match serde_json::from_str(call_json) {
             Ok(call) => call,
@@ -818,14 +823,13 @@ impl ModManager {
                 .to_string();
             }
         };
-        let outcome = {
-            let guard = self.execution_root.lock().expect("execution root poisoned");
-            let Some(root) = guard.as_ref() else {
-                return wire::NOT_HANDLED.to_string();
-            };
-            crate::fs::handle(root.path(), &call)
-        };
-        match outcome {
+        let workspace = self
+            .fs_workspace
+            .lock()
+            .expect("fs workspace poisoned")
+            .clone()
+            .unwrap_or_else(|| self.workspace.clone());
+        match crate::fs::handle(&workspace, &call).await {
             Some(Ok(value)) => wire::return_result(&value).to_string(),
             Some(Err(error)) => wire::error_result(error).to_string(),
             None => wire::NOT_HANDLED.to_string(),
@@ -963,11 +967,15 @@ impl MontyHost for ModHostAdapter {
         })
     }
 
-    fn handle_os_call(&self, call_json: &str) -> String {
-        match self.manager.upgrade() {
-            Some(manager) => manager.handle_os_call(&self.plugin, call_json),
-            None => wire::NOT_HANDLED.to_string(),
-        }
+    fn handle_os_call(&self, call_json: String) -> BoxFuture<'static, String> {
+        let manager = self.manager.upgrade();
+        let plugin = self.plugin.clone();
+        Box::pin(async move {
+            match manager {
+                Some(manager) => manager.handle_os_call(&plugin, &call_json).await,
+                None => wire::NOT_HANDLED.to_string(),
+            }
+        })
     }
 }
 
@@ -1006,7 +1014,7 @@ mod workspace_mount_tests {
 
     use tower_agent_plugin_sdk::PluginRegistry;
     use tower_agent_plugin_sdk::jit::JitHostServices;
-    use tower_agent_vfs::{VfsPath, Workspace};
+    use tower_agent_sandbox::{VfsPath, Workspace};
 
     use super::{ModManager, WorkspaceMount};
 

@@ -38,7 +38,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
   `ProviderPlugin` 注入自定义 LLM。
 - **六个内置工具**：`read` / `edit` / `write` / `grep` / `find` / `ls`，以及独立的动态
   `shell` 插件；六个静态工具本身都是可组合的 tower `Layer`。`shell` 插件内嵌
-  [brush](https://github.com/reubeno/brush)，通过动态插件 ABI 提供 `tool.shell`。
+  [bashkit](https://github.com/everruns/bashkit)，文件系统走 `tower-agent-sandbox` 的工作区 VFS，通过动态插件 ABI 提供 `tool.shell`。
 - **MCP client**：静态内置插件 `tower-agent-plugin-mcp` 基于 `tower-mcp` 连接 stdio 或
   Streamable HTTP MCP server，把远端工具适配成标准 `AgentTool`。
 - **前后端解耦**：`tower-agent-plugin-ui` 提供与渲染无关的状态归约、命令和宿主接口；
@@ -60,13 +60,13 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-runtime`          | **运行时**：`Agent` 编排循环、队列、事件总线；无状态 / 池化 Service 适配                                           |
 | `tower-agent-provider`         | **Provider 协议**：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约；不含具体厂商实现               |
 | `tower-agent-plugin-providers` | **具体 Provider 实现与插件集合**：Anthropic/OpenAI/Google、兼容配置与 sidecar，通过 SDK 注册 Provider 能力         |
-| `tower-agent-plugin-tools`     | **内置工具与插件合集**：六个静态工具实现及独立的插件声明（工作区通过 `tower-agent-vfs` 访问）                       |
-| `tower-agent-vfs`              | **工作区虚拟文件系统**：虚拟路径、挂载表与能力查询；本地默认原生 `std::fs`，`opendal` feature 提供 Memory/S3 后端        |
-| `tower-agent-plugin-shell`     | **动态 shell 插件**：brush 持久会话，通过 stabby `cdylib` ABI 提供 `tool.shell`                                    |
+| `tower-agent-plugin-tools`     | **内置工具与插件合集**：六个静态工具实现及独立的插件声明（工作区通过 `tower-agent-sandbox` 访问）                     |
+| `tower-agent-sandbox`          | **沙箱与工作区**：VFS（原生 `std::fs` / OpenDAL）、WASI 文件系统、wasmtime 引擎与实例池；工作负载统一依赖它              |
+| `tower-agent-plugin-shell`     | **动态 shell 插件**：bashkit 持久会话 + Workspace VFS，通过 stabby `cdylib` ABI 提供 `tool.shell`                                    |
 | `tower-agent-plugin-mcp`       | **MCP client 静态插件**：管理多个 MCP server，发现并调用远端工具                                                   |
 | `tower-agent-plugin`           | **通用插件宿主**：注册表、解析、生命周期、HostApi、权限和 extension slot；只由 SDK 直接依赖                        |
 | `tower-agent-plugin-host`      | **宿主能力中心**：注册表 + 工具目录 + UI + exec + 权限 + Hook + 动态插件桥；CLI / axum 等宿主共用                    |
-| `tower-agent-plugin-sdk`       | **插件能力 SDK**：依赖 plugin 并再导出宿主 API；所有 `plugin-*` 实现只依赖 SDK                                     |
+| `tower-agent-plugin-sdk`       | **插件能力 SDK**：依赖 plugin 并再导出宿主 API（wasmtime 能力再导出 `tower-agent-sandbox`）；所有 `plugin-*` 实现只依赖 SDK |
 | `tower-agent-plugin-turso`     | **默认存储插件**：实现 SDK 通用命名空间 storage 能力的嵌入式 Turso 后端                                            |
 | `tower-agent-plugin-ui`        | **前端无关 UI 后端**：事件归约、会话视图、斜杠命令、静态 UI 插件；可被 GUI / axum 直接消费                         |
 | `tower-agent-plugin-rquickjs`  | **rquickjs 解释器插件**：JavaScript 的 codemode 与 JIT 实现                                                        |

@@ -178,7 +178,7 @@ impl MontyPlugin {
                     progress = sandbox.resume_name(&lookup)?;
                 }
                 Progress::OsCall(call) => {
-                    let result = self.host.handle_os_call(&call.payload_json);
+                    let result = self.host.handle_os_call(call.payload_json.clone()).await;
                     progress = sandbox.resume_os(call.call_id, &result)?;
                 }
                 Progress::Error(message) => return Err(message_error(&name, message)),

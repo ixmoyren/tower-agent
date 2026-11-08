@@ -6,8 +6,8 @@
 //!   暴露成 `tool.<name>` 能力。
 //! - `provider` feature 提供 Provider 能力适配；Provider 本身仍是普通 Static / Dynamic / JIT
 //!   插件，通过通用 [`PluginContext`] registration slot 注册 `ProviderPlugin`。
-//! - `wasmtime` feature 提供与具体解释器无关的 Wasmtime 组件沙箱、资源限制、
-//!   JIT 缓存和实例池。
+//! - `wasmtime` feature 再导出 `tower-agent-sandbox` 的 Wasmtime 组件沙箱、
+//!   资源限制、JIT 缓存和实例池。
 //! - `storage` feature 提供通用命名空间键值存储；配置 / 凭据 / 会话 / 历史 / 记忆
 //!   是建立在它之上的适配器，codemode / JIT 脚本在 `codemode::storage` 声明自己的
 //!   命名空间与记录类型。
@@ -29,7 +29,7 @@ pub mod provider;
 pub mod storage;
 pub mod tool;
 #[cfg(feature = "wasmtime")]
-pub mod wasmtime;
+pub use tower_agent_sandbox::wasm as wasmtime;
 
 #[cfg(all(feature = "provider", feature = "dynamic"))]
 pub use provider::DynamicProviderPlugin;

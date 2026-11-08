@@ -20,7 +20,8 @@ pub use tower_agent_plugin_providers as providers;
 pub use tower_agent_plugin_tools as tools;
 pub use tower_agent_provider as provider;
 pub use tower_agent_runtime as runtime;
-pub use tower_agent_vfs as vfs;
+pub use tower_agent_sandbox as sandbox;
+pub use tower_agent_sandbox as vfs;
 
 pub mod assembly;
 

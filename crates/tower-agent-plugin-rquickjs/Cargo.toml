@@ -13,6 +13,7 @@ semver = { workspace = true }
 tower-agent-core = { workspace = true }
 tower-agent-plugin-host = { workspace = true }
 tower-agent-plugin-sdk = { workspace = true, features = ["jit"] }
+tower-agent-sandbox = { workspace = true, features = ["wasmtime", "wasi"] }
 futures-core = { workspace = true }
 futures-util = { workspace = true }
 serde_json = { workspace = true }

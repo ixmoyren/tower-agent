@@ -33,7 +33,7 @@ tower-agent/                 （facade：re-export core + runtime + provider + t
   tower-agent-plugin/        通用插件宿主：注册表 / 生命周期 / HostApi / 权限 / 三类加载器 / extension slot
   tower-agent-plugin-host/   宿主能力中心：注册表 + 工具目录 + UI + exec + 权限 + Hook + 动态插件桥（CLI/axum 共用）
   tower-agent-plugin-sdk/    插件能力 SDK：Host/ABI；可选 Provider、storage、codemode、jit（JitRuntime/JitHost）、wasmtime
-  tower-agent-vfs/           工作区 VFS：OpenDAL 挂载、虚拟路径、能力查询与物化边界
+  tower-agent-sandbox/           沙箱与工作区：VFS（std::fs/OpenDAL）、WASI 文件系统、wasmtime 引擎/实例池
   tower-agent-plugin-rquickjs/ rquickjs 的 codemode + JIT 解释器实现
   tower-agent-plugin-monty/    monty/Python 的 codemode + JIT 解释器实现
   tower-agent-plugin-turso/  默认嵌入式存储插件
