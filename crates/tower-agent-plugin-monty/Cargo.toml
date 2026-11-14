@@ -15,12 +15,14 @@ tower-agent-runtime = { workspace = true }
 tower-agent-plugin-sdk = { workspace = true, features = ["jit"] }
 tower-agent-plugin-host = { workspace = true }
 tower-agent-sandbox = { workspace = true }
+tower-agent-vfs = { workspace = true }
 futures-util = { workspace = true }
 schemars = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+tracing = "0.1"
 tower = { workspace = true }
 wasmtime = { workspace = true }
 monty-types = "1.3.0"

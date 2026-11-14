@@ -107,7 +107,7 @@ impl VfsView for State {
     }
 }
 
-/// 以 [`crate::Workspace`] 为文件系统的 wasip2 命令沙箱。
+/// 以 [`tower_agent_vfs::Workspace`] 为文件系统的 wasip2 命令沙箱。
 pub struct VfsCommandSandbox {
     engine: Engine,
     component: Component,
@@ -183,7 +183,7 @@ impl VfsCommandSandbox {
     /// 已经通过 `Workspace` 落盘。
     pub async fn run(
         &self,
-        workspace: &crate::Workspace,
+        workspace: &tower_agent_vfs::Workspace,
         args: &[String],
         env: &[(String, String)],
         stdin: Vec<u8>,

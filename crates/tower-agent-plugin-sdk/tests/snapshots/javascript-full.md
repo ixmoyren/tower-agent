@@ -1,6 +1,6 @@
 # Tool description
 
-在 wasm 沙箱中执行JavaScript（rquickjs）codemode 脚本，用于组合已授权的命令、文件、宿主工具和扩展能力。已授权能力：exec, fs, tools, register_tools, hooks, commands, ui, state。只能使用提示中明确列出的接口。
+在 wasm 沙箱中执行JavaScript（rquickjs）codemode 脚本，用于组合已授权的命令、文件、宿主工具和扩展能力。已授权能力：exec, fs, vfs, tools, register_tools, hooks, commands, ui, state。只能使用提示中明确列出的接口。
 
 # Instructions
 
@@ -25,6 +25,9 @@
 
 ### fs
 - 文件操作只能访问上表挂载；写入范围由挂载模式决定。
+
+### vfs
+- `vfs.read/stat/read_dir` 访问工作区；`vfs.open_read/open_write` 提供分块流式读写；`vfs.temp_root` 提供自动清理的临时目录。
 
 ### tools
 - `tool_call(name, args)` 调用宿主工具；`tool_list()` 列出可用工具及其元数据。
@@ -55,6 +58,14 @@ return result.stdout;
 ### fs
 ```js
 const text = fs.readFile("/work/input.txt");
+```
+
+### vfs
+```js
+const handle = await vfs.open_read("/input.txt");
+let chunk;
+while ((chunk = await vfs.read_chunk(handle)) !== null) { /* ... */ }
+await vfs.close(handle);
 ```
 
 ### tools

@@ -264,7 +264,7 @@ pub fn metadata_to_stat(meta: &Metadata) -> types::DescriptorStat {
 
 /// Normalize an absolute VFS path (`.`/`..`, duplicate separators).
 fn normalize_path(path: &str) -> Result<String, ()> {
-    crate::VfsPath::parse(path)
+    tower_agent_vfs::VfsPath::parse(path)
         .map(|path| path.to_string())
         .map_err(|_| ())
 }

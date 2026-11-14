@@ -87,7 +87,7 @@ mod tests {
         manager_with_workspace(
             ui,
             registry,
-            tower_agent_sandbox::Workspace::local(std::env::current_dir().expect("cwd"))
+            tower_agent_vfs::Workspace::local(std::env::current_dir().expect("cwd"))
                 .expect("local workspace"),
         )
     }
@@ -95,7 +95,7 @@ mod tests {
     fn manager_with_workspace(
         ui: UiState,
         registry: PluginRegistry,
-        workspace: tower_agent_sandbox::Workspace,
+        workspace: tower_agent_vfs::Workspace,
     ) -> Arc<ModManager> {
         let host = tower_agent_plugin_host::Host::new(ui, registry);
         let services: Arc<dyn tower_agent_plugin_sdk::jit::JitHostServices> = host.clone();
@@ -1181,12 +1181,12 @@ def roundtrip(args):
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("note.txt"), "hello from mount").expect("write note");
 
-        let workspace = tower_agent_sandbox::Workspace::memory().expect("memory workspace");
+        let workspace = tower_agent_vfs::Workspace::memory().expect("memory workspace");
         workspace
             .mount_host(
                 dir.path(),
-                tower_agent_sandbox::VfsPath::parse("/ro").expect("vfs path"),
-                tower_agent_sandbox::MountMode::ReadOnly,
+                tower_agent_vfs::VfsPath::parse("/ro").expect("vfs path"),
+                tower_agent_vfs::MountMode::ReadOnly,
             )
             .expect("mount read-only");
         let manager = manager_with_workspace(UiState::new(), PluginRegistry::new(), workspace);

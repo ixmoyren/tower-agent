@@ -45,6 +45,7 @@ static WORKER: OnceLock<Mutex<Option<Worker>>> = OnceLock::new();
 struct Worker {
     requests: SyncSender<WorkerRequest>,
     thread: Option<JoinHandle<()>>,
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 enum WorkerRequest {
@@ -191,9 +192,21 @@ extern "C" fn shell_shutdown() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(mut worker) = slot.take() {
+        // 先取消正在执行的命令，再让 worker 退出；join 带超时，避免挂死线程
+        // 永久阻塞插件卸载。
+        worker.cancel.cancel();
         let _ = worker.requests.send(WorkerRequest::Shutdown);
         if let Some(thread) = worker.thread.take() {
-            let _ = thread.join();
+            let (done, wait) = mpsc::channel();
+            let joiner = thread::Builder::new()
+                .name("tower-agent-shell-join".to_owned())
+                .spawn(move || {
+                    let _ = thread.join();
+                    let _ = done.send(());
+                });
+            if joiner.is_err() || wait.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
+                eprintln!("shell worker did not stop within 2s; detaching thread");
+            }
         }
     }
 }
@@ -232,6 +245,8 @@ fn dispatch(call: AbiToolCall) -> Result<AbiToolResult, String> {
 fn spawn_worker() -> Result<Worker, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let (requests, receiver) = mpsc::sync_channel(1);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let worker_cancel = cancel.clone();
     let thread = thread::Builder::new()
         .name("tower-agent-shell-plugin".to_owned())
         .spawn(move || {
@@ -251,7 +266,7 @@ fn spawn_worker() -> Result<Worker, String> {
                 if let Some(root) = root {
                     shell.set_workspace_root(root);
                 }
-                let result = runtime.block_on(run_shell(&shell, call));
+                let result = runtime.block_on(run_shell(&shell, call, &worker_cancel));
                 let _ = reply.send(result);
             }
         })
@@ -259,10 +274,15 @@ fn spawn_worker() -> Result<Worker, String> {
     Ok(Worker {
         requests,
         thread: Some(thread),
+        cancel,
     })
 }
 
-async fn run_shell(shell: &ShellTool, call: AbiToolCall) -> AbiToolResult {
+async fn run_shell(
+    shell: &ShellTool,
+    call: AbiToolCall,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> AbiToolResult {
     let args = call.args.to_json();
     let arguments = match args {
         JsonValue::Object(map) => map.into(),
@@ -282,7 +302,7 @@ async fn run_shell(shell: &ShellTool, call: AbiToolCall) -> AbiToolResult {
             thought_signature: None,
             namespace: None,
         },
-        signal: None,
+        signal: Some(cancel.clone()),
     };
     let mut service = shell.clone();
     let mut stream = match service.call(request).await {
@@ -374,14 +394,15 @@ mod tests {
     async fn shell_session_persists_and_reports_exit_errors() {
         let dir = tempfile::tempdir().expect("temp dir");
         let shell = ShellTool::new(dir.path());
+        let cancel = tokio_util::sync::CancellationToken::new();
 
-        let result = run_shell(&shell, call("export GREETING=hi")).await;
+        let result = run_shell(&shell, call("export GREETING=hi"), &cancel).await;
         assert!(result.ok, "{}", result.content);
-        let result = run_shell(&shell, call("printf '%s\\n' \"$GREETING\"")).await;
+        let result = run_shell(&shell, call("printf '%s\\n' \"$GREETING\""), &cancel).await;
         assert!(result.ok, "{}", result.content);
         assert_eq!(result.content.trim(), "hi");
 
-        let result = run_shell(&shell, call("exit 7")).await;
+        let result = run_shell(&shell, call("exit 7"), &cancel).await;
         assert!(!result.ok);
         assert!(result.content.contains("Command exited with code 7"));
     }

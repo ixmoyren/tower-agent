@@ -40,7 +40,9 @@
 | `tower-agent-plugin-shell` | 动态 bashkit shell 工具，持久会话，内置 `WorkspaceFs` 把 bashkit 接到工作区 VFS | 纯 Rust 虚拟 shell，不启动宿主进程；外部工具链不可用 |
 | `tower-agent-plugin-monty` | Python 解释器（monty）插件，WASM 组件 + 宿主 OS 调用桥；codemode/JIT | OS 调用目前直连执行根宿主路径 |
 | `tower-agent-plugin-rquickjs` | JavaScript codemode + coreutils WASM 执行器；`fs.*` 限会话根 | preopen 带 `DirPerms/FilePerms` |
-| `tower-agent-sandbox` | 工作负载的沙箱边界：VFS（挂载表 / `StdFsBackend` / `OpenDalBackend` / 配额 / 审计 / 锁 / 执行根）、WASI 文件系统（`wasi` feature）、wasmtime 引擎与实例池（`wasmtime` feature） | **不是**租户/项目业务层；只提供文件、沙箱与执行原语 |
+| `tower-agent-vfs` | 工作区 VFS：挂载表 / `StdFsBackend` / `OpenDalBackend` / 配额 / 审计 / 锁 / 执行根 / materializer | **不是**租户/项目业务层；不依赖 sandbox/plugin |
+| `tower-agent-sandbox` | wasm 执行沙箱：WASI 文件系统（`wasi` feature）、wasmtime 引擎与实例池（`wasmtime` feature） | 依赖 `tower-agent-vfs`；不反向依赖 |
+| `tower-agent-storage` | 命名空间 KV 核心：`Storage`/`Namespace`、config/history/memory/provider/session 适配器、`StorageManager` | 不依赖 plugin；`StoragePlugin` 留在 SDK |
 | `tower-agent-tui` | 终端渲染与事件循环 | 只依赖 `plugin-ui`，不碰 agent 逻辑 |
 | `tower-agent-cli` | 本地应用装配：参数、会话、provider 栈、存储管理、动态插件、codemode、TUI 入口 | 本地单租户形态的参考实现 |
 | `tower-agent` | 门面 + `assembly::HostPlugins` 组装器（工具/Provider/codemode/JIT/执行根注入） | 服务器应复用 assembly，而不是重写组装 |

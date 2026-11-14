@@ -64,7 +64,8 @@ impl ConfigScope {
     ///
     /// 用户级是 `<root>.user`；项目级是 `<root>.project.<百分号编码的项目 id>`，
     /// 因此每个项目天然与其他项目隔离。
-    pub(crate) fn namespace(&self, root: &str) -> Namespace {
+    /// Map this scope to a namespace below `root`.
+    pub fn namespace(&self, root: &str) -> Namespace {
         let name = match self {
             Self::User => format!("{root}.user"),
             Self::Project(id) => format!("{root}.project.{}", encode_segment(id)),
@@ -73,7 +74,7 @@ impl ConfigScope {
     }
 
     /// 从命名空间反解作用域；不是该根命名空间下的作用域时返回 `None`。
-    pub(crate) fn from_namespace(root: &str, namespace: &Namespace) -> Option<Self> {
+    pub fn from_namespace(root: &str, namespace: &Namespace) -> Option<Self> {
         let rest = namespace.as_str().strip_prefix(root)?.strip_prefix('.')?;
         if rest == "user" {
             return Some(Self::User);

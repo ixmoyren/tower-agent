@@ -1,4 +1,4 @@
-//! 自定义 `wasi:filesystem` 实现：guest 的路径直接落到 [`crate::Workspace`]。
+//! 自定义 `wasi:filesystem` 实现：guest 的路径直接落到 [`tower_agent_vfs::Workspace`]。
 //!
 //! 这部分从 eryx-vfs 的设计移植并改为直接使用 `wasmtime` / `wasmtime-wasi`
 //! 的绑定（不再依赖 `eryx-vfs` crate）：保留 `wasi:filesystem` 的 descriptor、

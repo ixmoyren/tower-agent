@@ -4,10 +4,10 @@ use wasmtime::{StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 #[cfg(feature = "wasi")]
-use crate::{
-    Workspace,
-    wasi::{VfsCtx, VfsState, VfsView, WorkspaceStorage, vfs_ctx},
-};
+use tower_agent_vfs::Workspace;
+
+#[cfg(feature = "wasi")]
+use crate::wasi::{VfsCtx, VfsState, VfsView, WorkspaceStorage, vfs_ctx};
 
 /// 沙箱实例的宿主状态。
 ///

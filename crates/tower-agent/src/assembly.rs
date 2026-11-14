@@ -25,7 +25,7 @@ use tower_agent_plugin_sdk::ProviderPluginRegistration;
 #[cfg(feature = "jit")]
 use tower_agent_plugin_sdk::jit::ScriptRuntimeCatalog;
 use tower_agent_provider::{ProviderPlugin, ProviderRegistry};
-use tower_agent_sandbox::Workspace;
+use tower_agent_vfs::Workspace;
 
 #[cfg(feature = "codemode")]
 pub use tower_agent_plugin_sdk::codemode::{Mount, SessionRoot};
@@ -212,6 +212,7 @@ impl HostPlugins {
     /// 都由返回的 [`Host`] 统一持有；CLI / axum 共用它，解释器只是它的租户。
     pub fn host(mut self, ui: UiState) -> Result<Arc<Host>, PluginError> {
         let cwd = self.cwd.clone();
+        let workspace = self.workspace.clone();
         // 外部进程（shell / wasmtime）优先使用显式执行根（FUSE 挂载点），
         // 这样它们看到的是 VFS 视图而不是宿主根目录。
         let exec_root = self.exec_root.clone().unwrap_or_else(|| cwd.clone());
@@ -220,6 +221,16 @@ impl HostPlugins {
         let registry = self.registry();
         let host = Host::new(ui, registry);
         host.set_workspace_root(exec_root.clone());
+        // 动态插件默认只能只读访问整个工作区；写需宿主显式配置。
+        host.set_vfs_workspace(workspace, true);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let gc_host = std::sync::Arc::clone(&host);
+            handle.spawn(async move {
+                let _ = gc_host
+                    .gc_vfs_temps(std::time::Duration::from_secs(24 * 60 * 60))
+                    .await;
+            });
+        }
         #[cfg(feature = "rquickjs")]
         if let Some(setup) = codemode {
             let surface = tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(
@@ -280,7 +291,7 @@ impl HostPlugins {
         })?;
         let (providers, storage_backends) = inspected?;
         #[cfg(not(feature = "storage-turso"))]
-        let _ = storage_backends;
+        let _: () = storage_backends;
         Ok(HostAssembly {
             tools,
             providers,

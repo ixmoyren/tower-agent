@@ -452,6 +452,12 @@ impl StaticPlugin for McpPlugin {
         for tool in tools.iter() {
             context.register_tool(tool.clone());
         }
+        // 让 Host::shutdown_async 统一 await MCP server 关闭，而不是依赖每个宿主
+        // 单独把本插件注册到 ShutdownCoordinator。
+        let hook: Arc<dyn ShutdownHook> = Arc::new(McpServerShutdownHook {
+            servers: Arc::clone(&self.servers),
+        });
+        context.register_extension(hook);
         Ok(())
     }
 
@@ -465,6 +471,29 @@ impl StaticPlugin for McpPlugin {
             });
         }
         Ok(())
+    }
+}
+
+/// 供插件扩展点注册的 MCP server 关闭 Hook。
+struct McpServerShutdownHook {
+    servers: Arc<Vec<Arc<McpServerAdapter>>>,
+}
+
+impl ShutdownHook for McpServerShutdownHook {
+    fn shutdown(&self) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
+        let servers = Arc::clone(&self.servers);
+        Box::pin(async move {
+            let failures = shutdown_servers(&servers).await;
+            if failures.is_empty() {
+                Ok(())
+            } else {
+                Err(failures
+                    .into_iter()
+                    .map(|failure| format!("{}: {}", failure.server, failure.message))
+                    .collect::<Vec<_>>()
+                    .join("; "))
+            }
+        })
     }
 }
 

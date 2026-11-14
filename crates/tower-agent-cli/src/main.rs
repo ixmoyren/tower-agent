@@ -372,14 +372,6 @@ fn main() -> ExitCode {
         eprintln!("注册 CLI 停机 Hook 失败：{error}");
         return ExitCode::FAILURE;
     }
-    #[cfg(feature = "mcp")]
-    if let Some(plugin) = &mcp_plugin {
-        let hook = Arc::clone(plugin) as Arc<dyn tower_agent_runtime::ShutdownHook>;
-        if let Err(error) = shutdown.register_hook("mcp", hook) {
-            eprintln!("注册 MCP 停机 Hook 失败：{error}");
-            return ExitCode::FAILURE;
-        }
-    }
     session.set_codemode_engine(codemode_engine);
     if args.codemode {
         #[cfg(feature = "rquickjs")]
@@ -483,12 +475,12 @@ fn load_mcp_plugin(
 /// 但写回不会丢）。失败时返回 `None`，调用方回退到 `cwd`。
 fn prepare_execution_root(
     runtime: &tokio::runtime::Runtime,
-    workspace: &tower_agent_sandbox::Workspace,
-) -> Option<tower_agent_sandbox::ExecutionRoot> {
+    workspace: &tower_agent_vfs::Workspace,
+) -> Option<tower_agent_vfs::ExecutionRoot> {
     let root = workspace.execution_root().or_else(|_| {
         runtime.block_on(
             workspace
-                .materialize_execution_root(tower_agent_sandbox::MaterializeOptions::writable()),
+                .materialize_execution_root(tower_agent_vfs::MaterializeOptions::writable()),
         )
     });
     match root {
@@ -502,8 +494,8 @@ fn prepare_execution_root(
     }
 }
 
-fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_sandbox::Workspace, String> {
-    let workspace = tower_agent_sandbox::Workspace::local(cwd).map_err(|error| error.to_string())?;
+fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Workspace, String> {
+    let workspace = tower_agent_vfs::Workspace::local(cwd).map_err(|error| error.to_string())?;
     for spec in specs {
         let mount = tower_agent_plugin_sdk::codemode::Mount::parse(spec)?;
         let explicit_guest = spec.split(':').skip(1).any(|part| part.starts_with('/'));
@@ -523,12 +515,12 @@ fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_sandbox::
             cwd.join(&mount.host)
         };
         let mode = if mount.read_only {
-            tower_agent_sandbox::MountMode::ReadOnly
+            tower_agent_vfs::MountMode::ReadOnly
         } else {
-            tower_agent_sandbox::MountMode::ReadWrite
+            tower_agent_vfs::MountMode::ReadWrite
         };
         let virtual_path =
-            tower_agent_sandbox::VfsPath::parse(&guest).map_err(|error| error.to_string())?;
+            tower_agent_vfs::VfsPath::parse(&guest).map_err(|error| error.to_string())?;
         workspace
             .mount_host(host, virtual_path, mode)
             .map_err(|error| error.to_string())?;

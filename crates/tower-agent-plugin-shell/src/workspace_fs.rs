@@ -1,4 +1,4 @@
-//! `bashkit::FileSystem` 适配器：bashkit 直接读写 [`tower_agent_sandbox::Workspace`]。
+//! `bashkit::FileSystem` 适配器：bashkit 直接读写 [`tower_agent_vfs::Workspace`]。
 //!
 //! bashkit 的路径是 POSIX 绝对路径（工作区根 = `/`），所有操作都经过
 //! `Workspace`，因此挂载表、只读挂载、配额、审计、路径包含性自动生效。
@@ -15,7 +15,7 @@ use bashkit::{
 };
 use bashkit::Result as BashkitResult;
 
-use tower_agent_sandbox::{VfsError, VfsKind, VfsPath, Workspace};
+use tower_agent_vfs::{VfsError, VfsKind, VfsPath, Workspace};
 
 /// 用 [`Workspace`] 作为 bashkit 文件系统的适配器。
 #[derive(Debug, Clone)]

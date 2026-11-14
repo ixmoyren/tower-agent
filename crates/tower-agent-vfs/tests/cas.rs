@@ -2,13 +2,13 @@
 
 #![cfg(feature = "opendal")]
 
-use tower_agent_sandbox::{MountMode, VfsPath, WorkspaceBuilder, WorkspaceId};
+use tower_agent_vfs::{MountMode, VfsPath, WorkspaceBuilder, WorkspaceId};
 
-fn workspace() -> tower_agent_sandbox::Workspace {
+fn workspace() -> tower_agent_vfs::Workspace {
     WorkspaceBuilder::new(WorkspaceId::new("cas"))
         .mount(
             VfsPath::root(),
-            tower_agent_sandbox::memory_operator(),
+            tower_agent_vfs::memory_operator(),
             MountMode::ReadWrite,
         )
         .unwrap()

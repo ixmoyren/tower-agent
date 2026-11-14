@@ -283,6 +283,7 @@ mod tests {
             permissions: serde_json::json!({
                 "exec": false,
                 "fs": true,
+                "vfs": true,
                 "tools": true,
                 "register_tools": true,
                 "hooks": true,

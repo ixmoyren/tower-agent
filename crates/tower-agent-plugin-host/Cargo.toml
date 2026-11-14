@@ -14,6 +14,8 @@ tower-agent-runtime = { workspace = true }
 tower-agent-plugin = { workspace = true, features = ["dynamic"] }
 tower-agent-plugin-sdk = { workspace = true, features = ["jit"] }
 tower-agent-provider = { workspace = true }
+tower-agent-vfs = { workspace = true }
+base64 = "0.22"
 futures-util = { workspace = true }
 semver = { workspace = true }
 serde_json = { workspace = true }

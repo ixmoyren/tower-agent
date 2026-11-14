@@ -22,6 +22,15 @@ def exec(name, args, opts={}):
     return __codemode_exec(name, args, opts)
 ";
 
+/// 脚本执行期间的宿主计数守卫。
+struct ScriptActivity<'a>(&'a dyn MontyHost);
+
+impl Drop for ScriptActivity<'_> {
+    fn drop(&mut self) {
+        self.0.end_script();
+    }
+}
+
 /// 一个内嵌 wasm 沙箱的 monty 插件。
 pub struct MontyPlugin {
     manifest: PluginManifest,
@@ -133,6 +142,8 @@ impl MontyPlugin {
             .lifecycle
             .begin_call()
             .ok_or_else(|| message_error(&self.manifest.name, "plugin is not started"))?;
+        self.host.begin_script();
+        let _activity = ScriptActivity(self.host.as_ref());
         let mut sandbox = self
             .pool
             .acquire()

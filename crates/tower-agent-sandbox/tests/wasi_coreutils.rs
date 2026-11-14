@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use tower_agent_sandbox::{VfsPath, Workspace};
+use tower_agent_vfs::{VfsPath, Workspace};
 use tower_agent_sandbox::wasi::{CommandResult, VfsCommandSandbox, VfsSandboxOptions};
 
 const COREUTILS: &[u8] =
@@ -58,7 +58,7 @@ async fn coreutils_reads_and_writes_the_workspace_vfs() {
             .await
             .unwrap()
             .kind,
-        tower_agent_sandbox::VfsKind::Directory
+        tower_agent_vfs::VfsKind::Directory
     );
 
     let out = run(&sandbox, &workspace, &["cp", "/hello.txt", "/copy.txt"]).await;
@@ -73,7 +73,7 @@ async fn coreutils_reads_and_writes_the_workspace_vfs() {
     assert_eq!(out.code, 0, "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert!(matches!(
         workspace.stat(&VfsPath::parse("/copy.txt").unwrap()).await,
-        Err(tower_agent_sandbox::VfsError::NotFound(_))
+        Err(tower_agent_vfs::VfsError::NotFound(_))
     ));
 }
 

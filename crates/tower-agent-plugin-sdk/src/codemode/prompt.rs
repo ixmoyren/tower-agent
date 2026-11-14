@@ -248,6 +248,14 @@ impl PromptBuilder {
                     )
                     .expect("writing to String cannot fail");
                 }
+                Capability::Vfs => {
+                    writeln!(output, "### vfs").expect("writing to String cannot fail");
+                    writeln!(
+                        output,
+                        "- `vfs.read/stat/read_dir` 访问工作区；`vfs.open_read/open_write` 提供分块流式读写；`vfs.temp_root` 提供自动清理的临时目录。"
+                    )
+                    .expect("writing to String cannot fail");
+                }
                 Capability::Fs => {
                     writeln!(output, "### fs").expect("writing to String cannot fail");
                     writeln!(
@@ -340,6 +348,20 @@ impl PromptBuilder {
                     writeln!(
                         output,
                         "```python\nfrom pathlib import Path\ntext = Path(\"/work/input.txt\").read_text()\n```"
+                    )
+                    .expect("writing to String cannot fail");
+                }
+                (ScriptLanguage::JavaScript, Capability::Vfs) => {
+                    writeln!(
+                        output,
+                        "```js\nconst handle = await vfs.open_read(\"/input.txt\");\nlet chunk;\nwhile ((chunk = await vfs.read_chunk(handle)) !== null) {{ /* ... */ }}\nawait vfs.close(handle);\n```"
+                    )
+                    .expect("writing to String cannot fail");
+                }
+                (ScriptLanguage::Monty, Capability::Vfs) => {
+                    writeln!(
+                        output,
+                        "```python\nhandle = vfs.open_read(\"/input.txt\")\nwhile (chunk := vfs.read_chunk(handle)) is not None:\n    pass\nvfs.close(handle)\n```"
                     )
                     .expect("writing to String cannot fail");
                 }

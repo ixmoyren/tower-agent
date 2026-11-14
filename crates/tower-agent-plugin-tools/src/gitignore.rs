@@ -5,7 +5,7 @@
 //! 规则优先。
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use tower_agent_sandbox::{VfsKind, VfsPath, Workspace};
+use tower_agent_vfs::{VfsKind, VfsPath, Workspace};
 
 pub(crate) struct VfsIgnores {
     rules: Vec<(VfsPath, Gitignore)>,
@@ -55,7 +55,7 @@ impl VfsIgnores {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tower_agent_sandbox::WriteOptions;
+    use tower_agent_vfs::WriteOptions;
 
     #[tokio::test]
     async fn memory_gitignore_filters_ignored_paths() {

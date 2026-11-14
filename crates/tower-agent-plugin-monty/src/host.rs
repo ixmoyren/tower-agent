@@ -23,6 +23,12 @@ pub trait MontyHost: Send + Sync + 'static {
     /// 派发一次宿主调用。
     fn dispatch(&self, call: HostCall) -> BoxFuture<'static, Result<Value, String>>;
 
+    /// 脚本开始执行（用于停机时等待在途脚本）。
+    fn begin_script(&self) {}
+
+    /// 脚本结束执行。
+    fn end_script(&self) {}
+
     /// 服务一次沙箱 OS 调用（文件系统等）。`call_json` 是序列化的 `OsFunctionCall`，
     /// 返回值是 `wire` 模块定义的三种结果之一。默认不处理。
     fn handle_os_call(&self, call_json: String) -> BoxFuture<'static, String> {

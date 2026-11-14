@@ -24,7 +24,7 @@ use tower_agent_plugin_sdk::jit::{
     HostCall, JitHostServices, JitScriptOptions, JitSummary, JitWriteOptions, ShadowedTool,
 };
 use tower_agent_plugin_sdk::jit_host::JitHost;
-use tower_agent_sandbox::{ExecutionRoot, Workspace};
+use tower_agent_vfs::{ExecutionRoot, Workspace};
 
 /// monty `/work` 执行根的来源。
 #[derive(Debug, Clone)]
@@ -124,6 +124,8 @@ pub struct ModManager {
     execution_root: Mutex<Option<ExecutionRoot>>,
     /// 文件系统覆盖：`set_root` 用本地 Workspace；`None` 表示用主工作区。
     fs_workspace: Mutex<Option<Workspace>>,
+    active_scripts: Mutex<usize>,
+    active_scripts_cv: std::sync::Condvar,
 }
 
 impl std::fmt::Debug for ModManager {
@@ -204,6 +206,8 @@ impl ModManager {
             self_weak: OnceLock::new(),
             execution_root: Mutex::new(None),
             fs_workspace: Mutex::new(None),
+            active_scripts: Mutex::new(0),
+            active_scripts_cv: std::sync::Condvar::new(),
         });
         let _ = manager.self_weak.set(Arc::downgrade(&manager));
         manager
@@ -307,7 +311,7 @@ impl ModManager {
             Ok(root) => root,
             Err(_) => self
                 .workspace
-                .materialize_execution_root(tower_agent_sandbox::MaterializeOptions::writable())
+                .materialize_execution_root(tower_agent_vfs::MaterializeOptions::writable())
                 .await
                 .map_err(|error| PluginError::Load {
                     plugin: "workspace".to_owned(),
@@ -330,7 +334,7 @@ impl ModManager {
     /// 执行根不是物化副本（`Direct`/`Materialized`）时返回 `Ok(None)`。
     pub async fn flush_materialized_workspace(
         &self,
-    ) -> Result<Option<tower_agent_sandbox::MaterializeReport>, PluginError> {
+    ) -> Result<Option<tower_agent_vfs::MaterializeReport>, PluginError> {
         // 先取出克隆再释放锁：`MaterializedWorkspace` 是 cheap clone，
         // 避免把 `MutexGuard` 带过 await 点。
         let materialized = {
@@ -582,6 +586,22 @@ impl ModManager {
         if self.closed.swap(true, Ordering::SeqCst) {
             return Vec::new();
         }
+        // 等待在途脚本结束；shutdown 是同步接口，给一个有限等待，避免 Hook 永久卡住。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut active = self.active_scripts.lock().expect("active scripts poisoned");
+        while *active > 0 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                tracing::warn!(active = *active, "monty shutdown: scripts still running");
+                break;
+            }
+            let (guard, _) = self
+                .active_scripts_cv
+                .wait_timeout(active, deadline - now)
+                .expect("active scripts poisoned");
+            active = guard;
+        }
+        drop(active);
         let names = self
             .mods
             .lock()
@@ -956,6 +976,26 @@ impl ScriptHookHandler for MontyScriptHook {
 }
 
 impl MontyHost for ModHostAdapter {
+    fn begin_script(&self) {
+        if let Some(manager) = self.manager.upgrade() {
+            *manager
+                .active_scripts
+                .lock()
+                .expect("active scripts poisoned") += 1;
+        }
+    }
+
+    fn end_script(&self) {
+        if let Some(manager) = self.manager.upgrade() {
+            let mut active = manager
+                .active_scripts
+                .lock()
+                .expect("active scripts poisoned");
+            *active = active.saturating_sub(1);
+            manager.active_scripts_cv.notify_all();
+        }
+    }
+
     fn dispatch(&self, call: HostCall) -> BoxFuture<'static, Result<Value, String>> {
         let manager = self.manager.upgrade();
         let plugin = self.plugin.clone();
@@ -1014,7 +1054,7 @@ mod workspace_mount_tests {
 
     use tower_agent_plugin_sdk::PluginRegistry;
     use tower_agent_plugin_sdk::jit::JitHostServices;
-    use tower_agent_sandbox::{VfsPath, Workspace};
+    use tower_agent_vfs::{VfsPath, Workspace};
 
     use super::{ModManager, WorkspaceMount};
 

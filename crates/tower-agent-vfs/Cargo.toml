@@ -1,0 +1,31 @@
+[package]
+name = "tower-agent-vfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Workspace virtual filesystem for tower-agent: paths, mounts, backends, quota, audit and locks."
+publish = false
+
+[features]
+default = ["opendal"]
+# OpenDAL 后端（Memory / S3 等）；只要本地 std::fs 后端时可以关掉。
+opendal = ["dep:opendal"]
+
+[dependencies]
+async-trait = "0.1"
+futures-util = { workspace = true }
+opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"], optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = "0.1"
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "process"] }
+
+[dev-dependencies]
+libc = "0.2"
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

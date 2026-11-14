@@ -25,7 +25,7 @@ use tower_agent_plugin::{PermissionPolicy, StaticPlugin};
 #[cfg(feature = "monty")]
 use tower_agent_plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
 use tower_agent_plugin_sdk::storage::{ConfigScope, ProviderCredential};
-use tower_agent_sandbox::Workspace;
+use tower_agent_vfs::Workspace;
 
 use crate::store::CliStore;
 use tower_agent_provider::{
@@ -86,7 +86,7 @@ impl ShutdownHook for SessionShutdownHook {
             let Some(session) = session else {
                 return Ok(());
             };
-            let mut errors = session.shutdown_plugins();
+            let mut errors = session.shutdown_plugins_async().await;
             if let Some(store) = &session.store
                 && let Err(error) = store.flush().await
             {
@@ -511,6 +511,29 @@ impl Session {
         Arc::new(SessionShutdownHook {
             session: Arc::downgrade(self),
         })
+    }
+
+    /// 停止 JIT/动态插件（异步版本：等待 VFS 句柄与 temp 清理）。
+    pub async fn shutdown_plugins_async(&self) -> Vec<String> {
+        self.abort();
+        self.control.set_tools(Vec::new());
+        let mut errors = Vec::new();
+        #[cfg(feature = "monty")]
+        if let Some(jit) = &self.jit {
+            errors.extend(
+                jit.shutdown()
+                    .into_iter()
+                    .map(|failure| format!("plugin `{}`: {}", failure.plugin, failure.message)),
+            );
+        }
+        errors.extend(
+            self.host
+                .shutdown_async()
+                .await
+                .into_iter()
+                .map(|failure| format!("plugin `{}`: {}", failure.plugin, failure.message)),
+        );
+        errors
     }
 
     /// 停止 JIT/动态插件并返回错误说明。

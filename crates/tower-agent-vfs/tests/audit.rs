@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use tower_agent_sandbox::{
+use tower_agent_vfs::{
     MountMode, VfsAuditEvent, VfsPath, WorkspaceBuilder, WorkspaceId,
 };
 
@@ -15,7 +15,7 @@ async fn mutations_are_audited_including_rejected_attempts() {
     let workspace = WorkspaceBuilder::new(WorkspaceId::new("audit"))
         .mount(
             VfsPath::root(),
-            tower_agent_sandbox::memory_operator(),
+            tower_agent_vfs::memory_operator(),
             MountMode::ReadWrite,
         )
         .unwrap()
@@ -61,7 +61,7 @@ async fn workspaces_without_audit_sink_still_work() {
     let workspace = WorkspaceBuilder::new(WorkspaceId::new("no-audit"))
         .mount(
             VfsPath::root(),
-            tower_agent_sandbox::memory_operator(),
+            tower_agent_vfs::memory_operator(),
             MountMode::ReadWrite,
         )
         .unwrap()

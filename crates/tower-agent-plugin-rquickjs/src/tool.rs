@@ -273,8 +273,12 @@ impl CodemodeTool {
                 (dir, None)
             }
         };
-        let mut options = CodemodeOptions::embedded(root)
-            .mount(crate::Mount::read_only(workspace.as_ref(), "/work"));
+        let mut options = CodemodeOptions::embedded(root);
+        // 调用方显式给的 `/work` 挂载优先；没有时才补默认的工作区只读挂载，
+        // 避免同一 guest 路径重复挂载。
+        if !mounts.iter().any(|mount| mount.guest == "/work") {
+            options = options.mount(crate::Mount::read_only(workspace.as_ref(), "/work"));
+        }
         options.mounts.extend(mounts.iter().cloned());
         let mut tool = Self::with_permissions(options, host, permissions)?;
         tool.session = temp;

@@ -1,6 +1,6 @@
 //! 后端选择：本地默认原生 `std::fs`，OpenDAL 是可选 feature。
 
-use tower_agent_sandbox::Workspace;
+use tower_agent_vfs::Workspace;
 
 #[tokio::test]
 async fn local_workspace_uses_the_native_backend() {
@@ -17,9 +17,9 @@ async fn local_workspace_uses_the_native_backend() {
         .write_with(
             &file,
             b"atomic",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 atomic: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -40,16 +40,16 @@ async fn local_workspace_works_without_the_opendal_feature() {
         .write_with(
             &workspace.resolve("d/a.txt").unwrap(),
             b"x",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 create_parent: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
         .unwrap();
     assert_eq!(
         workspace
-            .list(&tower_agent_sandbox::VfsPath::parse("/d").unwrap(), false)
+            .list(&tower_agent_vfs::VfsPath::parse("/d").unwrap(), false)
             .await
             .unwrap()
             .len(),
@@ -77,14 +77,14 @@ async fn native_backend_uses_a_weak_etag_for_conditional_writes() {
             .write_with(
                 &file,
                 b"three",
-                tower_agent_sandbox::WriteOptions {
+                tower_agent_vfs::WriteOptions {
                     if_match: Some(stale),
                     atomic: true,
-                    ..tower_agent_sandbox::WriteOptions::default()
+                    ..tower_agent_vfs::WriteOptions::default()
                 },
             )
             .await,
-        Err(tower_agent_sandbox::VfsError::ConditionNotMatch(_))
+        Err(tower_agent_vfs::VfsError::ConditionNotMatch(_))
     ));
     assert_eq!(workspace.read(&file).await.unwrap(), b"two!");
 
@@ -94,10 +94,10 @@ async fn native_backend_uses_a_weak_etag_for_conditional_writes() {
         .write_with(
             &file,
             b"three",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 if_match: Some(fresh),
                 atomic: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -121,7 +121,7 @@ async fn native_backend_uses_a_weak_etag_for_conditional_writes() {
 async fn cross_process_lock_blocks_a_second_holder() {
     use std::time::Duration;
 
-    use tower_agent_sandbox::{Backend as _, StdFsBackend};
+    use tower_agent_vfs::{Backend as _, StdFsBackend};
 
     let dir = tempfile::tempdir().unwrap();
     let backend = StdFsBackend::new(dir.path());
@@ -137,7 +137,7 @@ async fn cross_process_lock_blocks_a_second_holder() {
         .cross_process_lock("a.txt", Duration::from_millis(100))
         .await;
     assert!(
-        matches!(second, Err(tower_agent_sandbox::VfsError::LockTimeout(_))),
+        matches!(second, Err(tower_agent_vfs::VfsError::LockTimeout(_))),
         "second holder must time out: {second:?}"
     );
 
@@ -186,9 +186,9 @@ async fn symlink_and_read_link_use_relative_targets() {
         .write_with(
             &workspace.resolve("d/file.txt").unwrap(),
             b"content",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 create_parent: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -214,8 +214,8 @@ async fn symlink_rejects_self_and_cross_mount_targets() {
     workspace
         .mount_host(
             extra.path(),
-            tower_agent_sandbox::VfsPath::parse("/m").unwrap(),
-            tower_agent_sandbox::MountMode::ReadWrite,
+            tower_agent_vfs::VfsPath::parse("/m").unwrap(),
+            tower_agent_vfs::MountMode::ReadWrite,
         )
         .unwrap();
 
@@ -223,7 +223,7 @@ async fn symlink_rejects_self_and_cross_mount_targets() {
     assert!(workspace.symlink(&link, &link).await.is_err());
     assert!(workspace
         .symlink(
-            &tower_agent_sandbox::VfsPath::parse("/m/x").unwrap(),
+            &tower_agent_vfs::VfsPath::parse("/m/x").unwrap(),
             &link,
         )
         .await

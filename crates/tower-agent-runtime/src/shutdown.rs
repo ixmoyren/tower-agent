@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{future::BoxFuture, future::join_all};
+use futures_util::future::BoxFuture;
 use tokio::sync::{Mutex, Notify};
 use tokio_util::sync::CancellationToken;
 use tower_agent_core::AgentError;
@@ -114,6 +114,8 @@ impl Phase {
 
 struct HookEntry {
     name: String,
+    /// 越小越先执行；同序按注册顺序。
+    order: i64,
     hook: Arc<dyn ShutdownHook>,
 }
 
@@ -201,6 +203,7 @@ impl ShutdownCoordinator {
         *phase = Phase::Draining;
         drop(phase);
         self.inner.start_signal.cancel();
+        tracing::info!(inflight = self.inflight(), "shutdown: draining started");
         true
     }
 
@@ -220,6 +223,7 @@ impl ShutdownCoordinator {
             return false;
         }
         self.inner.force_signal.cancel();
+        tracing::warn!(inflight = self.inflight(), "shutdown: forced cancellation");
         true
     }
 
@@ -271,6 +275,19 @@ impl ShutdownCoordinator {
         name: impl Into<String>,
         hook: Arc<dyn ShutdownHook>,
     ) -> Result<(), AgentError> {
+        self.register_hook_ordered(name, 0, hook)
+    }
+
+    /// 按 `order` 顺序注册资源关闭 Hook；数值越小越先执行，同序按注册顺序。
+    ///
+    /// Hook 在排空后**顺序**执行（每个 hook 仍有独立超时），因此不同资源可以
+    /// 表达依赖顺序（例如先停插件、再 flush 存储）。
+    pub fn register_hook_ordered(
+        &self,
+        name: impl Into<String>,
+        order: i64,
+        hook: Arc<dyn ShutdownHook>,
+    ) -> Result<(), AgentError> {
         let phase = self.inner.phase.lock().expect("shutdown phase poisoned");
         if !matches!(*phase, Phase::Running) {
             return Err(AgentError::ShuttingDown);
@@ -281,6 +298,7 @@ impl ShutdownCoordinator {
             .expect("shutdown hooks poisoned")
             .push(HookEntry {
                 name: name.into(),
+                order,
                 hook,
             });
         Ok(())
@@ -318,28 +336,33 @@ impl ShutdownCoordinator {
         }
         let drain_duration = drain_started.elapsed();
 
-        let hooks = self
+        let mut hooks = self
             .inner
             .hooks
             .lock()
             .expect("shutdown hooks poisoned")
             .drain(..)
             .collect::<Vec<_>>();
-        // 每个 Hook 单独计时：一个挂死的 Hook 只会记录自己的超时，不会吞掉其他
-        // Hook 的预算（此前是整个 `join_all` 共用一个超时）。
-        let hook_futures = hooks.into_iter().map(|entry| async move {
+        hooks.sort_by_key(|entry| entry.order);
+        // 顺序执行以表达依赖；每个 Hook 仍有独立超时，一个挂死的 Hook 不会
+        // 吞掉后续 Hook 的全部预算（但会贡献自己的 timeout）。
+        let hooks_started = Instant::now();
+        let mut hook_errors = Vec::new();
+        for entry in hooks {
             let name = entry.name;
             match tokio::time::timeout(options.hook_timeout, entry.hook.shutdown()).await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(format!("shutdown hook `{name}` failed: {error}")),
-                Err(_) => Some(format!(
-                    "shutdown hook `{name}` timed out after {} ms",
-                    options.hook_timeout.as_millis()
-                )),
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    hook_errors.push(format!("shutdown hook `{name}` failed: {error}"));
+                }
+                Err(_) => {
+                    hook_errors.push(format!(
+                        "shutdown hook `{name}` timed out after {} ms",
+                        options.hook_timeout.as_millis()
+                    ));
+                }
             }
-        });
-        let hooks_started = Instant::now();
-        let hook_errors = join_all(hook_futures).await.into_iter().flatten().collect();
+        }
         let hooks_duration = hooks_started.elapsed();
 
         let remaining_operations = self.inflight();
@@ -351,6 +374,15 @@ impl ShutdownCoordinator {
             drain_duration,
             hooks_duration,
         };
+        tracing::info!(
+            drained = report.drained,
+            forced = report.forced,
+            remaining = report.remaining_operations,
+            drain_ms = report.drain_duration.as_millis(),
+            hooks_ms = report.hooks_duration.as_millis(),
+            hook_errors = report.hook_errors.len(),
+            "shutdown: completed"
+        );
         *self.inner.phase.lock().expect("shutdown phase poisoned") = Phase::Stopped(report.clone());
         self.inner.stopped.notify_waiters();
         report
@@ -507,6 +539,33 @@ mod tests {
             .await;
         assert!(report.forced);
         assert!(report.drained, "nothing was in flight");
+    }
+
+    #[tokio::test]
+    async fn hooks_run_in_order() {
+        struct Ordered(&'static str, Arc<StdMutex<Vec<&'static str>>>);
+
+        impl ShutdownHook for Ordered {
+            fn shutdown(&self) -> BoxFuture<'static, Result<(), String>> {
+                let label = self.0;
+                let log = Arc::clone(&self.1);
+                Box::pin(async move {
+                    log.lock().unwrap().push(label);
+                    Ok(())
+                })
+            }
+        }
+
+        let coordinator = ShutdownCoordinator::new();
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        coordinator
+            .register_hook_ordered("b", 20, Arc::new(Ordered("b", Arc::clone(&log))))
+            .unwrap();
+        coordinator
+            .register_hook_ordered("a", 10, Arc::new(Ordered("a", Arc::clone(&log))))
+            .unwrap();
+        coordinator.shutdown().await;
+        assert_eq!(*log.lock().unwrap(), vec!["a", "b"]);
     }
 
     #[tokio::test]

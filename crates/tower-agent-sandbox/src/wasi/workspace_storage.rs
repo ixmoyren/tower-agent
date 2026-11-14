@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use super::error::{VfsError as WasiError, VfsResult};
 use super::storage::{DirEntry, Metadata, VfsStorage};
-use crate::{VfsError, VfsKind, VfsPath, Workspace};
+use tower_agent_vfs::{VfsError, VfsKind, VfsPath, Workspace};
 
 /// 用 [`Workspace`] 作为 WASI 文件系统的存储后端。
 #[derive(Debug, Clone)]

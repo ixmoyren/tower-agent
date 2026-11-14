@@ -2,15 +2,15 @@
 
 #![cfg(feature = "opendal")]
 
-use tower_agent_sandbox::{
+use tower_agent_vfs::{
     ExecutionRoot, MaterializeOptions, MountMode, VfsPath, WorkspaceBuilder, WorkspaceId,
 };
 
-fn workspace() -> tower_agent_sandbox::Workspace {
+fn workspace() -> tower_agent_vfs::Workspace {
     WorkspaceBuilder::new(WorkspaceId::new("materialize"))
         .mount(
             VfsPath::root(),
-            tower_agent_sandbox::memory_operator(),
+            tower_agent_vfs::memory_operator(),
             MountMode::ReadWrite,
         )
         .unwrap()
@@ -131,7 +131,7 @@ async fn materialized_execution_root_exposes_the_copy() {
 #[tokio::test]
 async fn local_workspace_stays_direct() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace = tower_agent_sandbox::Workspace::local(dir.path()).unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(dir.path()).unwrap();
     let root = workspace
         .materialize_execution_root(MaterializeOptions::writable())
         .await
@@ -142,7 +142,7 @@ async fn local_workspace_stays_direct() {
 #[tokio::test]
 async fn flush_back_creates_missing_parent_directories() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace = tower_agent_sandbox::Workspace::local(dir.path()).unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(dir.path()).unwrap();
     workspace
         .write(&workspace.resolve("seed.txt").unwrap(), b"seed")
         .await

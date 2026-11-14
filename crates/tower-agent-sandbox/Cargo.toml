@@ -3,12 +3,10 @@ name = "tower-agent-sandbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Sandbox for tower-agent: workspace VFS, WASI filesystem and wasmtime isolation."
+description = "Sandbox for tower-agent: WASI filesystem and wasmtime isolation over tower-agent-vfs."
 
 [features]
-default = ["opendal"]
-# OpenDAL 后端（Memory / S3 等）；只要本地 std::fs 后端时可以关掉。
-opendal = ["dep:opendal"]
+default = []
 # wasmtime 通用沙箱（引擎、实例池、WASI 宿主状态）。
 wasmtime = ["dep:wasmtime", "dep:wasmtime-wasi"]
 # 把 Workspace 作为 wasi:filesystem 提供给 wasmtime guest（本地实现，无外部 VFS 依赖）。
@@ -16,24 +14,18 @@ wasi = ["wasmtime", "dep:bitflags", "dep:wasmtime-wasi-io", "dep:bytes"]
 
 [dependencies]
 async-trait = "0.1"
+bitflags = { version = "2", optional = true }
+bytes = { version = "1", optional = true }
 dirs = { workspace = true }
-futures-util = { workspace = true }
-opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"], optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = "0.1"
+tower-agent-vfs = { workspace = true }
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
-bitflags = { version = "2", optional = true }
 wasmtime-wasi-io = { version = "50", optional = true }
-bytes = { version = "1", optional = true }
-
-[target.'cfg(not(windows))'.dependencies]
-libc = "0.2"
-rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
-libc = "0.2"
 tempfile = { workspace = true }
 
 [lints]

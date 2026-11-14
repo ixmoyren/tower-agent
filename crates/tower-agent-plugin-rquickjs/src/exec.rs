@@ -20,7 +20,7 @@ use std::{
 };
 
 use tower_agent_sandbox::wasi::{VfsCommandSandbox, VfsSandboxOptions};
-use tower_agent_sandbox::{MountMode, VfsPath, Workspace};
+use tower_agent_vfs::{MountMode, VfsPath, Workspace};
 use tower_agent_sandbox::wasm::SandboxOptions;
 
 use crate::{

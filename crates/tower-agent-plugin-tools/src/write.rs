@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, ToolCallRequest, ToolResultStream};
-use tower_agent_sandbox::{Workspace, WriteOptions};
+use tower_agent_vfs::{Workspace, WriteOptions};
 
 use super::{
     layer::ToolNotFound,

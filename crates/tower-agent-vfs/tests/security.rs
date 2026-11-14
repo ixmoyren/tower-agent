@@ -2,7 +2,7 @@
 
 #![cfg(feature = "opendal")]
 
-use tower_agent_sandbox::{MountMode, VfsError, VfsPath, Workspace, WriteOptions};
+use tower_agent_vfs::{MountMode, VfsError, VfsPath, Workspace, WriteOptions};
 
 fn options(create_parent: bool) -> WriteOptions {
     WriteOptions {
@@ -195,9 +195,9 @@ async fn overwrite_false_refuses_existing_file() {
         .write_with(
             &file,
             b"two",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 overwrite: false,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -214,9 +214,9 @@ async fn overwrite_false_creates_missing_file() {
         .write_with(
             &file,
             b"body",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 overwrite: false,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -239,15 +239,15 @@ async fn last_modified_is_typed_timestamp() {
 #[tokio::test]
 async fn quota_counts_usage_and_reclaims_on_delete() {
     let workspace = {
-        let operator = tower_agent_sandbox::memory_operator();
-        tower_agent_sandbox::WorkspaceBuilder::new(tower_agent_sandbox::WorkspaceId::new("quota"))
+        let operator = tower_agent_vfs::memory_operator();
+        tower_agent_vfs::WorkspaceBuilder::new(tower_agent_vfs::WorkspaceId::new("quota"))
             .mount(
-                tower_agent_sandbox::VfsPath::root(),
+                tower_agent_vfs::VfsPath::root(),
                 operator,
-                tower_agent_sandbox::MountMode::ReadWrite,
+                tower_agent_vfs::MountMode::ReadWrite,
             )
             .unwrap()
-            .quota(tower_agent_sandbox::WorkspaceQuota {
+            .quota(tower_agent_vfs::WorkspaceQuota {
                 max_write_bytes: None,
                 max_total_bytes: Some(10),
             })
@@ -259,7 +259,7 @@ async fn quota_counts_usage_and_reclaims_on_delete() {
     assert_eq!(workspace.used_bytes(), 10);
     assert!(matches!(
         workspace.write(&workspace.resolve("b.txt").unwrap(), b"x").await,
-        Err(tower_agent_sandbox::VfsError::QuotaExceeded)
+        Err(tower_agent_vfs::VfsError::QuotaExceeded)
     ));
     // 覆盖成更短的内容应按净增量回收配额。
     workspace.write(&file, b"012").await.unwrap();
@@ -273,16 +273,16 @@ async fn quota_counts_usage_and_reclaims_on_delete() {
 #[tokio::test]
 async fn atomic_write_lands_in_workspace_without_temp_leftovers() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace = tower_agent_sandbox::Workspace::local(dir.path()).unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(dir.path()).unwrap();
     let file = workspace.resolve("nested/a.txt").unwrap();
     workspace
         .write_with(
             &file,
             b"payload",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 create_parent: true,
                 atomic: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -303,22 +303,22 @@ async fn atomic_write_lands_in_workspace_without_temp_leftovers() {
 #[tokio::test]
 async fn atomic_write_directory_is_hidden_from_namespace() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace = tower_agent_sandbox::Workspace::local(dir.path()).unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(dir.path()).unwrap();
     let file = workspace.resolve("a.txt").unwrap();
     workspace
         .write_with(
             &file,
             b"x",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 atomic: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
         .unwrap();
 
     let names: Vec<String> = workspace
-        .list(&tower_agent_sandbox::VfsPath::root(), false)
+        .list(&tower_agent_vfs::VfsPath::root(), false)
         .await
         .unwrap()
         .into_iter()
@@ -329,14 +329,14 @@ async fn atomic_write_directory_is_hidden_from_namespace() {
         workspace
             .stat(&workspace.resolve(".tower-agent-atomic").unwrap())
             .await,
-        Err(tower_agent_sandbox::VfsError::NotFound(_))
+        Err(tower_agent_vfs::VfsError::NotFound(_))
     ));
 }
 
 #[tokio::test]
 async fn capabilities_distinguish_logical_and_native_operations() {
-    let workspace = tower_agent_sandbox::Workspace::memory().unwrap();
-    let caps = workspace.capabilities_at(&tower_agent_sandbox::VfsPath::root()).unwrap();
+    let workspace = tower_agent_vfs::Workspace::memory().unwrap();
+    let caps = workspace.capabilities_at(&tower_agent_vfs::VfsPath::root()).unwrap();
     // Memory 后端没有原生 rename/copy，但逻辑能力仍然可用。
     assert!(caps.rename, "logical rename must be available");
     assert!(caps.copy, "logical copy must be available");
@@ -347,15 +347,15 @@ async fn capabilities_distinguish_logical_and_native_operations() {
 #[tokio::test]
 async fn invalid_write_options_do_not_leak_quota() {
     let workspace = {
-        let operator = tower_agent_sandbox::memory_operator();
-        tower_agent_sandbox::WorkspaceBuilder::new(tower_agent_sandbox::WorkspaceId::new("quota-leak"))
+        let operator = tower_agent_vfs::memory_operator();
+        tower_agent_vfs::WorkspaceBuilder::new(tower_agent_vfs::WorkspaceId::new("quota-leak"))
             .mount(
-                tower_agent_sandbox::VfsPath::root(),
+                tower_agent_vfs::VfsPath::root(),
                 operator,
-                tower_agent_sandbox::MountMode::ReadWrite,
+                tower_agent_vfs::MountMode::ReadWrite,
             )
             .unwrap()
-            .quota(tower_agent_sandbox::WorkspaceQuota {
+            .quota(tower_agent_vfs::WorkspaceQuota {
                 max_write_bytes: None,
                 max_total_bytes: Some(10),
             })
@@ -370,10 +370,10 @@ async fn invalid_write_options_do_not_leak_quota() {
         .write_with(
             &file,
             b"abcde",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 overwrite: false,
                 if_match: Some("stale".to_owned()),
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -383,12 +383,12 @@ async fn invalid_write_options_do_not_leak_quota() {
 
 #[tokio::test]
 async fn listing_a_file_reports_not_a_directory() {
-    let workspace = tower_agent_sandbox::Workspace::memory().unwrap();
+    let workspace = tower_agent_vfs::Workspace::memory().unwrap();
     let file = workspace.resolve("f.txt").unwrap();
     workspace.write(&file, b"x").await.unwrap();
     assert!(matches!(
         workspace.list(&file, false).await,
-        Err(tower_agent_sandbox::VfsError::NotADirectory(_))
+        Err(tower_agent_vfs::VfsError::NotADirectory(_))
     ));
 }
 
@@ -397,39 +397,39 @@ async fn removing_a_directory_that_contains_a_mount_is_rejected() {
     let root = tempfile::tempdir().unwrap();
     let extra = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("a.txt"), b"root").unwrap();
-    let workspace = tower_agent_sandbox::Workspace::local(root.path()).unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(root.path()).unwrap();
     workspace
         .mount_host(
             extra.path(),
-            tower_agent_sandbox::VfsPath::parse("/a/b").unwrap(),
-            tower_agent_sandbox::MountMode::ReadWrite,
+            tower_agent_vfs::VfsPath::parse("/a/b").unwrap(),
+            tower_agent_vfs::MountMode::ReadWrite,
         )
         .unwrap();
 
     assert!(matches!(
         workspace
-            .remove(&tower_agent_sandbox::VfsPath::parse("/a").unwrap(), true)
+            .remove(&tower_agent_vfs::VfsPath::parse("/a").unwrap(), true)
             .await,
-        Err(tower_agent_sandbox::VfsError::MountHasChildren(_))
+        Err(tower_agent_vfs::VfsError::MountHasChildren(_))
     ));
     // 挂载与宿主内容都还在。
     assert!(extra.path().join("inner.txt").exists() || extra.path().exists());
-    assert!(workspace.mounts().unwrap().contains(&tower_agent_sandbox::VfsPath::parse("/a/b").unwrap()));
+    assert!(workspace.mounts().unwrap().contains(&tower_agent_vfs::VfsPath::parse("/a/b").unwrap()));
     assert!(root.path().join("a.txt").exists());
 }
 
 #[tokio::test]
 async fn recursive_delete_reclaims_quota() {
     let workspace = {
-        let operator = tower_agent_sandbox::memory_operator();
-        tower_agent_sandbox::WorkspaceBuilder::new(tower_agent_sandbox::WorkspaceId::new("quota-dir"))
+        let operator = tower_agent_vfs::memory_operator();
+        tower_agent_vfs::WorkspaceBuilder::new(tower_agent_vfs::WorkspaceId::new("quota-dir"))
             .mount(
-                tower_agent_sandbox::VfsPath::root(),
+                tower_agent_vfs::VfsPath::root(),
                 operator,
-                tower_agent_sandbox::MountMode::ReadWrite,
+                tower_agent_vfs::MountMode::ReadWrite,
             )
             .unwrap()
-            .quota(tower_agent_sandbox::WorkspaceQuota {
+            .quota(tower_agent_vfs::WorkspaceQuota {
                 max_write_bytes: None,
                 max_total_bytes: Some(100),
             })
@@ -440,9 +440,9 @@ async fn recursive_delete_reclaims_quota() {
         .write_with(
             &workspace.resolve("d/a.txt").unwrap(),
             b"0123456789",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 create_parent: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -457,14 +457,14 @@ async fn recursive_delete_reclaims_quota() {
 
 #[tokio::test]
 async fn non_recursive_remove_of_a_directory_is_posix_like() {
-    let workspace = tower_agent_sandbox::Workspace::memory().unwrap();
+    let workspace = tower_agent_vfs::Workspace::memory().unwrap();
     workspace
         .write_with(
             &workspace.resolve("d/f.txt").unwrap(),
             b"x",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 create_parent: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -474,7 +474,7 @@ async fn non_recursive_remove_of_a_directory_is_posix_like() {
         workspace
             .remove(&workspace.resolve("d").unwrap(), false)
             .await,
-        Err(tower_agent_sandbox::VfsError::DirectoryNotEmpty(_))
+        Err(tower_agent_vfs::VfsError::DirectoryNotEmpty(_))
     ));
     // 空目录：成功并且真的消失（对象存储的 `d/` 标记一并清理）。
     workspace
@@ -487,18 +487,18 @@ async fn non_recursive_remove_of_a_directory_is_posix_like() {
         .unwrap();
     assert!(matches!(
         workspace.stat(&workspace.resolve("d").unwrap()).await,
-        Err(tower_agent_sandbox::VfsError::NotFound(_))
+        Err(tower_agent_vfs::VfsError::NotFound(_))
     ));
 }
 
 #[tokio::test]
 async fn listing_a_missing_path_is_not_found() {
-    let workspace = tower_agent_sandbox::Workspace::memory().unwrap();
+    let workspace = tower_agent_vfs::Workspace::memory().unwrap();
     assert!(matches!(
         workspace
             .list(&workspace.resolve("missing").unwrap(), false)
             .await,
-        Err(tower_agent_sandbox::VfsError::NotFound(_))
+        Err(tower_agent_vfs::VfsError::NotFound(_))
     ));
 }
 
@@ -507,19 +507,19 @@ async fn copy_into_a_directory_with_a_read_only_mount_fails_before_writing() {
     let root = tempfile::tempdir().unwrap();
     let ro = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("a.txt"), b"data").unwrap();
-    let workspace = tower_agent_sandbox::Workspace::local(root.path()).unwrap();
+    let workspace = tower_agent_vfs::Workspace::local(root.path()).unwrap();
     workspace
         .mount_host(
             ro.path(),
-            tower_agent_sandbox::VfsPath::parse("/dest/ro").unwrap(),
-            tower_agent_sandbox::MountMode::ReadOnly,
+            tower_agent_vfs::VfsPath::parse("/dest/ro").unwrap(),
+            tower_agent_vfs::MountMode::ReadOnly,
         )
         .unwrap();
 
     let source = workspace.resolve("a.txt").unwrap();
     assert!(matches!(
         workspace.copy(&source, &workspace.resolve("dest").unwrap()).await,
-        Err(tower_agent_sandbox::VfsError::ReadOnly(_))
+        Err(tower_agent_vfs::VfsError::ReadOnly(_))
     ));
     // 提前失败：目标目录没有被创建，也没有半成品文件。
     assert!(!root.path().join("dest").exists());
@@ -529,18 +529,18 @@ async fn copy_into_a_directory_with_a_read_only_mount_fails_before_writing() {
 #[tokio::test]
 async fn deleting_external_content_does_not_underflow_usage() {
     // 工作区里本来就有内容（不是本进程写的）：直接走后端。
-    let operator = tower_agent_sandbox::memory_operator();
+    let operator = tower_agent_vfs::memory_operator();
     operator.write("external.txt", "0123456789").await.unwrap();
-    let workspace = tower_agent_sandbox::WorkspaceBuilder::new(
-        tower_agent_sandbox::WorkspaceId::new("underflow"),
+    let workspace = tower_agent_vfs::WorkspaceBuilder::new(
+        tower_agent_vfs::WorkspaceId::new("underflow"),
     )
     .mount(
-        tower_agent_sandbox::VfsPath::root(),
+        tower_agent_vfs::VfsPath::root(),
         operator,
-        tower_agent_sandbox::MountMode::ReadWrite,
+        tower_agent_vfs::MountMode::ReadWrite,
     )
     .unwrap()
-    .quota(tower_agent_sandbox::WorkspaceQuota {
+    .quota(tower_agent_vfs::WorkspaceQuota {
         max_write_bytes: None,
         max_total_bytes: Some(100),
     })

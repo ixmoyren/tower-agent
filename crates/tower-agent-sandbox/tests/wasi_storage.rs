@@ -4,7 +4,7 @@
 
 use std::time::SystemTime;
 
-use tower_agent_sandbox::{MountMode, VfsPath, Workspace, WorkspaceBuilder, WorkspaceId, WorkspaceQuota};
+use tower_agent_vfs::{MountMode, VfsPath, Workspace, WorkspaceBuilder, WorkspaceId, WorkspaceQuota};
 use tower_agent_sandbox::wasi::{WorkspaceStorage, VfsStorage as _};
 
 fn storage() -> WorkspaceStorage {
@@ -72,7 +72,7 @@ async fn quota_and_read_only_mount_are_enforced() {
     let workspace = WorkspaceBuilder::new(WorkspaceId::new("wasi-quota"))
         .mount(
             VfsPath::root(),
-            tower_agent_sandbox::memory_operator(),
+            tower_agent_vfs::memory_operator(),
             MountMode::ReadWrite,
         )
         .unwrap()

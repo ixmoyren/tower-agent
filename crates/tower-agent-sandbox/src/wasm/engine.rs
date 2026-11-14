@@ -47,7 +47,7 @@ pub struct SandboxOptions {
     pub cache_dir: Option<PathBuf>,
     /// 可选的工作区 VFS；`Some` 时 `wasi:filesystem` 由 [`crate::wasi`] 提供。
     #[cfg(feature = "wasi")]
-    pub vfs: Option<crate::Workspace>,
+    pub vfs: Option<tower_agent_vfs::Workspace>,
 }
 
 impl Default for SandboxOptions {
@@ -99,7 +99,7 @@ pub struct SandboxEngine {
     epoch_ticker: Option<Arc<AtomicBool>>,
     /// 需要注入每个实例的工作区 VFS。
     #[cfg(feature = "wasi")]
-    vfs: Option<crate::Workspace>,
+    vfs: Option<tower_agent_vfs::Workspace>,
 }
 
 impl SandboxEngine {

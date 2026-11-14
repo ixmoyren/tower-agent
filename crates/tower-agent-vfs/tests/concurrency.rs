@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tower_agent_sandbox::{VfsPath, Workspace};
+use tower_agent_vfs::{VfsPath, Workspace};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_modify_across_workspaces_does_not_lose_updates() {
@@ -88,9 +88,9 @@ async fn rename_does_not_deadlock_while_copying() {
         .write_with(
             &workspace.resolve("src/a.txt").unwrap(),
             b"a",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 create_parent: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await
@@ -110,19 +110,19 @@ async fn rename_does_not_deadlock_while_copying() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cross_mount_rename_falls_back_without_self_deadlock() {
-    let workspace = tower_agent_sandbox::WorkspaceBuilder::new(
-        tower_agent_sandbox::WorkspaceId::new("cross-mount"),
+    let workspace = tower_agent_vfs::WorkspaceBuilder::new(
+        tower_agent_vfs::WorkspaceId::new("cross-mount"),
     )
     .mount(
         VfsPath::root(),
-        tower_agent_sandbox::memory_operator(),
-        tower_agent_sandbox::MountMode::ReadWrite,
+        tower_agent_vfs::memory_operator(),
+        tower_agent_vfs::MountMode::ReadWrite,
     )
     .unwrap()
     .mount(
         VfsPath::parse("/m").unwrap(),
-        tower_agent_sandbox::memory_operator(),
-        tower_agent_sandbox::MountMode::ReadWrite,
+        tower_agent_vfs::memory_operator(),
+        tower_agent_vfs::MountMode::ReadWrite,
     )
     .unwrap()
     .build()
@@ -132,9 +132,9 @@ async fn cross_mount_rename_falls_back_without_self_deadlock() {
         .write_with(
             &workspace.resolve("src/a.txt").unwrap(),
             b"a",
-            tower_agent_sandbox::WriteOptions {
+            tower_agent_vfs::WriteOptions {
                 create_parent: true,
-                ..tower_agent_sandbox::WriteOptions::default()
+                ..tower_agent_vfs::WriteOptions::default()
             },
         )
         .await

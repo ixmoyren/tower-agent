@@ -26,9 +26,12 @@ tower-agent-provider = { workspace = true, optional = true }
 tower-agent-runtime = { workspace = true }
 thiserror = { workspace = true, optional = true }
 tower-agent-sandbox = { workspace = true, optional = true }
+tower-agent-storage = { workspace = true, optional = true }
+tower-agent-vfs = { workspace = true, optional = true }
 
 [features]
 default = []
+vfs = ["dep:tower-agent-vfs"]
 dynamic = ["tower-agent-plugin/dynamic", "dep:stabby", "dep:rkyv"]
 provider = [
     "dep:tower-agent-provider",
@@ -38,6 +41,7 @@ provider = [
 ]
 storage = [
     "dep:tower-agent-core",
+    "dep:tower-agent-storage",
     "dep:futures-util",
     "dep:thiserror",
     "dep:tokio",

@@ -2,11 +2,11 @@
 
 #![cfg(feature = "opendal")]
 
-use tower_agent_sandbox::{MountMode, VfsPath, Workspace, WorkspaceBuilder, WorkspaceId, WriteOptions};
+use tower_agent_vfs::{MountMode, VfsPath, Workspace, WorkspaceBuilder, WorkspaceId, WriteOptions};
 
 fn memory_workspace(mode: MountMode) -> Workspace {
     WorkspaceBuilder::new(WorkspaceId::new("caps"))
-        .mount(VfsPath::root(), tower_agent_sandbox::memory_operator(), mode)
+        .mount(VfsPath::root(), tower_agent_vfs::memory_operator(), mode)
         .unwrap()
         .build()
         .unwrap()
@@ -63,7 +63,7 @@ async fn advertised_capabilities_match_behaviour_on_memory() {
                     }
                 )
                 .await,
-            Err(tower_agent_sandbox::VfsError::ConditionNotMatch(_))
+            Err(tower_agent_vfs::VfsError::ConditionNotMatch(_))
         ));
     }
 }
@@ -83,7 +83,7 @@ async fn read_only_mount_advertises_no_writes_and_rejects_them() {
         workspace
             .write(&workspace.resolve("a.txt").unwrap(), b"x")
             .await,
-        Err(tower_agent_sandbox::VfsError::ReadOnly(_))
+        Err(tower_agent_vfs::VfsError::ReadOnly(_))
     ));
 }
 

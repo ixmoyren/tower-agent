@@ -24,6 +24,7 @@ use tower_agent_core::{
     AgentError, AgentEvent, AgentEventStream, AgentMessage, AgentRequest, AgentResponse, AgentTool,
     SessionStore,
 };
+use tokio_util::sync::CancellationToken;
 use tower_agent_provider::{BoxStreamService, Message, Model, StopReason};
 
 use crate::{
@@ -185,12 +186,36 @@ impl AgentService {
             Err(error) => return failed_stream(&model, &error),
         };
         let (tx, rx) = mpsc::unbounded_channel::<AgentEvent>();
+        // 消费者提前 drop 流时，取消底层 agent；父级 force_signal 也会联动取消。
+        let local_cancel = CancellationToken::new();
+        let agent_signal = CancellationToken::new();
+        let watcher = {
+            let local = local_cancel.clone();
+            let signal = agent_signal.clone();
+            let parent = self
+                .shutdown
+                .as_ref()
+                .map(ShutdownCoordinator::force_signal);
+            tokio::spawn(async move {
+                match parent {
+                    Some(parent) => {
+                        tokio::select! {
+                            () = parent.cancelled() => {}
+                            () = local.cancelled() => {}
+                        }
+                    }
+                    None => local.cancelled().await,
+                }
+                signal.cancel();
+            })
+        };
         let service = self.clone();
         tokio::spawn(async move {
             let _guard = guard;
             let session = request.session_id.clone();
             let model = service.template().initial.model.clone().unwrap_or_default();
             let agent = service.prepare(request).await;
+            agent.set_shutdown_signal(Some(agent_signal));
             let mut subscription = agent.subscribe();
 
             let emitted = Arc::new(AtomicUsize::new(0));
@@ -213,6 +238,8 @@ impl AgentService {
                 store.save(session.clone(), messages).await;
             }
 
+            watcher.abort();
+            let _ = watcher.await;
             // run 返回时所有事件都已 emit 并送达；停掉转发任务并关闭通道即可结束流。
             forwarder.abort();
             let _ = forwarder.await;
@@ -223,7 +250,10 @@ impl AgentService {
             }
             drop(tx);
         });
-        Box::pin(ReceiverStream { rx })
+        Box::pin(CancelOnDrop {
+            inner: Box::pin(ReceiverStream { rx }),
+            cancel: local_cancel,
+        })
     }
 
     fn track_operation(&self) -> Result<Option<ShutdownGuard>, AgentError> {
@@ -486,6 +516,26 @@ impl SessionStore for MemorySessionStore {
     }
 }
 
+/// 消费者 drop 时取消底层 agent 的流包装。
+struct CancelOnDrop {
+    inner: AgentEventStream,
+    cancel: CancellationToken,
+}
+
+impl Stream for CancelOnDrop {
+    type Item = AgentEvent;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut().inner.as_mut().poll_next(cx)
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// `mpsc` 接收端的 [`Stream`] 包装。
 struct ReceiverStream {
     rx: mpsc::UnboundedReceiver<AgentEvent>,
@@ -523,4 +573,20 @@ fn failed_stream(model: &Model, error: &AgentError) -> AgentEventStream {
     let (tx, rx) = mpsc::unbounded_channel();
     emit_failure(&tx, model, error);
     Box::pin(ReceiverStream { rx })
+}
+
+#[cfg(test)]
+mod cancel_on_drop_tests {
+    use super::*;
+
+    #[test]
+    fn dropping_stream_cancels_token() {
+        let cancel = CancellationToken::new();
+        let stream = CancelOnDrop {
+            inner: Box::pin(futures_util::stream::empty::<AgentEvent>()),
+            cancel: cancel.clone(),
+        };
+        drop(stream);
+        assert!(cancel.is_cancelled());
+    }
 }

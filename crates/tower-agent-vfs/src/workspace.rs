@@ -122,6 +122,8 @@ pub struct VfsAuditEvent {
     pub path: VfsPath,
     /// `rename`/`copy` 的目标路径。
     pub target: Option<VfsPath>,
+    /// 触发者（插件名等）；内置工具/宿主为 `None`。
+    pub actor: Option<String>,
 }
 
 /// 审计回调；由宿主注入（日志、指标、持久化都行）。
@@ -165,8 +167,38 @@ struct Inner {
     mounts: RwLock<MountTable>,
     quota: WorkspaceQuota,
     used_bytes: AtomicU64,
+    /// 独立计量的 temp 目录（VFS 语义）；每个 scope 一个 root，按最长前缀匹配。
+    temp: RwLock<Vec<Arc<TempQuota>>>,
     host_root: Option<PathBuf>,
     audit: Option<AuditSink>,
+}
+
+/// temp 目录的独立配额状态。
+struct TempQuota {
+    root: VfsPath,
+    quota: WorkspaceQuota,
+    used_bytes: AtomicU64,
+}
+
+enum QuotaRef {
+    Workspace,
+    Temp(Arc<TempQuota>),
+}
+
+impl QuotaRef {
+    fn used<'a>(&'a self, workspace_used: &'a AtomicU64) -> &'a AtomicU64 {
+        match self {
+            Self::Workspace => workspace_used,
+            Self::Temp(temp) => &temp.used_bytes,
+        }
+    }
+
+    fn limits(&self, workspace_quota: WorkspaceQuota) -> (Option<u64>, Option<u64>) {
+        match self {
+            Self::Workspace => (workspace_quota.max_total_bytes, workspace_quota.max_write_bytes),
+            Self::Temp(temp) => (temp.quota.max_total_bytes, temp.quota.max_write_bytes),
+        }
+    }
 }
 
 /// 一次操作持有的锁：进程内路径锁 + 跨进程文件锁。
@@ -196,6 +228,7 @@ pub struct WorkspaceBuilder {
     id: WorkspaceId,
     mounts: MountTable,
     quota: WorkspaceQuota,
+    temp: Option<(VfsPath, WorkspaceQuota)>,
     host_root: Option<PathBuf>,
     audit: Option<AuditSink>,
 }
@@ -208,6 +241,7 @@ impl WorkspaceBuilder {
             id,
             mounts: MountTable::new(),
             quota: WorkspaceQuota::default(),
+            temp: None,
             host_root: None,
             audit: None,
         }
@@ -294,6 +328,18 @@ impl WorkspaceBuilder {
                 mounts: RwLock::new(self.mounts),
                 quota: self.quota,
                 used_bytes: AtomicU64::new(0),
+                temp: RwLock::new(
+                    self.temp
+                        .map(|(root, quota)| {
+                            Arc::new(TempQuota {
+                                root,
+                                quota,
+                                used_bytes: AtomicU64::new(0),
+                            })
+                        })
+                        .into_iter()
+                        .collect(),
+                ),
                 host_root: self.host_root,
                 audit: self.audit,
             }),
@@ -586,6 +632,7 @@ impl Workspace {
                 operation,
                 path: path.clone(),
                 target: target.cloned(),
+                actor: None,
             });
         }
     }
@@ -596,29 +643,32 @@ impl Workspace {
         self.inner.quota
     }
 
-    /// 当前已占用字节数（文件内容总和，删除/覆盖会回收）。
-    #[must_use]
-    pub fn used_bytes(&self) -> u64 {
-        self.inner.used_bytes.load(Ordering::Relaxed)
+    fn quota_ref(&self, path: &VfsPath) -> QuotaRef {
+        let best = self.inner.temp.read().ok().and_then(|temps| {
+            temps
+                .iter()
+                .filter(|temp| path.starts_with_mount(&temp.root))
+                .max_by_key(|temp| temp.root.as_str().len())
+                .cloned()
+        });
+        match best {
+            Some(temp) => QuotaRef::Temp(temp),
+            None => QuotaRef::Workspace,
+        }
     }
 
     /// 原子预留配额；超额返回 [`VfsError::QuotaExceeded`]。
-    fn reserve_quota(&self, bytes: u64) -> Result<u64, VfsError> {
-        let Some(max) = self.inner.quota.max_total_bytes else {
+    fn reserve_at(used: &AtomicU64, max: Option<u64>, bytes: u64) -> Result<u64, VfsError> {
+        let Some(max) = max else {
             return Ok(0);
         };
-        let mut current = self.inner.used_bytes.load(Ordering::Relaxed);
+        let mut current = used.load(Ordering::Relaxed);
         loop {
             let next = match current.checked_add(bytes) {
                 Some(next) if next <= max => next,
                 _ => return Err(VfsError::QuotaExceeded),
             };
-            match self.inner.used_bytes.compare_exchange_weak(
-                current,
-                next,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
+            match used.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Relaxed) {
                 Ok(_) => return Ok(bytes),
                 Err(actual) => current = actual,
             }
@@ -626,34 +676,66 @@ impl Workspace {
     }
 
     /// 预留成功但写入失败时退回预留额度。
-    fn release_quota(&self, reservation: u64) {
+    fn release_at(used: &AtomicU64, reservation: u64) {
         if reservation > 0 {
-            self.inner
-                .used_bytes
-                .fetch_sub(reservation, Ordering::AcqRel);
+            used.fetch_sub(reservation, Ordering::AcqRel);
         }
     }
 
     /// 写入成功后释放预留，并按带符号的净增量修正占用。
-    ///
-    /// `delta` 为负表示覆盖成更短的内容，需要回收配额。
-    fn commit_quota(&self, reservation: u64, delta: i64) {
-        self.release_quota(reservation);
+    fn commit_at(used: &AtomicU64, reservation: u64, delta: i64) {
+        Self::release_at(used, reservation);
         if delta > 0 {
-            self.inner
-                .used_bytes
-                .fetch_add(delta.unsigned_abs(), Ordering::AcqRel);
+            used.fetch_add(delta.unsigned_abs(), Ordering::AcqRel);
         } else if delta < 0 {
-            // 并发下不会低于 0；用饱和减法避免下溢。
-            let _ = self.inner.used_bytes.try_update(
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-                |current| Some(current.saturating_sub(delta.unsigned_abs())),
-            );
+            let _ = used.try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
+                Some(current.saturating_sub(delta.unsigned_abs()))
+            });
         }
     }
 
-    /// 带选项写整个文件。
+    /// 当前 workspace（不含 temp）的已占用字节数。
+    #[must_use]
+    pub fn used_bytes(&self) -> u64 {
+        self.inner.used_bytes.load(Ordering::Relaxed)
+    }
+
+    /// 当前 temp 的已占用字节数（未配置 temp 时与 workspace 相同来源）。
+    #[must_use]
+    pub fn temp_used_bytes(&self) -> u64 {
+        self.inner
+            .temp
+            .read()
+            .map(|temps| {
+                temps
+                    .iter()
+                    .map(|temp| temp.used_bytes.load(Ordering::Relaxed))
+                    .sum()
+            })
+            .unwrap_or_else(|_| self.used_bytes())
+    }
+
+    /// 配置 temp 目录的独立配额（宿主可覆盖 builder 配置）。
+    pub fn configure_temp_quota(&self, root: VfsPath, quota: WorkspaceQuota) {
+        if let Ok(mut temps) = self.inner.temp.write() {
+            let used = temps
+                .iter()
+                .find(|temp| temp.root == root)
+                .map_or(0, |temp| temp.used_bytes.load(Ordering::Relaxed));
+            let entry = Arc::new(TempQuota {
+                root: root.clone(),
+                quota,
+                used_bytes: AtomicU64::new(used),
+            });
+            if let Some(slot) = temps.iter_mut().find(|temp| temp.root == root) {
+                *slot = entry;
+            } else {
+                temps.push(entry);
+            }
+        }
+    }
+
+    /// 带选项写整个文件。    /// 带选项写整个文件。
     pub async fn write_with(
         &self,
         path: &VfsPath,
@@ -679,7 +761,9 @@ impl Workspace {
         if !resolved.mode.writable() {
             return Err(VfsError::ReadOnly(path.to_string()));
         }
-        if let Some(max) = self.inner.quota.max_write_bytes
+        let quota = self.quota_ref(path);
+        let (max_total, max_write) = quota.limits(self.inner.quota);
+        if let Some(max) = max_write
             && data.len() as u64 > max
         {
             tracing::warn!(path = %path, bytes = data.len(), max, "vfs quota exceeded");
@@ -718,12 +802,17 @@ impl Workspace {
             .map_or(0, |metadata| metadata.len);
         let delta = i64::try_from(new_len).unwrap_or(i64::MAX)
             - i64::try_from(old_len).unwrap_or(i64::MAX);
-        let reservation = self.reserve_quota(u64::try_from(delta.max(0)).unwrap_or(0))?;
+        let used = quota.used(&self.inner.used_bytes);
+        let reservation = Self::reserve_at(
+            used,
+            max_total,
+            u64::try_from(delta.max(0)).unwrap_or(0),
+        )?;
         if let Err(error) = resolved.backend.write(&resolved.key, data, &options).await {
-            self.release_quota(reservation);
+            Self::release_at(used, reservation);
             return Err(error);
         }
-        self.commit_quota(reservation, delta);
+        Self::commit_at(used, reservation, delta);
         Ok(())
     }
 
@@ -746,7 +835,9 @@ impl Workspace {
         if !resolved.mode.writable() {
             return Err(VfsError::ReadOnly(path.to_string()));
         }
-        if let Some(max) = self.inner.quota.max_write_bytes
+        let quota = self.quota_ref(path);
+        let (max_total, max_write) = quota.limits(self.inner.quota);
+        if let Some(max) = max_write
             && data.len() as u64 > max
         {
             return Err(VfsError::QuotaExceeded);
@@ -761,12 +852,17 @@ impl Workspace {
         let new_len = old_len.max(offset.saturating_add(data.len() as u64));
         let delta = i64::try_from(new_len).unwrap_or(i64::MAX)
             - i64::try_from(old_len).unwrap_or(i64::MAX);
-        let reservation = self.reserve_quota(u64::try_from(delta.max(0)).unwrap_or(0))?;
+        let used = quota.used(&self.inner.used_bytes);
+        let reservation = Self::reserve_at(
+            used,
+            max_total,
+            u64::try_from(delta.max(0)).unwrap_or(0),
+        )?;
         if let Err(error) = resolved.backend.write_at(&resolved.key, offset, data).await {
-            self.release_quota(reservation);
+            Self::release_at(used, reservation);
             return Err(error);
         }
-        self.commit_quota(reservation, delta);
+        Self::commit_at(used, reservation, delta);
         Ok(())
     }
 
@@ -790,12 +886,19 @@ impl Workspace {
             .map_or(0, |metadata| metadata.len);
         let delta = i64::try_from(len).unwrap_or(i64::MAX)
             - i64::try_from(old_len).unwrap_or(i64::MAX);
-        let reservation = self.reserve_quota(u64::try_from(delta.max(0)).unwrap_or(0))?;
+        let quota = self.quota_ref(path);
+        let (max_total, _) = quota.limits(self.inner.quota);
+        let used = quota.used(&self.inner.used_bytes);
+        let reservation = Self::reserve_at(
+            used,
+            max_total,
+            u64::try_from(delta.max(0)).unwrap_or(0),
+        )?;
         if let Err(error) = resolved.backend.set_len(&resolved.key, len).await {
-            self.release_quota(reservation);
+            Self::release_at(used, reservation);
             return Err(error);
         }
-        self.commit_quota(reservation, delta);
+        Self::commit_at(used, reservation, delta);
         Ok(())
     }
 
@@ -1264,9 +1367,10 @@ impl Workspace {
         resolved.backend.delete(&resolved.key, recursive).await?;
         if freed > 0 {
             // `used_bytes` 只统计本进程写入；删除外部创建的文件时不能直接
-            // `fetch_sub`（会下溢），用饱和减法。
-            self.inner
-                .used_bytes
+            // `fetch_sub`（会下溢），用饱和减法。temp 路径走独立计数。
+            let quota = self.quota_ref(path);
+            quota
+                .used(&self.inner.used_bytes)
                 .try_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
                     Some(current.saturating_sub(freed))
                 })

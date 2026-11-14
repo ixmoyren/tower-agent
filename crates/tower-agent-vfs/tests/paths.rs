@@ -1,6 +1,6 @@
 //! 绝对路径解析与挂载表生命周期。
 
-use tower_agent_sandbox::{MountMode, VfsPath, Workspace};
+use tower_agent_vfs::{MountMode, VfsPath, Workspace};
 
 #[test]
 fn host_absolute_paths_map_to_virtual_paths() {

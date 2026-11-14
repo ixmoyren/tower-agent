@@ -14,7 +14,7 @@
 ## 分层
 
 ```text
-tower-agent-sandbox
+tower-agent-vfs
 ├─ VfsPath                 虚拟绝对路径
 ├─ MountTable              / → (Backend, prefix, mode)
 ├─ Workspace               挂载 + 权限 + 能力 + 配额 + 审计 + 命名空间

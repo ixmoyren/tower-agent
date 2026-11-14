@@ -39,7 +39,7 @@ tower-agent-plugin = { workspace = true }
 tower-agent-plugin-host = { workspace = true }
 tower-agent-plugin-sdk = { workspace = true, features = ["codemode", "dynamic", "jit", "provider", "storage"] }
 tower-agent-tui = { workspace = true }
-tower-agent-sandbox = { workspace = true }
+tower-agent-vfs = { workspace = true }
 tower-agent-plugin-monty = { workspace = true, optional = true }
 tower-agent-plugin-rquickjs = { workspace = true, optional = true }
 clap = { version = "4.6", features = ["derive"] }

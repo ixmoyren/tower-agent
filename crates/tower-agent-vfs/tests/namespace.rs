@@ -2,9 +2,9 @@
 
 #![cfg(feature = "opendal")]
 
-use tower_agent_sandbox::{MountMode, VfsKind, VfsPath, Workspace};
+use tower_agent_vfs::{MountMode, VfsKind, VfsPath, Workspace};
 
-fn has(entries: &[tower_agent_sandbox::VfsEntry], path: &str) -> bool {
+fn has(entries: &[tower_agent_vfs::VfsEntry], path: &str) -> bool {
     entries.iter().any(|entry| entry.path.as_str() == path)
 }
 

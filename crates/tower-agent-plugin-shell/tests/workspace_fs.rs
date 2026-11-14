@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bashkit::Bash;
 use tower_agent_plugin_shell::workspace_fs::WorkspaceFs;
-use tower_agent_sandbox::Workspace;
+use tower_agent_vfs::Workspace;
 
 #[tokio::test]
 async fn bashkit_commands_round_trip_through_workspace() {
@@ -44,8 +44,8 @@ async fn bashkit_writes_respect_read_only_mounts() {
     workspace
         .mount_host(
             ro.path(),
-            tower_agent_sandbox::VfsPath::parse("/ro").unwrap(),
-            tower_agent_sandbox::MountMode::ReadOnly,
+            tower_agent_vfs::VfsPath::parse("/ro").unwrap(),
+            tower_agent_vfs::MountMode::ReadOnly,
         )
         .unwrap();
 

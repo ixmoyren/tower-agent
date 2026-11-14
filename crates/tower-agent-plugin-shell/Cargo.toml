@@ -14,7 +14,7 @@ unsafe_code = "allow"
 
 [dependencies]
 bashkit = { version = "0.20", default-features = false }
-tower-agent-sandbox = { workspace = true }
+tower-agent-vfs = { workspace = true }
 futures-util.workspace = true
 serde_json.workspace = true
 stabby.workspace = true

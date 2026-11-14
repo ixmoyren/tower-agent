@@ -96,6 +96,8 @@ pub enum Capability {
     Exec,
     /// 访问已挂载的脚本文件系统。
     Fs,
+    /// 通过 scoped vfs 能力访问插件工作区。
+    Vfs,
     /// 调用或列出宿主工具。
     Tools,
     /// 注册或注销宿主工具。
@@ -112,9 +114,10 @@ pub enum Capability {
 
 impl Capability {
     /// 按稳定顺序列出全部能力。
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Exec,
         Self::Fs,
+        Self::Vfs,
         Self::Tools,
         Self::RegisterTools,
         Self::Hooks,
@@ -129,6 +132,7 @@ impl Capability {
         match self {
             Self::Exec => "exec",
             Self::Fs => "fs",
+            Self::Vfs => "vfs",
             Self::Tools => "tools",
             Self::RegisterTools => "register_tools",
             Self::Hooks => "hooks",
@@ -143,6 +147,7 @@ impl Capability {
         match name {
             "exec" => Ok(Self::Exec),
             "fs" => Ok(Self::Fs),
+            "vfs" => Ok(Self::Vfs),
             "tools" => Ok(Self::Tools),
             "register_tools" => Ok(Self::RegisterTools),
             "hooks" => Ok(Self::Hooks),
@@ -180,6 +185,8 @@ pub struct ScriptPermissions {
     pub exec: bool,
     /// 允许通过挂载能力面执行文件系统操作。
     pub fs: bool,
+    /// 允许通过 scoped vfs 能力访问工作区。
+    pub vfs: bool,
     /// 允许 `tool_call` 和 `tool_list`。
     pub tools: bool,
     /// 允许 `tool_register` 和 `tool_unregister`。
@@ -201,6 +208,7 @@ impl ScriptPermissions {
         Self {
             exec: true,
             fs: true,
+            vfs: true,
             tools: true,
             register_tools: true,
             hooks: true,
@@ -216,6 +224,7 @@ impl ScriptPermissions {
         Self {
             exec: false,
             fs: false,
+            vfs: false,
             tools: false,
             register_tools: false,
             hooks: false,
@@ -231,6 +240,7 @@ impl ScriptPermissions {
         match capability {
             Capability::Exec => self.exec,
             Capability::Fs => self.fs,
+            Capability::Vfs => self.vfs,
             Capability::Tools => self.tools,
             Capability::RegisterTools => self.register_tools,
             Capability::Hooks => self.hooks,
@@ -245,6 +255,7 @@ impl ScriptPermissions {
         let slot = match capability {
             Capability::Exec => &mut self.exec,
             Capability::Fs => &mut self.fs,
+            Capability::Vfs => &mut self.vfs,
             Capability::Tools => &mut self.tools,
             Capability::RegisterTools => &mut self.register_tools,
             Capability::Hooks => &mut self.hooks,

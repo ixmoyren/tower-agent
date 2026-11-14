@@ -592,7 +592,7 @@ async fn agent_loop_drives_the_write_tool() {
 
 #[tokio::test]
 async fn vfs_find_and_grep_honor_gitignore() {
-    use tower_agent_sandbox::{Workspace, WriteOptions};
+    use tower_agent_vfs::{Workspace, WriteOptions};
 
     let workspace = Workspace::memory().expect("memory workspace");
     let ignore = workspace.resolve(".gitignore").expect("ignore path");

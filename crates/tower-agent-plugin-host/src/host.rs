@@ -28,11 +28,20 @@ use tower_agent_plugin_sdk::codemode::{
     ScriptPermissions,
 };
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
-use tower_agent_runtime::ToolCallRequest;
+use tower_agent_runtime::{ShutdownHook, ToolCallRequest};
+use tower_agent_vfs::{
+    ScopedWorkspace, TempRoot, VfsLayout, VfsOpenOptions, VfsReader, VfsWriter, Workspace,
+    WorkspaceReader, WorkspaceWriter,
+};
 
 use crate::bridge::host_bridge;
 
 pub use tower_agent_plugin_sdk::jit::{HostCall, ShadowedTool};
+
+/// 动态插件 vfs host 协议版本。
+pub const VFS_HOST_PROTOCOL_VERSION: u32 = 1;
+/// 插件 vfs 审计回调。
+type VfsAuditSink = std::sync::Arc<dyn Fn(&tower_agent_vfs::VfsAuditEvent) + Send + Sync>;
 
 /// 可嵌入的宿主能力中心。
 ///
@@ -52,6 +61,19 @@ pub struct Host {
     kv: Mutex<BTreeMap<String, Value>>,
     /// 供动态插件查询的执行根（FUSE 挂载点 / 宿主目录）。
     workspace_root: Mutex<Option<std::path::PathBuf>>,
+    /// 可选的工作区 VFS；动态插件通过 `vfs_*` 函数访问。
+    vfs: Mutex<Option<ScopedWorkspace>>,
+    vfs_temp_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
+    /// 允许写工作区的插件；其余插件在只读 scope 下运行。
+    vfs_writable: Mutex<std::collections::BTreeSet<String>>,
+    /// 每个插件的子目录 scope；缺省为工作区根。
+    vfs_scopes: Mutex<std::collections::BTreeMap<String, tower_agent_vfs::VfsPath>>,
+    vfs_known_plugins: Mutex<std::collections::BTreeSet<String>>,
+    plugin_shutdown_hooks: Mutex<Vec<Arc<dyn ShutdownHook>>>,
+    self_weak: std::sync::OnceLock<std::sync::Weak<Host>>,
+    vfs_audit: Mutex<Option<VfsAuditSink>>,
+    vfs_handles: tokio::sync::Mutex<VfsHandles>,
+    vfs_temps: Mutex<std::collections::BTreeMap<String, Vec<TempRoot>>>,
     closed: AtomicBool,
 }
 
@@ -72,7 +94,7 @@ impl Host {
     /// [`Host::resolve_and_apply`]（或 [`Host::register_static_plugin`]）。
     #[must_use]
     pub fn new(ui: UiState, registry: PluginRegistry) -> Arc<Self> {
-        Arc::new(Self {
+        let host = Arc::new(Self {
             host: HostApi::from_tools(Vec::<AgentTool>::new()),
             ui,
             capability_surface: Mutex::new(None),
@@ -85,8 +107,20 @@ impl Host {
             hook_registry: Mutex::new(None),
             kv: Mutex::new(BTreeMap::new()),
             workspace_root: Mutex::new(None),
+            vfs: Mutex::new(None),
+            vfs_temp_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
+            vfs_writable: Mutex::new(std::collections::BTreeSet::new()),
+            vfs_scopes: Mutex::new(std::collections::BTreeMap::new()),
+            vfs_known_plugins: Mutex::new(std::collections::BTreeSet::new()),
+            plugin_shutdown_hooks: Mutex::new(Vec::new()),
+            self_weak: std::sync::OnceLock::new(),
+            vfs_audit: Mutex::new(None),
+            vfs_handles: tokio::sync::Mutex::new(VfsHandles::default()),
+            vfs_temps: Mutex::new(std::collections::BTreeMap::new()),
             closed: AtomicBool::new(false),
-        })
+        });
+        let _ = host.self_weak.set(Arc::downgrade(&host));
+        host
     }
 
     /// 共享的 UI 状态（前端据此渲染插件贡献）。
@@ -112,6 +146,105 @@ impl Host {
             .lock()
             .ok()
             .and_then(|slot| slot.clone())
+    }
+
+    /// 安装动态插件可访问的工作区 VFS。默认只读；`read_only=false` 才允许写。
+    pub fn set_vfs_workspace(&self, workspace: Workspace, read_only: bool) {
+        let quota = *self.vfs_temp_quota.lock().expect("vfs temp quota poisoned");
+        let scope = ScopedWorkspace::new(workspace, tower_agent_vfs::VfsPath::root(), read_only)
+            .with_temp_quota(quota);
+        *self.vfs.lock().expect("vfs poisoned") = Some(scope);
+    }
+
+    /// 设置 temp 的独立配额（默认不限；不计入 workspace 配额）。
+    pub fn set_vfs_temp_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+        *self.vfs_temp_quota.lock().expect("vfs temp quota poisoned") = quota;
+        if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
+            *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_temp_quota(quota));
+        }
+    }
+
+    /// 移除插件可见的 VFS。
+    pub fn clear_vfs_workspace(&self) {
+        *self.vfs.lock().expect("vfs poisoned") = None;
+    }
+
+    /// 把某个插件的 vfs 作用域限制到子目录（例如 `/tenants/a`）。
+    pub fn set_vfs_scope(&self, plugin: &str, root: &str) -> Result<(), String> {
+        let root = tower_agent_vfs::VfsPath::parse(root).map_err(|error| error.to_string())?;
+        self.vfs_scopes
+            .lock()
+            .expect("vfs scopes poisoned")
+            .insert(plugin.to_owned(), root);
+        Ok(())
+    }
+
+    /// 清除插件的子目录 scope（回到工作区根）。
+    pub fn clear_vfs_scope(&self, plugin: &str) {
+        self.vfs_scopes
+            .lock()
+            .expect("vfs scopes poisoned")
+            .remove(plugin);
+    }
+
+    /// 允许/禁止某个插件写工作区；默认只读。
+    pub fn set_vfs_writable(&self, plugin: &str, writable: bool) {
+        let mut set = self.vfs_writable.lock().expect("vfs writable poisoned");
+        if writable {
+            set.insert(plugin.to_owned());
+        } else {
+            set.remove(plugin);
+        }
+    }
+
+    /// 注入插件 vfs 操作的审计回调（actor 为插件名）。
+    pub fn set_vfs_audit_sink(
+        &self,
+        sink: impl Fn(&tower_agent_vfs::VfsAuditEvent) + Send + Sync + 'static,
+    ) {
+        *self.vfs_audit.lock().expect("vfs audit poisoned") = Some(std::sync::Arc::new(sink));
+    }
+
+    fn vfs_scope(&self) -> Option<ScopedWorkspace> {
+        self.vfs.lock().expect("vfs poisoned").clone()
+    }
+
+    fn vfs_scope_for(&self, plugin: &str) -> Option<ScopedWorkspace> {
+        let scope = self.vfs_scope()?;
+        let writable = self
+            .vfs_writable
+            .lock()
+            .expect("vfs writable poisoned")
+            .contains(plugin);
+        let root = self
+            .vfs_scopes
+            .lock()
+            .expect("vfs scopes poisoned")
+            .get(plugin)
+            .cloned()
+            .unwrap_or_else(|| scope.root().clone());
+        Some(scope.with_root(root).with_read_only(!writable))
+    }
+
+    fn audit_vfs(&self, plugin: &str, operation: &'static str, path: &str, target: Option<&str>) {
+        let sink = self
+            .vfs_audit
+            .lock()
+            .expect("vfs audit poisoned")
+            .clone();
+        let Some(sink) = sink else {
+            return;
+        };
+        let Ok(path) = tower_agent_vfs::VfsPath::parse(path) else {
+            return;
+        };
+        let target = target.and_then(|target| tower_agent_vfs::VfsPath::parse(target).ok());
+        sink(&tower_agent_vfs::VfsAuditEvent {
+            operation,
+            path,
+            target,
+            actor: Some(plugin.to_owned()),
+        });
     }
 
     /// 宿主能力表（含内置工具与解析出来的插件工具）。
@@ -167,7 +300,39 @@ impl Host {
 
     /// 解析并安装当前注册表：回写工具表与工具目录，返回工具集。
     pub fn resolve_and_apply(&self) -> Result<Vec<AgentTool>, PluginError> {
-        self.resolve_inspect(|_context| ()).map(|(tools, ())| tools)
+        let tools = self.resolve_inspect(|_context| ()).map(|(tools, ())| tools)?;
+        self.reconcile_vfs_plugins();
+        Ok(tools)
+    }
+
+    /// 注册表解析完成后，对已经消失的插件自动做 vfs 清理。
+    fn reconcile_vfs_plugins(&self) {
+        let current: std::collections::BTreeSet<String> = self
+            .with_registry_mut(|registry| {
+                registry.plugin_names().into_iter().collect()
+            });
+        let removed: Vec<String> = {
+            let mut known = self
+                .vfs_known_plugins
+                .lock()
+                .expect("vfs known plugins poisoned");
+            let removed = known.difference(&current).cloned().collect();
+            *known = current;
+            removed
+        };
+        if removed.is_empty() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current()
+            && let Some(host) = self.self_weak.get().and_then(std::sync::Weak::upgrade)
+        {
+            for plugin in removed {
+                let host = Arc::clone(&host);
+                handle.spawn(async move {
+                    host.cleanup_plugin_vfs(&plugin).await;
+                });
+            }
+        }
     }
 
     /// 解析、安装，并在丢弃 [`PluginContext`] 前回调一次（组装层提取 provider/storage）。
@@ -175,21 +340,27 @@ impl Host {
         &self,
         inspect: impl FnOnce(&PluginContext) -> R,
     ) -> Result<(Vec<AgentTool>, R), PluginError> {
-        let (tools, sources, shadows, protected_plugins, inspected) = {
+        let (tools, sources, shadows, protected_plugins, inspected, plugin_hooks) = {
             let registry = self.registry.lock().expect("registry poisoned");
             let resolution = registry.resolve()?;
             let shadows = resolution.shadows().to_vec();
             let protected_plugins: BTreeSet<String> =
                 registry.protected_names().into_iter().collect();
             let context = resolution.install()?;
+            let hooks = context
+                .extensions::<Arc<dyn ShutdownHook>>()
+                .map(|extension| Arc::clone(extension.value))
+                .collect::<Vec<_>>();
             (
                 context.tools().to_vec(),
                 context.tool_sources().to_vec(),
                 shadows,
                 protected_plugins,
                 inspect(&context),
+                hooks,
             )
         };
+        *self.plugin_shutdown_hooks.lock().expect("plugin hooks poisoned") = plugin_hooks;
         let (catalog, shadowed_tools) = dedupe_tools(&tools, &sources, &protected_plugins);
         self.host.replace_tools(catalog.clone());
         *self.catalog.lock().expect("catalog poisoned") = catalog.clone();
@@ -386,6 +557,232 @@ impl Host {
                     other => Err(format!("unknown host function `{other}`")),
                 }
             }
+            name if name.starts_with("vfs_") => {
+                self.authorize(&call.plugin, Capability::Vfs)?;
+                self.host_vfs(name, &call).await
+            }
+            other => Err(format!("unknown host function `{other}`")),
+        }
+    }
+
+    /// 插件卸载时清理它持有的 vfs 句柄与 temp 目录。
+    pub async fn cleanup_plugin_vfs(&self, plugin: &str) {
+        self.clear_vfs_scope(plugin);
+        let mut handles = self.vfs_handles.lock().await;
+        let keys: Vec<(String, u64)> = handles
+            .entries
+            .keys()
+            .filter(|(owner, _)| owner == plugin)
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(handle) = handles.entries.remove(&key) {
+                let _ = handle.close().await;
+            }
+        }
+        drop(handles);
+        let temps = self
+            .vfs_temps
+            .lock()
+            .expect("vfs temp poisoned")
+            .remove(plugin)
+            .unwrap_or_default();
+        for temp in temps {
+            let _ = temp.cleanup().await;
+        }
+    }
+
+    /// 卸载一个插件：先清理它的 vfs 句柄与 temp，再从注册表移除并重新解析。
+    pub async fn unload_plugin(&self, name: &str) -> Result<(), PluginError> {
+        self.cleanup_plugin_vfs(name).await;
+        self.with_registry_mut(|registry| {
+            registry.remove(name);
+        });
+        self.resolve_and_apply().map(|_| ())
+    }
+
+    /// 启动时清理 `layout.temp` 下超过 `max_age` 的陈旧目录。
+    pub async fn gc_vfs_temps(&self, max_age: std::time::Duration) -> Result<usize, String> {
+        let scope = self.vfs_scope().ok_or_else(|| "vfs is not configured".to_owned())?;
+        scope.gc_temp(max_age).await.map_err(|error| error.to_string())
+    }
+
+    async fn host_vfs(&self, name: &str, call: &HostCall) -> Result<Value, String> {
+        let scope = self
+            .vfs_scope_for(&call.plugin)
+            .ok_or_else(|| "vfs is not configured".to_owned())?;
+        match name {
+            "vfs_layout" => Ok(json!({
+                "protocol_version": VFS_HOST_PROTOCOL_VERSION,
+                "workspace": scope.root().as_str(),
+                "temp": scope.temp_path().as_str(),
+                "read_only": scope.is_read_only(),
+            })),
+            "vfs_read" => {
+                let path = arg_str(call, 0, "path").ok_or("vfs_read requires (path)")?;
+                let data = scope.read(path).await.map_err(|e| e.to_string())?;
+                Ok(json!({ "data": encode_base64(&data) }))
+            }
+            "vfs_stat" => {
+                let path = arg_str(call, 0, "path").ok_or("vfs_stat requires (path)")?;
+                let metadata = scope.stat(path).await.map_err(|e| e.to_string())?;
+                Ok(metadata_json(&metadata))
+            }
+            "vfs_read_dir" => {
+                let path = arg_str(call, 0, "path").ok_or("vfs_read_dir requires (path)")?;
+                let entries = scope.read_dir(path).await.map_err(|e| e.to_string())?;
+                Ok(Value::Array(
+                    entries
+                        .into_iter()
+                        .map(|entry| json!({
+                            "path": entry.path.as_str(),
+                            "kind": match entry.kind {
+                                tower_agent_vfs::VfsKind::Directory => "directory",
+                                tower_agent_vfs::VfsKind::File => "file",
+                            },
+                            "len": entry.len,
+                        }))
+                        .collect(),
+                ))
+            }
+            "vfs_open_read" => {
+                let path = arg_str(call, 0, "path").ok_or("vfs_open_read requires (path)")?;
+                let reader = scope.open_read(path).await.map_err(|e| e.to_string())?;
+                let handle = {
+                    let mut handles = self.vfs_handles.lock().await;
+                    handles.next += 1;
+                    let handle = handles.next;
+                    handles
+                        .entries
+                        .insert((call.plugin.clone(), handle), VfsHandle::Read(reader));
+                    handle
+                };
+                Ok(json!({ "handle": handle }))
+            }
+            "vfs_read_chunk" => {
+                let handle = arg_u64(call, 0, "handle").ok_or("vfs_read_chunk requires (handle)")?;
+                let max = arg_u64(call, 1, "max").unwrap_or(64 * 1024) as usize;
+                let key = (call.plugin.clone(), handle);
+                let mut reader = {
+                    let mut handles = self.vfs_handles.lock().await;
+                    match handles.entries.remove(&key) {
+                        Some(VfsHandle::Read(reader)) => reader,
+                        Some(other) => {
+                            handles.entries.insert(key.clone(), other);
+                            return Err(format!("vfs handle {handle} is not a reader"));
+                        }
+                        None => return Err(format!("unknown vfs handle {handle}")),
+                    }
+                };
+                let result = reader.read_chunk(max).await.map_err(|e| e.to_string())?;
+                match result {
+                    Some(data) => {
+                        self.vfs_handles
+                            .lock()
+                            .await
+                            .entries
+                            .insert(key, VfsHandle::Read(reader));
+                        Ok(json!({ "data": encode_base64(&data), "eof": false }))
+                    }
+                    None => Ok(Value::Null),
+                }
+            }
+            "vfs_open_write" => {
+                let path = arg_str(call, 0, "path").ok_or("vfs_open_write requires (path)")?;
+                let options = VfsOpenOptions {
+                    create: arg_bool(call, 1, "create").unwrap_or(true),
+                    truncate: arg_bool(call, 2, "truncate").unwrap_or(false),
+                    append: arg_bool(call, 3, "append").unwrap_or(false),
+                };
+                self.audit_vfs(&call.plugin, "write", path, None);
+                let writer = scope
+                    .open_write(path, options)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let handle = {
+                    let mut handles = self.vfs_handles.lock().await;
+                    handles.next += 1;
+                    let handle = handles.next;
+                    handles
+                        .entries
+                        .insert((call.plugin.clone(), handle), VfsHandle::Write(writer));
+                    handle
+                };
+                Ok(json!({ "handle": handle }))
+            }
+            "vfs_write_chunk" => {
+                let handle = arg_u64(call, 0, "handle").ok_or("vfs_write_chunk requires (handle)")?;
+                let data = arg_str(call, 1, "data").ok_or("vfs_write_chunk requires (data)")?;
+                let data = decode_base64(data)?;
+                let key = (call.plugin.clone(), handle);
+                let mut writer = {
+                    let mut handles = self.vfs_handles.lock().await;
+                    match handles.entries.remove(&key) {
+                        Some(VfsHandle::Write(writer)) => writer,
+                        Some(other) => {
+                            handles.entries.insert(key.clone(), other);
+                            return Err(format!("vfs handle {handle} is not a writer"));
+                        }
+                        None => return Err(format!("unknown vfs handle {handle}")),
+                    }
+                };
+                writer.write_chunk(data).await.map_err(|e| e.to_string())?;
+                self.vfs_handles
+                    .lock()
+                    .await
+                    .entries
+                    .insert(key, VfsHandle::Write(writer));
+                Ok(Value::Null)
+            }
+            "vfs_close" => {
+                let handle = arg_u64(call, 0, "handle").ok_or("vfs_close requires (handle)")?;
+                let key = (call.plugin.clone(), handle);
+                let mut entry = self.vfs_handles.lock().await.entries.remove(&key);
+                match entry.take() {
+                    Some(VfsHandle::Read(mut reader)) => {
+                        reader.close().await.map_err(|e| e.to_string())?;
+                    }
+                    Some(VfsHandle::Write(mut writer)) => {
+                        writer.close().await.map_err(|e| e.to_string())?;
+                    }
+                    None => return Err(format!("unknown vfs handle {handle}")),
+                }
+                Ok(Value::Null)
+            }
+            "vfs_create_dir" => {
+                let path = arg_str(call, 0, "path").ok_or("vfs_create_dir requires (path)")?;
+                self.audit_vfs(&call.plugin, "create_dir", path, None);
+                scope.create_dir(path).await.map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+            "vfs_remove" => {
+                let path = arg_str(call, 0, "path").ok_or("vfs_remove requires (path)")?;
+                let recursive = arg_bool(call, 1, "recursive").unwrap_or(false);
+                self.audit_vfs(&call.plugin, "remove", path, None);
+                scope.remove(path, recursive).await.map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+            "vfs_rename" => {
+                let from = arg_str(call, 0, "from").ok_or("vfs_rename requires (from, to)")?;
+                let to = arg_str(call, 1, "to").ok_or("vfs_rename requires (from, to)")?;
+                self.audit_vfs(&call.plugin, "rename", from, Some(to));
+                scope.rename(from, to).await.map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+            "vfs_temp_root" => {
+                let temp = scope
+                    .temp_root(&call.plugin)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let path = temp.path().to_string();
+                self.vfs_temps
+                    .lock()
+                    .expect("vfs temp poisoned")
+                    .entry(call.plugin.clone())
+                    .or_default()
+                    .push(temp);
+                Ok(json!({ "path": path }))
+            }
             other => Err(format!("unknown host function `{other}`")),
         }
     }
@@ -397,7 +794,73 @@ impl Host {
         if self.closed.swap(true, Ordering::SeqCst) {
             return Vec::new();
         }
+        // temp 语义：宿主关闭时显式清理；Drop 还有 best-effort 兜底。
+        let temps = std::mem::take(&mut *self.vfs_temps.lock().expect("vfs temp poisoned"));
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            for (_, temps) in temps {
+                for temp in temps {
+                    handle.spawn(async move {
+                        let _ = temp.cleanup().await;
+                    });
+                }
+            }
+        }
+        let hooks = std::mem::take(&mut *self.plugin_shutdown_hooks.lock().expect("plugin hooks poisoned"));
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            for hook in hooks {
+                handle.spawn(async move {
+                    let _ = hook.shutdown().await;
+                });
+            }
+        }
         let failures = self.registry.lock().expect("registry poisoned").shutdown();
+        self.host.replace_tools(Vec::<AgentTool>::new());
+        self.catalog.lock().expect("catalog poisoned").clear();
+        self.shadows.lock().expect("shadows poisoned").clear();
+        self.shadowed_tools
+            .lock()
+            .expect("shadowed tools poisoned")
+            .clear();
+        failures
+    }
+
+    /// 异步停机：等待 VFS 句柄关闭与 temp 清理，再关闭插件注册表。
+    ///
+    /// 与同步 [`Host::shutdown`] 的区别：temp/handle 的清理是 await 完成的，
+    /// 适合注册成 [`tower_agent_runtime::ShutdownHook`]（或由宿主异步调用）。
+    pub async fn shutdown_async(&self) -> Vec<PluginShutdownFailure> {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return Vec::new();
+        }
+        let handles = {
+            let mut handles = self.vfs_handles.lock().await;
+            std::mem::take(&mut handles.entries)
+        };
+        for (_, handle) in handles {
+            let _ = handle.close().await;
+        }
+        let temps = std::mem::take(&mut *self.vfs_temps.lock().expect("vfs temp poisoned"));
+        for (_, temps) in temps {
+            for temp in temps {
+                let _ = temp.cleanup().await;
+            }
+        }
+        let hooks = std::mem::take(&mut *self.plugin_shutdown_hooks.lock().expect("plugin hooks poisoned"));
+        let mut failures = Vec::new();
+        for hook in hooks {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), hook.shutdown()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => failures.push(PluginShutdownFailure {
+                    plugin: "shutdown-hook".to_owned(),
+                    message: error,
+                }),
+                Err(_) => failures.push(PluginShutdownFailure {
+                    plugin: "shutdown-hook".to_owned(),
+                    message: "timed out after 5s".to_owned(),
+                }),
+            }
+        }
+        failures.extend(self.registry.lock().expect("registry poisoned").shutdown());
         self.host.replace_tools(Vec::<AgentTool>::new());
         self.catalog.lock().expect("catalog poisoned").clear();
         self.shadows.lock().expect("shadows poisoned").clear();
@@ -862,5 +1325,378 @@ mod workspace_root_tests {
             host.dispatch(call("workspace_root")).await.unwrap(),
             serde_json::json!("/tmp/workspace-mount")
         );
+    }
+}
+
+
+#[derive(Default)]
+struct VfsHandles {
+    next: u64,
+    entries: BTreeMap<(String, u64), VfsHandle>,
+}
+
+enum VfsHandle {
+    Read(WorkspaceReader),
+    Write(WorkspaceWriter),
+}
+
+impl VfsHandle {
+    async fn close(mut self) -> Result<(), String> {
+        match &mut self {
+            Self::Read(reader) => reader.close().await.map_err(|error| error.to_string()),
+            Self::Write(writer) => writer.close().await.map_err(|error| error.to_string()),
+        }
+    }
+}
+
+fn encode_base64(data: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+fn decode_base64(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|error| format!("invalid base64 data: {error}"))
+}
+
+fn arg_u64(call: &HostCall, index: usize, name: &str) -> Option<u64> {
+    call.positional_or_kwarg(index, name).and_then(Value::as_u64)
+}
+
+fn arg_bool(call: &HostCall, index: usize, name: &str) -> Option<bool> {
+    call.positional_or_kwarg(index, name).and_then(Value::as_bool)
+}
+
+fn metadata_json(metadata: &tower_agent_vfs::VfsMetadata) -> Value {
+    json!({
+        "path": metadata.path.as_str(),
+        "kind": match metadata.kind {
+            tower_agent_vfs::VfsKind::Directory => "directory",
+            tower_agent_vfs::VfsKind::File => "file",
+        },
+        "len": metadata.len,
+        "etag": metadata.etag,
+        "mode": metadata.mode,
+    })
+}
+
+// keep VFS types referenced for rustdoc / future per-plugin scopes
+#[allow(dead_code)]
+fn _keep_vfs_types(_: VfsLayout, _: TempRoot) {}
+
+#[cfg(test)]
+mod vfs_host_tests {
+    use super::*;
+    use tower_agent_core::UiState;
+    use tower_agent_plugin_sdk::jit::HostCall;
+    use tower_agent_plugin_sdk::PluginRegistry;
+    use tower_agent_vfs::{VfsPath, Workspace};
+
+    fn call(plugin: &str, function: &str, args: Vec<Value>) -> HostCall {
+        HostCall {
+            function: function.to_owned(),
+            args,
+            kwargs: Default::default(),
+            setup: false,
+            plugin: plugin.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_vfs_reads_workspace_with_streaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::local(dir.path()).unwrap();
+        workspace
+            .write(&VfsPath::parse("/a.txt").unwrap(), b"hello")
+            .await
+            .unwrap();
+
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_permissions(
+            "demo",
+            ScriptPermissions {
+                vfs: true,
+                ..ScriptPermissions::default()
+            },
+        );
+        host.set_vfs_workspace(workspace, true);
+
+        let layout = host
+            .dispatch(call("demo", "vfs_layout", Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(layout["workspace"], "/");
+
+        let open = host
+            .dispatch(call(
+                "demo",
+                "vfs_open_read",
+                vec![Value::String("/a.txt".to_owned())],
+            ))
+            .await
+            .unwrap();
+        let handle = open["handle"].as_u64().unwrap();
+        let chunk = host
+            .dispatch(call(
+                "demo",
+                "vfs_read_chunk",
+                vec![Value::from(handle), Value::from(1024)],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(chunk["data"], "aGVsbG8=");
+
+        // 只读 scope 拒绝写。
+        let write = host
+            .dispatch(call(
+                "demo",
+                "vfs_open_write",
+                vec![Value::String("/b.txt".to_owned())],
+            ))
+            .await;
+        assert!(write.is_err());
+    }
+
+    #[tokio::test]
+    async fn dynamic_vfs_write_needs_per_plugin_grant_and_is_audited() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::local(dir.path()).unwrap();
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_permissions(
+            "demo",
+            ScriptPermissions {
+                vfs: true,
+                ..ScriptPermissions::default()
+            },
+        );
+        host.set_vfs_workspace(workspace, true);
+        let audited = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&audited);
+        host.set_vfs_audit_sink(move |event| {
+            sink.lock().unwrap().push((
+                event.actor.clone(),
+                event.operation,
+                event.path.to_string(),
+            ));
+        });
+
+        // 默认只读：写失败。
+        let denied = host
+            .dispatch(call(
+                "demo",
+                "vfs_create_dir",
+                vec![Value::String("/d".to_owned())],
+            ))
+            .await;
+        assert!(denied.is_err());
+
+        host.set_vfs_writable("demo", true);
+        host.dispatch(call(
+            "demo",
+            "vfs_create_dir",
+            vec![Value::String("/d".to_owned())],
+        ))
+        .await
+        .unwrap();
+        assert!(dir.path().join("d").is_dir());
+
+        let events = audited.lock().unwrap();
+        assert!(events.iter().any(|(actor, operation, path)| {
+            actor.as_deref() == Some("demo") && *operation == "create_dir" && path == "/d"
+        }));
+    }
+
+    #[tokio::test]
+    async fn per_plugin_subdirectory_scope_blocks_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::local(dir.path()).unwrap();
+        workspace
+            .create_dir(&VfsPath::parse("/a").unwrap())
+            .await
+            .unwrap();
+        workspace
+            .create_dir(&VfsPath::parse("/b").unwrap())
+            .await
+            .unwrap();
+        workspace
+            .write(&VfsPath::parse("/a/a.txt").unwrap(), b"a")
+            .await
+            .unwrap();
+        workspace
+            .write(&VfsPath::parse("/b/b.txt").unwrap(), b"b")
+            .await
+            .unwrap();
+
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_permissions(
+            "plugin-a",
+            ScriptPermissions {
+                vfs: true,
+                ..ScriptPermissions::default()
+            },
+        );
+        host.set_vfs_workspace(workspace, true);
+        host.set_vfs_scope("plugin-a", "/a").unwrap();
+
+        let read_a = host
+            .dispatch(call(
+                "plugin-a",
+                "vfs_read",
+                vec![Value::String("/a/a.txt".to_owned())],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(read_a["data"], "YQ==");
+
+        let read_b = host
+            .dispatch(call(
+                "plugin-a",
+                "vfs_read",
+                vec![Value::String("/b/b.txt".to_owned())],
+            ))
+            .await;
+        assert!(read_b.is_err(), "plugin must not see sibling scope");
+
+        // temp 也跟随 scope：plugin-a 的 temp 在 /a 下。
+        let temp = host
+            .dispatch(call("plugin-a", "vfs_temp_root", Vec::new()))
+            .await
+            .unwrap();
+        assert!(temp["path"].as_str().unwrap().starts_with("/a/"));
+    }
+
+    #[tokio::test]
+    async fn plugin_cleanup_removes_its_temp_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_permissions(
+            "demo",
+            ScriptPermissions {
+                vfs: true,
+                ..ScriptPermissions::default()
+            },
+        );
+        host.set_vfs_workspace(Workspace::local(dir.path()).unwrap(), true);
+        let temp = host
+            .dispatch(call("demo", "vfs_temp_root", Vec::new()))
+            .await
+            .unwrap();
+        let path = temp["path"].as_str().unwrap().to_owned();
+        assert!(host.dispatch(call("demo", "vfs_stat", vec![Value::String(path.clone())])).await.is_ok());
+        host.cleanup_plugin_vfs("demo").await;
+        assert!(host
+            .dispatch(call("demo", "vfs_stat", vec![Value::String(path)]))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn async_shutdown_awaits_temp_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_permissions(
+            "demo",
+            ScriptPermissions {
+                vfs: true,
+                ..ScriptPermissions::default()
+            },
+        );
+        host.set_vfs_workspace(Workspace::local(dir.path()).unwrap(), true);
+        let temp = host
+            .dispatch(call("demo", "vfs_temp_root", Vec::new()))
+            .await
+            .unwrap();
+        let path = temp["path"].as_str().unwrap().to_owned();
+        host.shutdown_async().await;
+        assert!(host
+            .dispatch(call("demo", "vfs_stat", vec![Value::String(path)]))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn gc_removes_stale_temp_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_permissions(
+            "demo",
+            ScriptPermissions {
+                vfs: true,
+                ..ScriptPermissions::default()
+            },
+        );
+        host.set_vfs_workspace(Workspace::local(dir.path()).unwrap(), true);
+        let temp = host
+            .dispatch(call("demo", "vfs_temp_root", Vec::new()))
+            .await
+            .unwrap();
+        let path = temp["path"].as_str().unwrap().to_owned();
+        let removed = host.gc_vfs_temps(std::time::Duration::ZERO).await.unwrap();
+        assert_eq!(removed, 1);
+        assert!(host
+            .dispatch(call("demo", "vfs_stat", vec![Value::String(path)]))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn async_shutdown_runs_plugin_contributed_hooks() {
+        struct CallHook(Arc<std::sync::atomic::AtomicUsize>);
+        impl tower_agent_runtime::ShutdownHook for CallHook {
+            fn shutdown(
+                &self,
+            ) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
+                let calls = Arc::clone(&self.0);
+                Box::pin(async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+        }
+
+        struct HookPlugin {
+            manifest: tower_agent_plugin::PluginManifest,
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl StaticPlugin for HookPlugin {
+            fn manifest(&self) -> tower_agent_plugin::PluginManifest {
+                self.manifest.clone()
+            }
+            fn install(&self, context: &mut PluginContext) -> Result<(), PluginError> {
+                let hook: Arc<dyn tower_agent_runtime::ShutdownHook> =
+                    Arc::new(CallHook(Arc::clone(&self.calls)));
+                context.register_extension(hook);
+                Ok(())
+            }
+        }
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.register_static_plugin(Arc::new(HookPlugin {
+            manifest: tower_agent_plugin::PluginManifest::new(
+                "hook-plugin",
+                semver::Version::new(1, 0, 0),
+                tower_agent_plugin::PluginKind::Static,
+            ),
+            calls: Arc::clone(&calls),
+        }))
+        .unwrap();
+        host.resolve_and_apply().unwrap();
+        host.shutdown_async().await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn dynamic_vfs_requires_vfs_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(UiState::new(), PluginRegistry::new());
+        host.set_permissions("demo", ScriptPermissions::deny_all());
+        host.set_vfs_workspace(Workspace::local(dir.path()).unwrap(), true);
+        let result = host
+            .dispatch(call("demo", "vfs_layout", Vec::new()))
+            .await;
+        assert!(result.is_err());
     }
 }

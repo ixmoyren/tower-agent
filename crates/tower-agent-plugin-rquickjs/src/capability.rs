@@ -2,7 +2,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use tower_agent_sandbox::{VfsKind, VfsPath, Workspace};
+use tower_agent_vfs::{VfsKind, VfsPath, Workspace};
 
 use serde_json::Value;
 use tower_agent_plugin_sdk::codemode::{
@@ -284,7 +284,7 @@ fn fs_path(path: &str) -> Result<VfsPath, CapabilityError> {
     })
 }
 
-fn fs_error(path: &VfsPath, error: tower_agent_sandbox::VfsError) -> CapabilityError {
+fn fs_error(path: &VfsPath, error: tower_agent_vfs::VfsError) -> CapabilityError {
     CapabilityError::Engine {
         capability: Capability::Fs,
         message: format!("{path}: {error}"),
@@ -305,8 +305,8 @@ async fn mkdir_all(workspace: &Workspace, path: &VfsPath) -> Result<(), Capabili
     for directory in pending {
         match workspace.stat(&directory).await {
             Ok(metadata) if metadata.kind == VfsKind::Directory => {}
-            Ok(_) => return Err(fs_error(&directory, tower_agent_sandbox::VfsError::NotADirectory(directory.to_string()))),
-            Err(tower_agent_sandbox::VfsError::NotFound(_)) => {
+            Ok(_) => return Err(fs_error(&directory, tower_agent_vfs::VfsError::NotADirectory(directory.to_string()))),
+            Err(tower_agent_vfs::VfsError::NotFound(_)) => {
                 workspace
                     .create_dir(&directory)
                     .await

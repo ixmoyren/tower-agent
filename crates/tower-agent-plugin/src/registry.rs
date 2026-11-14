@@ -202,6 +202,15 @@ impl PluginRegistry {
         }))
     }
 
+    /// 当前注册表中的插件名（含静态 / 动态 / JIT）。
+    #[must_use]
+    pub fn plugin_names(&self) -> Vec<String> {
+        self.candidates
+            .iter()
+            .map(|candidate| candidate.manifest.name.clone())
+            .collect()
+    }
+
     /// 按插件名移除候选（JIT 插件热更/卸载用）。返回移除的候选数。
     pub fn remove(&mut self, name: &str) -> usize {
         let before = self.candidates.len();

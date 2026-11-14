@@ -1,0 +1,22 @@
+[package]
+name = "tower-agent-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Namespaced key-value storage core for tower-agent (no plugin dependency)."
+publish = false
+
+[dependencies]
+futures-util.workspace = true
+semver = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower-agent-core = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
