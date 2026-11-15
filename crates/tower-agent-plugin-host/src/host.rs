@@ -66,6 +66,7 @@ pub struct Host {
     vfs_temp_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
     vfs_config_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
     vfs_cache_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
+    vfs_data_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
     /// 允许写工作区的插件；其余插件在只读 scope 下运行。
     vfs_writable: Mutex<std::collections::BTreeSet<String>>,
     /// 每个插件的子目录 scope；缺省为工作区根。
@@ -113,6 +114,7 @@ impl Host {
             vfs_temp_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
             vfs_config_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
             vfs_cache_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
+            vfs_data_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
             vfs_writable: Mutex::new(std::collections::BTreeSet::new()),
             vfs_scopes: Mutex::new(std::collections::BTreeMap::new()),
             vfs_known_plugins: Mutex::new(std::collections::BTreeSet::new()),
@@ -157,10 +159,12 @@ impl Host {
         let temp_quota = *self.vfs_temp_quota.lock().expect("vfs temp quota poisoned");
         let config_quota = *self.vfs_config_quota.lock().expect("vfs config quota poisoned");
         let cache_quota = *self.vfs_cache_quota.lock().expect("vfs cache quota poisoned");
+        let data_quota = *self.vfs_data_quota.lock().expect("vfs data quota poisoned");
         let scope = ScopedWorkspace::new(workspace, tower_agent_vfs::VfsPath::root(), read_only)
             .with_temp_quota(temp_quota)
             .with_config_quota(config_quota)
-            .with_cache_quota(cache_quota);
+            .with_cache_quota(cache_quota)
+            .with_data_quota(data_quota);
         *self.vfs.lock().expect("vfs poisoned") = Some(scope);
     }
 
@@ -208,6 +212,14 @@ impl Host {
         *self.vfs_cache_quota.lock().expect("vfs cache quota poisoned") = quota;
         if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
             *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_cache_quota(quota));
+        }
+    }
+
+    /// 设置 data 的独立配额。
+    pub fn set_vfs_data_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+        *self.vfs_data_quota.lock().expect("vfs data quota poisoned") = quota;
+        if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
+            *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_data_quota(quota));
         }
     }
 
@@ -648,6 +660,7 @@ impl Host {
                 "temp": scope.temp_path().as_str(),
                 "config": scope.config_path().as_str(),
                 "cache": scope.cache_path().as_str(),
+                "data": scope.data_path().as_str(),
                 "read_only": scope.is_read_only(),
             })),
             "vfs_config_root" => {
@@ -701,6 +714,14 @@ impl Host {
                     .await
                     .map_err(|error| error.to_string())?;
                 Ok(json!({ "exists": exists }))
+            }
+            "vfs_data_root" => {
+                let path = scope.data_path();
+                scope
+                    .create_dir(path.as_str())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(json!({ "path": path.as_str() }))
             }
             "vfs_read" => {
                 let path = arg_str(call, 0, "path").ok_or("vfs_read requires (path)")?;
@@ -1514,6 +1535,7 @@ mod vfs_host_tests {
         assert_eq!(layout["workspace"], "/");
         assert!(layout["config"].as_str().unwrap().starts_with("/.tower-agent/config"));
         assert!(layout["cache"].as_str().unwrap().starts_with("/.tower-agent/cache"));
+        assert!(layout["data"].as_str().unwrap().starts_with("/.tower-agent/data"));
 
         let config = host
             .dispatch(call("demo", "vfs_config_root", Vec::new()))

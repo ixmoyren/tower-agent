@@ -13,19 +13,20 @@
 
 ## VFS 命名空间：workspace / temp / config / cache
 
-`VfsLayout` 现在包含四个目录：
+`VfsLayout` 现在包含五个目录：
 
 | 命名空间 | 默认路径 | 语义 | 清理 |
 |---|---|---|---|
 | workspace | `/` | 项目文件，默认只读 | 不自动清理 |
 | temp | `/.tower-agent/tmp` | 临时文件，按 owner 子目录隔离 | `TempRoot::cleanup` / TTL GC |
 | config | `/.tower-agent/config` | 持久配置，按 scope 隔离 | 不自动清理 |
+| data | `/.tower-agent/data` | 持久数据文件，权威 | 不自动清理 |
 | cache | `/.tower-agent/cache` | 可重建缓存 | `gc_cache` TTL GC |
 
-- 子目录 scope（`/tenants/a`）下四者自动映射为 `/tenants/a/...`；
+- 子目录 scope（`/tenants/a`）下五者自动映射为 `/tenants/a/...`；
 - temp/config/cache 在只读 workspace scope 下仍可写；
-- 四者都有独立配额（`WorkspaceQuota`），不计入 workspace 配额；
-- 动态插件通过 `vfs_layout` 或 `vfs_config_root` / `vfs_cache_root` 获取路径；
+- 五者都有独立配额（`WorkspaceQuota`），不计入 workspace 配额；
+- 动态插件通过 `vfs_layout` 或 `vfs_config_root` / `vfs_data_root` / `vfs_cache_root` 获取路径；
 - config 不自动清理，cache 可由宿主启动时调用 `gc_vfs_cache` 清理。
 
 命名空间语义详见 [`vfs-namespaces.md`](./vfs-namespaces.md)。

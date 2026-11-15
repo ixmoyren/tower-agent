@@ -261,3 +261,27 @@ async fn cache_rejects_escaping_keys() {
     assert!(scoped.cache_put("a/../b", b"x").await.is_err());
     assert!(scoped.cache_put("/absolute", b"x").await.is_err());
 }
+
+#[tokio::test]
+async fn data_is_persistent_scoped_and_writable_in_read_only_workspace() {
+    let (_dir, workspace) = workspace();
+    let scoped = ScopedWorkspace::new(
+        workspace.clone(),
+        VfsPath::parse("/a").unwrap(),
+        true,
+    );
+    let data = scoped.data_path();
+    assert!(data.as_str().starts_with("/a/"));
+    scoped.create_dir(data.as_str()).await.unwrap();
+    let file = format!("{}/state.bin", data.as_str());
+    let mut writer = scoped
+        .open_write(&file, VfsOpenOptions::create_truncate())
+        .await
+        .unwrap();
+    writer.write_chunk(b"durable".to_vec()).await.unwrap();
+    writer.close().await.unwrap();
+
+    // 新的 scope 仍能读到（data 不是 temp）。
+    let reopened = ScopedWorkspace::read_only(workspace);
+    assert_eq!(reopened.read(&file).await.unwrap(), b"durable");
+}

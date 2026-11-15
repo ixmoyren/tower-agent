@@ -35,6 +35,8 @@ pub struct VfsLayout {
     pub config: VfsPath,
     /// 缓存目录（可重建，允许按 TTL 清理）。
     pub cache: VfsPath,
+    /// 持久数据目录（插件/应用数据文件，权威、不可自动淘汰）。
+    pub data: VfsPath,
 }
 
 impl VfsLayout {
@@ -46,6 +48,7 @@ impl VfsLayout {
             temp,
             config: VfsPath::parse("/.tower-agent/config").expect("static config path"),
             cache: VfsPath::parse("/.tower-agent/cache").expect("static cache path"),
+            data: VfsPath::parse("/.tower-agent/data").expect("static data path"),
         }
     }
 
@@ -62,6 +65,13 @@ impl VfsLayout {
         self.cache = cache;
         self
     }
+
+    /// 覆盖 data 目录。
+    #[must_use]
+    pub fn with_data(mut self, data: VfsPath) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl Default for VfsLayout {
@@ -71,6 +81,7 @@ impl Default for VfsLayout {
             temp: VfsPath::parse("/.tower-agent/tmp").expect("static temp path"),
             config: VfsPath::parse("/.tower-agent/config").expect("static config path"),
             cache: VfsPath::parse("/.tower-agent/cache").expect("static cache path"),
+            data: VfsPath::parse("/.tower-agent/data").expect("static data path"),
         }
     }
 }
@@ -85,6 +96,7 @@ pub struct ScopedWorkspace {
     temp_quota: crate::WorkspaceQuota,
     config_quota: crate::WorkspaceQuota,
     cache_quota: crate::WorkspaceQuota,
+    data_quota: crate::WorkspaceQuota,
 }
 
 impl ScopedWorkspace {
@@ -100,6 +112,7 @@ impl ScopedWorkspace {
             temp_quota: crate::WorkspaceQuota::default(),
             config_quota: crate::WorkspaceQuota::default(),
             cache_quota: crate::WorkspaceQuota::default(),
+            data_quota: crate::WorkspaceQuota::default(),
         }
     }
 
@@ -178,6 +191,12 @@ impl ScopedWorkspace {
     #[must_use]
     pub fn cache_path(&self) -> VfsPath {
         self.scoped_path(&self.layout.cache, "cache")
+    }
+
+    /// 当前 scope 下的 data 根目录。
+    #[must_use]
+    pub fn data_path(&self) -> VfsPath {
+        self.scoped_path(&self.layout.data, "data")
     }
 
     /// cache 的 key 映射为 cache 根下的虚拟路径；拒绝空 key 与越界路径。
@@ -285,6 +304,13 @@ impl ScopedWorkspace {
         self
     }
 
+    /// 设置 data 目录。
+    #[must_use]
+    pub fn with_data(mut self, data: VfsPath) -> Self {
+        self.layout.data = data;
+        self
+    }
+
     /// 设置 temp 的独立配额（默认不限；不计入 workspace 配额）。
     #[must_use]
     pub fn with_temp_quota(mut self, quota: crate::WorkspaceQuota) -> Self {
@@ -306,6 +332,13 @@ impl ScopedWorkspace {
         self
     }
 
+    /// 设置 data 的独立配额。
+    #[must_use]
+    pub fn with_data_quota(mut self, quota: crate::WorkspaceQuota) -> Self {
+        self.data_quota = quota;
+        self
+    }
+
     fn ensure_quotas(&self) {
         self.workspace
             .configure_temp_quota(self.temp_path(), self.temp_quota);
@@ -313,6 +346,8 @@ impl ScopedWorkspace {
             .configure_temp_quota(self.config_path(), self.config_quota);
         self.workspace
             .configure_temp_quota(self.cache_path(), self.cache_quota);
+        self.workspace
+            .configure_temp_quota(self.data_path(), self.data_quota);
     }
 
     fn resolve(&self, path: &str) -> Result<VfsPath, VfsError> {
@@ -327,10 +362,12 @@ impl ScopedWorkspace {
         let temp = self.temp_path();
         let config = self.config_path();
         let cache = self.cache_path();
+        let data = self.data_path();
         if !absolute.starts_with_mount(&self.root)
             && !absolute.starts_with_mount(&temp)
             && !absolute.starts_with_mount(&config)
             && !absolute.starts_with_mount(&cache)
+            && !absolute.starts_with_mount(&data)
         {
             return Err(VfsError::PermissionDenied(format!(
                 "{path}: outside scope {}",
@@ -346,6 +383,7 @@ impl ScopedWorkspace {
             && !path.starts_with_mount(&self.temp_path())
             && !path.starts_with_mount(&self.config_path())
             && !path.starts_with_mount(&self.cache_path())
+            && !path.starts_with_mount(&self.data_path())
         {
             return Err(VfsError::ReadOnly(path.to_string()));
         }
@@ -511,6 +549,7 @@ impl ScopedWorkspace {
             temp,
             config: self.config_path(),
             cache: self.cache_path(),
+            data: self.data_path(),
         };
         TempRoot::create(&self.workspace, &layout, owner).await
     }
