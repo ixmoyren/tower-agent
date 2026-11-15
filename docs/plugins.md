@@ -122,7 +122,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 >
 > **JIT 宿主（`tower-agent-plugin-sdk` 的 `JitHost`）**：与语言无关的 JIT 能力全部在这里——`ScriptStore` 持久化、`jit_*` 作者工具、JIT 插件进注册表（依赖 / 版本 / `protected` / 遮蔽）、预热与停机。monty 与 rquickjs 都只实现 `JitRuntime`（`load/reload/unload` + `plugin_payload`），因此两种语言的 JIT 能力对等；CLI 只持有 `Arc<JitHost>`，不再出现 `ModManager`。JS JIT 与 `codemode` 工具（`CodemodePlugin`）共享同一个 `Arc<CodemodeHost>`，组件只编译一次，执行由宿主内的 `run_lock` 串行化。**JIT 插件按 `language` 固定解释器**：已加载插件不能在另一个解释器上重载（`loaded.interpreter` 不匹配会直接报错），所以 monty 写的插件不会在 rquickjs 上执行，反之亦然。
 >
-> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 直接 upsert 到 `codemode.scripts.*` 命名空间（默认当前项目作用域，可用 `scope=user` 写用户级）；源码、语言、权限、启用状态、依赖与源码哈希都是记录字段，不再写脚本 JSON 文件。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件由 `tower-agent-plugin` 的加载器发现、`tower-agent-plugin-host` 的 `Host::install_from_dir` 注册；CLI 与 axum 共用这条路径。
+> **持久化（`codemode::storage::ScriptStore`）**：`jit_write` / `jit_reload` 通过 `ScriptStore` 写入 `codemode.scripts.*`；CLI 把该 `ScriptStore` 绑定到工作区 VFS 的 `.tower-agent/config/scripts`（namespace 目录 + 十六进制 key 的 JSON 文件）。源码、语言、权限、启用状态、依赖与源码哈希都是记录字段。启动时合并 user/project 记录，项目同名覆盖用户，只加载 `enabled=true` 的 JIT 插件；`jit_persist` 确保当前插件以启用状态保存，`jit_discard` 删除当前项目记录并卸载。动态插件默认从工作区 VFS 的 `.tower-agent/data/plugins` 加载：`Host::install_from_vfs_plugins` 先把库复制到宿主临时目录，再走 `install_from_dir`（`dlopen` 需要宿主路径）；临时目录由 Host 持有到 registry 关闭。旧系统目录 `<config>/tower-agent/plugins` 仍作为兼容 fallback。
 
 ## 5. 插件模型
 

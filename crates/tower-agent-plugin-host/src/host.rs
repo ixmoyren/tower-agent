@@ -76,6 +76,8 @@ pub struct Host {
     vfs_scopes: Mutex<std::collections::BTreeMap<String, tower_agent_plugin_sdk::vfs::VfsPath>>,
     vfs_known_plugins: Mutex<std::collections::BTreeSet<String>>,
     plugin_shutdown_hooks: Mutex<Vec<Arc<dyn ShutdownHook>>>,
+    #[cfg(feature = "dynamic")]
+    plugin_dirs: Mutex<Vec<tempfile::TempDir>>,
     self_weak: std::sync::OnceLock<std::sync::Weak<Host>>,
     vfs_audit: Mutex<Option<VfsAuditSink>>,
     vfs_handles: tokio::sync::Mutex<VfsHandles>,
@@ -122,6 +124,8 @@ impl Host {
             vfs_scopes: Mutex::new(std::collections::BTreeMap::new()),
             vfs_known_plugins: Mutex::new(std::collections::BTreeSet::new()),
             plugin_shutdown_hooks: Mutex::new(Vec::new()),
+            #[cfg(feature = "dynamic")]
+            plugin_dirs: Mutex::new(Vec::new()),
             self_weak: std::sync::OnceLock::new(),
             vfs_audit: Mutex::new(None),
             vfs_handles: tokio::sync::Mutex::new(VfsHandles::default()),
@@ -922,6 +926,8 @@ impl Host {
             }
         }
         let failures = self.registry.lock().expect("registry poisoned").shutdown();
+        #[cfg(feature = "dynamic")]
+        self.plugin_dirs.lock().expect("plugin dirs poisoned").clear();
         self.host.replace_tools(Vec::<AgentTool>::new());
         self.catalog.lock().expect("catalog poisoned").clear();
         self.shadows.lock().expect("shadows poisoned").clear();
@@ -969,6 +975,8 @@ impl Host {
             }
         }
         failures.extend(self.registry.lock().expect("registry poisoned").shutdown());
+        #[cfg(feature = "dynamic")]
+        self.plugin_dirs.lock().expect("plugin dirs poisoned").clear();
         self.host.replace_tools(Vec::<AgentTool>::new());
         self.catalog.lock().expect("catalog poisoned").clear();
         self.shadows.lock().expect("shadows poisoned").clear();
@@ -1174,6 +1182,81 @@ impl Host {
         }?;
         if !loaded.is_empty() {
             self.resolve_and_apply()?;
+        }
+        Ok(loaded)
+    }
+
+    /// 从工作区 VFS 的 `data/plugins` 安装动态插件。
+    ///
+    /// # Safety
+    ///
+    /// VFS 中的库会被复制并 `dlopen`，调用方必须保证这些库可信。
+    ///
+    /// `dlopen` 需要宿主路径，因此先把 VFS 中的库复制到临时目录；临时目录由
+    /// Host 持有，直到 registry 关闭后才释放（Windows 上已加载 DLL 不能被删除）。
+    #[cfg(feature = "dynamic")]
+    #[allow(unsafe_code)]
+    pub async unsafe fn install_from_vfs_plugins(
+        self: &Arc<Self>,
+    ) -> Result<Vec<String>, PluginError> {
+        let Some(scope) = self.vfs_scope() else {
+            return Ok(Vec::new());
+        };
+        let plugins = scope
+            .data_path()
+            .join("plugins")
+            .map_err(|error| PluginError::Load {
+                plugin: "dynamic".to_owned(),
+                message: error.to_string(),
+            })?;
+        let entries = match scope.read_dir(plugins.as_str()).await {
+            Ok(entries) => entries,
+            Err(tower_agent_plugin_sdk::vfs::VfsError::NotFound(_)) => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(PluginError::Load {
+                    plugin: "dynamic".to_owned(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        let dir = tempfile::tempdir().map_err(|error| PluginError::Load {
+            plugin: "dynamic".to_owned(),
+            message: format!("create plugin staging dir: {error}"),
+        })?;
+        let mut copied = 0;
+        for entry in entries {
+            if entry.kind != tower_agent_plugin_sdk::vfs::VfsKind::File {
+                continue;
+            }
+            let Some(name) = entry.path.file_name() else {
+                continue;
+            };
+            if !is_plugin_library(name) {
+                continue;
+            }
+            let data = scope
+                .read(entry.path.as_str())
+                .await
+                .map_err(|error| PluginError::Load {
+                    plugin: "dynamic".to_owned(),
+                    message: format!("read {}: {error}", entry.path),
+                })?;
+            std::fs::write(dir.path().join(name), data).map_err(|error| PluginError::Load {
+                plugin: "dynamic".to_owned(),
+                message: format!("stage {name}: {error}"),
+            })?;
+            copied += 1;
+        }
+        if copied == 0 {
+            return Ok(Vec::new());
+        }
+        #[allow(unsafe_code)]
+        let loaded = unsafe { self.install_from_dir(dir.path())? };
+        if !loaded.is_empty() {
+            self.plugin_dirs
+                .lock()
+                .expect("plugin dirs poisoned")
+                .push(dir);
         }
         Ok(loaded)
     }
@@ -1477,6 +1560,11 @@ fn arg_u64(call: &HostCall, index: usize, name: &str) -> Option<u64> {
 
 fn arg_bool(call: &HostCall, index: usize, name: &str) -> Option<bool> {
     call.positional_or_kwarg(index, name).and_then(Value::as_bool)
+}
+
+#[cfg(feature = "dynamic")]
+fn is_plugin_library(name: &str) -> bool {
+    name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".dll")
 }
 
 fn metadata_json(metadata: &tower_agent_plugin_sdk::vfs::VfsMetadata) -> Value {

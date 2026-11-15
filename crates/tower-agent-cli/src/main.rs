@@ -20,6 +20,7 @@ pub mod session;
 pub mod stack;
 pub mod storage_admin;
 pub mod store;
+pub mod vfs_script_store;
 
 use args::{CliArgs, CliCommand, ConfigScopeArg, parse};
 use provider::ProviderStackOptions;
@@ -917,7 +918,7 @@ fn run_print_blocking(
 ) -> std::io::Result<()> {
     run_with_cli_shutdown(runtime, shutdown, async {
         session.load_persisted_mods().await;
-        if let Some(notice) = session.load_dynamic_plugins().shell_notice() {
+        if let Some(notice) = session.load_dynamic_plugins().await.shell_notice() {
             eprintln!("{notice}");
         }
         session.prewarm_mods();

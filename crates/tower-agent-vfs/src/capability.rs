@@ -422,6 +422,23 @@ impl ScopedWorkspace {
         self.workspace.read_range(&path, offset, end).await
     }
 
+    /// 原子写入整个文件（临时文件 + rename，后端尽力保证）。
+    pub async fn write_atomic(&self, path: &str, data: &[u8]) -> Result<(), VfsError> {
+        let path = self.resolve(path)?;
+        self.writable(&path)?;
+        self.workspace
+            .write_with(
+                &path,
+                data,
+                WriteOptions {
+                    create_parent: true,
+                    atomic: true,
+                    ..WriteOptions::default()
+                },
+            )
+            .await
+    }
+
     /// 按偏移写入（供随机访问的存储引擎使用）。
     pub async fn write_at(&self, path: &str, offset: u64, data: &[u8]) -> Result<(), VfsError> {
         let path = self.resolve(path)?;

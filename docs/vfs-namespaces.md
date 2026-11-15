@@ -85,3 +85,10 @@ cache 条目损坏或格式不兼容时，应删除并当作 miss，而不是报
 - 插件/会话设置：**config**；
 - 可重建、希望跨请求复用：**cache**；
 - 一次请求内的中间文件：**temp**。
+
+## 插件文件位置
+
+- **动态插件**：`.tower-agent/data/plugins`，由 `Host::install_from_vfs_plugins` 复制到宿主临时目录后 `dlopen`；
+- **JIT 脚本**：`.tower-agent/config/scripts`，CLI 使用 `VfsScriptStore` 把 `codemode.scripts.*` 读写为 VFS JSON 文件；
+- 动态插件库是权威数据，不自动清理；JIT 脚本也不自动清理；
+- 两者都在 scope 内，租户/项目隔离与配额沿用 VFS。

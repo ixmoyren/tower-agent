@@ -92,6 +92,8 @@ SDK 的业务适配器都建立在通用能力之上，任何 `Storage` 自动�
 | `MemoryStore` | `memory` | 记忆 id（Turso 维护中文分词 FTS） |
 | codemode / JIT `ScriptStore` | `codemode.scripts.user` / `codemode.scripts.project.<id>` | 脚本名 |
 
+CLI 的 JIT 脚本使用 VFS 上的 `VfsScriptStore`（`.tower-agent/config/scripts`）；`ScriptStore` 仍可绑定任意 `Storage` 后端，其他宿主可按需选择。
+
 脚本域不在 `storage.rs` 中：`ScriptRecord` 与 `ScriptStore` 由
 `tower_agent_plugin_sdk::codemode::storage` 声明（JIT 通过 `jit::storage` 复用），
 因为它只属于 codemode / JIT 这两个模式。脚本写入后会 `flush`，保证紧接着的

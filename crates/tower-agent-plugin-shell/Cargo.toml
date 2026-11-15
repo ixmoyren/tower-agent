@@ -24,5 +24,4 @@ tower.workspace = true
 tower-agent-plugin-sdk = { workspace = true, features = ["dynamic", "vfs"] }
 tower-agent-provider.workspace = true
 tower-agent-runtime.workspace = true
-tower-agent-plugin-tools.workspace = true
 

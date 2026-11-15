@@ -25,7 +25,7 @@ use tower_agent::plugin::{PermissionPolicy, StaticPlugin};
 #[cfg(feature = "monty")]
 use tower_agent::plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
 use tower_agent::plugin_sdk::storage::{ConfigScope, ProviderCredential};
-use tower_agent::vfs::Workspace;
+use tower_agent::vfs::{ScopedWorkspace, Workspace};
 
 use crate::store::CliStore;
 use tower_agent::provider::{
@@ -140,7 +140,7 @@ impl DynamicPluginLoad {
         let reason = self.error.as_deref().unwrap_or("未发现 shell 插件库");
         Some(format!(
             "shell 工具暂不可用：{reason}。其他工具仍可正常使用。\n\
-             请构建 `tower-agent-plugin-shell` 并把动态库放到：{directory}\n\
+             请构建 `tower-agent-plugin-shell` 并把动态库放到工作区 VFS 的 `.tower-agent/data/plugins`（兼容旧目录：{directory}）\n\
              构建命令：cargo build -p tower-agent-plugin-shell --release"
         ))
     }
@@ -422,6 +422,18 @@ impl Session {
         #[cfg(not(feature = "monty"))]
         let jit: Option<Arc<tower_agent::plugin_sdk::jit_host::JitHost>> = None;
 
+        #[cfg(feature = "monty")]
+        if let Some(jit) = &jit {
+            let scope = ScopedWorkspace::read_write(workspace.clone());
+            match crate::vfs_script_store::VfsScriptStore::new(scope) {
+                Ok(store) => jit.set_store(
+                    Arc::new(store),
+                    ConfigScope::from_working_dir(&cwd),
+                ),
+                Err(error) => eprintln!("初始化 VFS JIT 脚本存储失败：{error}"),
+            }
+        }
+
         let base_tools = host.tools();
         let script_hooks = Arc::new(ScriptHookRegistry::new());
         host.set_hook_registry(Arc::clone(&script_hooks));
@@ -476,10 +488,6 @@ impl Session {
     /// （对齐 pi 的 `auth.json` / `settings.json`）。
     #[must_use]
     pub fn with_store(mut self, store: Arc<CliStore>) -> Self {
-        #[cfg(feature = "monty")]
-        if let Some(jit) = &self.jit {
-            jit.set_store(store.script_store(), self.config_scope());
-        }
         self.store = Some(store);
         self
     }
@@ -740,11 +748,22 @@ impl Session {
     /// 动态库缺失不会导致致命失败；调用方决定如何展示
     /// [`DynamicPluginLoad::shell_notice`]。
     #[allow(unsafe_code)] // 加载用户配置目录里的动态库，视作受信任。
-    pub fn load_dynamic_plugins(&self) -> DynamicPluginLoad {
-        match unsafe { self.host.install_from_config_dir() } {
-            Ok(loaded) => DynamicPluginLoad {
+    pub async fn load_dynamic_plugins(&self) -> DynamicPluginLoad {
+        let vfs = unsafe { self.host.install_from_vfs_plugins().await };
+        match vfs {
+            Ok(loaded) if !loaded.is_empty() => DynamicPluginLoad {
                 loaded,
                 error: None,
+            },
+            Ok(_) => match unsafe { self.host.install_from_config_dir() } {
+                Ok(loaded) => DynamicPluginLoad {
+                    loaded,
+                    error: None,
+                },
+                Err(error) => DynamicPluginLoad {
+                    loaded: Vec::new(),
+                    error: Some(format!("动态插件加载失败：{error}")),
+                },
             },
             Err(error) => DynamicPluginLoad {
                 loaded: Vec::new(),
@@ -1406,7 +1425,7 @@ pub async fn run_tui(
 ) -> std::io::Result<()> {
     // 先恢复持久化的 mod、加载动态插件，再后台预热沙箱。
     session.load_persisted_mods().await;
-    let plugin_load = session.load_dynamic_plugins();
+    let plugin_load = session.load_dynamic_plugins().await;
     let notice = combine_notice(notice, plugin_load.shell_notice());
     session.prewarm_mods();
     let subscription = session.subscribe();
@@ -1497,6 +1516,7 @@ mod tests {
     };
 
     use tower_agent::plugin_sdk::codemode::storage::ScriptStore;
+    use tower_agent::vfs::ScopedWorkspace;
 
     use super::{
         ConfigScope, DynamicPluginLoad, ScriptLanguage, Session, parse_thinking_level, run_print,
@@ -2272,11 +2292,14 @@ def persisted_echo(args):
         );
 
         let project = ConfigScope::from_working_dir(dir.path());
-        let record = store
-            .script_store()
+        let vfs_store = crate::vfs_script_store::VfsScriptStore::new(
+            ScopedWorkspace::read_write(second.workspace.clone()),
+        )
+        .expect("vfs script store");
+        let record = vfs_store
             .get_script(&project, "restart")
             .await
-            .expect("read ScriptStore")
+            .expect("read VFS ScriptStore")
             .expect("stored script");
         assert_eq!(record.language, ScriptLanguage::Monty.as_str());
         assert!(record.enabled);
@@ -2387,11 +2410,14 @@ def monty_only(args):
         );
 
         let project = ConfigScope::from_working_dir(dir.path());
-        let record = store
-            .script_store()
+        let vfs_store = crate::vfs_script_store::VfsScriptStore::new(
+            ScopedWorkspace::read_write(session.workspace.clone()),
+        )
+        .expect("vfs script store");
+        let record = vfs_store
             .get_script(&project, "monty_only")
             .await
-            .expect("read ScriptStore")
+            .expect("read VFS ScriptStore")
             .expect("monty record remains");
         assert_eq!(record.language, "monty");
     }
@@ -2431,8 +2457,12 @@ def exported_echo(args):
         .await;
         assert!(written.contains("exported"), "{written}");
 
+        let writer_vfs = crate::vfs_script_store::VfsScriptStore::new(
+            ScopedWorkspace::read_write(writer_session.workspace.clone()),
+        )
+        .expect("vfs script store");
         let exported = crate::codemode_transfer::export_scripts(
-            original.script_store().as_ref(),
+            &writer_vfs,
             &project,
             export_dir.path(),
         )
@@ -2462,16 +2492,19 @@ def exported_echo(args):
             restored_storage,
             tokio::runtime::Handle::current(),
         ));
+        let restored_session = session(workspace.path()).with_store(Arc::clone(&restored));
+        let restored_vfs = crate::vfs_script_store::VfsScriptStore::new(
+            ScopedWorkspace::read_write(restored_session.workspace.clone()),
+        )
+        .expect("vfs script store");
         let imported = crate::codemode_transfer::import_scripts(
-            restored.script_store().as_ref(),
+            &restored_vfs,
             export_dir.path(),
             Some(&project),
         )
         .await
         .expect("import scripts");
         assert_eq!(imported, 1);
-
-        let restored_session = session(workspace.path()).with_store(Arc::clone(&restored));
         assert_eq!(restored_session.load_persisted_mods().await, 1);
         let tool = restored_session
             .jit
@@ -2486,8 +2519,7 @@ def exported_echo(args):
             "exported:ok"
         );
 
-        let record = restored
-            .script_store()
+        let record = restored_vfs
             .get_script(&project, "exported")
             .await
             .expect("read restored script")
