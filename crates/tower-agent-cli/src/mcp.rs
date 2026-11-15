@@ -1,7 +1,7 @@
 //! CLI 的 MCP 配置发现。
 
 use tower_agent::mcp::McpPlugin;
-use tower_agent_plugin_sdk::storage::ConfigStore;
+use tower_agent::plugin_sdk::storage::ConfigStore;
 
 /// 从 SDK storage 加载配置并构造尽力连接的 MCP 插件。
 pub async fn load_plugin(
@@ -28,7 +28,7 @@ mod tests {
         runtime.block_on(async {
             store
                 .set_config(
-                    &tower_agent_plugin_sdk::storage::ConfigScope::User,
+                    &tower_agent::plugin_sdk::storage::ConfigScope::User,
                     tower_agent::mcp::CONFIG_KEY,
                     serde_json::json!({
                         "demo": {

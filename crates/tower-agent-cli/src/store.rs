@@ -1,7 +1,7 @@
 //! CLI 配置的持久化：把 pi 的 `auth.json`（provider 凭据）与 `settings.json`
 //! （默认 provider / 默认模型 / 默认思考级别）落到
-//! [`tower_agent_plugin_sdk::storage`]，默认插件后端是
-//! [`tower_agent_plugin_turso`]（`~/.local/share/tower-agent/storage.db`）。
+//! [`tower_agent::plugin_sdk::storage`]，默认插件后端是
+//! [`tower_agent::turso`]（`~/.local/share/tower-agent/storage.db`）。
 //!
 //! 对齐 pi 的两份文件：
 //!
@@ -29,14 +29,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
-use tower_agent_core::AgentMessage;
-use tower_agent_plugin_sdk::storage::{
+use tower_agent::core::AgentMessage;
+use tower_agent::plugin_sdk::storage::{
     ConfigScope, ConfigStore, HistoryStore, Namespace, ProviderCredential, ProviderStore,
     SessionRecord, SessionStore, Storage, StorageBackendRegistration, StorageEntry, StorageError,
     StorageFuture, StorageManager,
 };
-use tower_agent_plugin_turso::TursoStorage;
-use tower_agent_provider::{Message, UserContent};
+use tower_agent::turso::TursoStorage;
+use tower_agent::provider::{Message, UserContent};
 
 /// pi `settings.json` 的 `defaultProvider`。
 pub const DEFAULT_PROVIDER: &str = "defaultProvider";
@@ -265,14 +265,14 @@ impl CliStore {
 
     /// 读某 key 的有效值（项目级覆盖用户级）。
     pub async fn resolve_config(&self, project: Option<&str>, key: &str) -> Option<Value> {
-        tower_agent_plugin_sdk::storage::resolve_config(&*self.storage, project, key)
+        tower_agent::plugin_sdk::storage::resolve_config(&*self.storage, project, key)
             .await
             .unwrap_or(None)
     }
 
     /// 列出「项目覆盖用户」后的有效配置（按 key 排序）。
     pub async fn effective_config(&self, project: Option<&str>) -> Vec<(String, Value)> {
-        tower_agent_plugin_sdk::storage::effective_config(&*self.storage, project)
+        tower_agent::plugin_sdk::storage::effective_config(&*self.storage, project)
             .await
             .unwrap_or_default()
     }
@@ -352,8 +352,8 @@ impl CliStore {
     pub async fn compaction_settings(
         &self,
         project: Option<&str>,
-    ) -> tower_agent_runtime::CompactionSettings {
-        let mut settings = tower_agent_runtime::CompactionSettings::default();
+    ) -> tower_agent::runtime::CompactionSettings {
+        let mut settings = tower_agent::runtime::CompactionSettings::default();
         if let Some(enabled) = self
             .resolve_config(project, COMPACTION_ENABLED)
             .await
@@ -766,7 +766,7 @@ impl Transcript {
         &self,
         messages: &[AgentMessage],
         model: Option<&str>,
-        compaction: Option<&tower_agent_runtime::Compaction>,
+        compaction: Option<&tower_agent::runtime::Compaction>,
     ) -> Result<(), StorageError> {
         let (id, created_at, skip) = {
             let state = self.state.lock().expect("transcript poisoned");
@@ -800,7 +800,7 @@ impl Transcript {
 
 /// 从会话记录里读回持久化的压缩状态（续接会话时用，避免重新摘要）。
 #[must_use]
-pub fn compaction_from_record(record: &SessionRecord) -> Option<tower_agent_runtime::Compaction> {
+pub fn compaction_from_record(record: &SessionRecord) -> Option<tower_agent::runtime::Compaction> {
     let value = record.metadata.get("compaction")?.clone();
     serde_json::from_value(value).ok()
 }
@@ -832,7 +832,7 @@ fn truncate_title(text: &str) -> String {
 }
 
 fn now_ms() -> i64 {
-    tower_agent_runtime::agent_loop::now_ms()
+    tower_agent::runtime::agent_loop::now_ms()
 }
 
 #[cfg(test)]
@@ -840,8 +840,8 @@ mod tests {
     use super::*;
     use semver::Version;
     use tempfile::TempDir;
-    use tower_agent_plugin_sdk::storage::StoragePlugin;
-    use tower_agent_provider::UserMessage;
+    use tower_agent::plugin_sdk::storage::StoragePlugin;
+    use tower_agent::provider::UserMessage;
 
     fn backend(name: &str, storage: Arc<dyn Storage>) -> StorageBackendRegistration {
         StoragePlugin::new(name, Version::new(1, 0, 0), storage).registration()
@@ -1146,7 +1146,7 @@ mod tests {
                 timestamp: 2,
             })),
         ];
-        let compaction = tower_agent_runtime::Compaction {
+        let compaction = tower_agent::runtime::Compaction {
             summary: "结构化摘要".into(),
             first_kept: 1,
             tokens_before: 4242,

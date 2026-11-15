@@ -11,7 +11,7 @@ use std::{
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use tower::Service;
-use tower_agent_provider::{
+use tower_agent::provider::{
     AssistantEventStream, BoxProviderService, BoxStreamService, Model, Models, PiError,
     ProviderConfig, ProviderPlugin, ProviderPluginError, ProviderRegistry, ProviderServiceExt,
     StreamRequest,
@@ -180,7 +180,7 @@ fn configured_provider_plugin(
                 .library
                 .ok_or_else(|| format!("provider `{id}` requires `library` for dynamic"))?;
             let mut plugin = unsafe {
-                tower_agent_plugin_sdk::provider::dynamic::DynamicProviderPlugin::load(library)
+                tower_agent::plugin_sdk::provider::dynamic::DynamicProviderPlugin::load(library)
             }
             .map_err(|error| error.to_string())?;
             if let Some(model) = config.default_model {

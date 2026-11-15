@@ -4903,19 +4903,8 @@ dependencies = [
  "toml",
  "tower",
  "tower-agent",
- "tower-agent-core",
- "tower-agent-plugin",
- "tower-agent-plugin-host",
- "tower-agent-plugin-monty",
  "tower-agent-plugin-providers",
- "tower-agent-plugin-rquickjs",
- "tower-agent-plugin-sdk",
- "tower-agent-plugin-turso",
- "tower-agent-plugin-ui",
- "tower-agent-provider",
- "tower-agent-runtime",
  "tower-agent-tui",
- "tower-agent-vfs",
 ]
 
 [[package]]

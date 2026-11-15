@@ -5,7 +5,7 @@
 //! - [`Session`] 通过 [`crate::stack`] 用 `ServiceBuilder` 装配出类型擦除的
 //!   `BoxAgentService`（跑 turn）与 `BoxAgentControl`（订阅事件、切模型/工具、取消、重置），
 //!   自身不直接持有 `Agent` 具体类型；内置工具由 `tower_agent_plugin` 装配；
-//! - 事件通过 [`Session::subscribe`] 拿到的 `tower_agent_runtime::Subscription` 流出，
+//! - 事件通过 [`Session::subscribe`] 拿到的 `tower_agent::runtime::Subscription` 流出，
 //!   既可以交给 [`tower_agent_tui::run_agent_tui`] 渲染，也可以用 [`run_print`] 打成纯文本（便于脚本与测试）；
 //! - provider 由调用方注入（[`Session::new`] 的 `stream` 参数）；测试用确定性的离线
 //!   provider [`tower_agent_plugin_providers::provider::faux::FauxProvider`]，二进制则接真实 provider。
@@ -20,19 +20,19 @@ use std::{
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 use tower::ServiceExt as _;
-use tower_agent_core::UiState;
-use tower_agent_plugin::{PermissionPolicy, StaticPlugin};
+use tower_agent::core::UiState;
+use tower_agent::plugin::{PermissionPolicy, StaticPlugin};
 #[cfg(feature = "monty")]
-use tower_agent_plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
-use tower_agent_plugin_sdk::storage::{ConfigScope, ProviderCredential};
-use tower_agent_vfs::Workspace;
+use tower_agent::plugin_sdk::codemode::{ScriptHookRegistry, ScriptLanguage, ScriptMetadata};
+use tower_agent::plugin_sdk::storage::{ConfigScope, ProviderCredential};
+use tower_agent::vfs::Workspace;
 
 use crate::store::CliStore;
-use tower_agent_provider::{
+use tower_agent::provider::{
     BoxStreamService, ContentBlock, Message, Model, ModelThinkingLevel, ProviderRegistry,
     TextContent, UserContent, UserMessage,
 };
-use tower_agent_runtime::{
+use tower_agent::runtime::{
     AgentError, AgentEvent, AgentMessage, AgentOptions, AgentRequest, AgentState, AgentTool,
     BoxAgentControl, BoxAgentService, Compactor, ShutdownCoordinator, ShutdownHook, Subscription,
 };
@@ -50,10 +50,10 @@ pub struct Session {
     /// 会话的工作区（工具与 copemode 挂载的唯一来源）。
     workspace: Workspace,
     /// 宿主能力中心：注册表、工具目录、UI、exec、权限、Hook 与动态插件都在这里。
-    host: Arc<tower_agent_plugin_host::Host>,
+    host: Arc<tower_agent::Host>,
     /// JIT 宿主（SDK 层）：持久化、作者工具、预热与停机。
     #[cfg(feature = "monty")]
-    jit: Option<Arc<tower_agent_plugin_sdk::jit_host::JitHost>>,
+    jit: Option<Arc<tower_agent::plugin_sdk::jit_host::JitHost>>,
     /// 工具过滤（`--tools` / `--exclude-tools` / `--no-tools`）。
     tool_filter: Mutex<ToolFilter>,
     /// codemode 的进程级默认引擎（脚本元数据可覆盖）。
@@ -185,11 +185,11 @@ impl Session {
     ) -> Result<(), String> {
         let parsed = mounts
             .iter()
-            .map(|spec| tower_agent_plugin_sdk::codemode::Mount::parse(spec))
+            .map(|spec| tower_agent::plugin_sdk::codemode::Mount::parse(spec))
             .collect::<Result<Vec<_>, _>>()?;
         let root = match session {
-            Some(name) => tower_agent_plugin_sdk::codemode::SessionRoot::Persistent(
-                tower_agent_plugin_sdk::codemode::default_session_dir(name)
+            Some(name) => tower_agent::plugin_sdk::codemode::SessionRoot::Persistent(
+                tower_agent::plugin_sdk::codemode::default_session_dir(name)
                     .ok_or_else(|| "拿不到配置目录".to_owned())?,
             ),
             None => {
@@ -197,33 +197,33 @@ impl Session {
                 let dir = std::env::temp_dir()
                     .join(format!("tower-agent-codemode-{}", std::process::id()));
                 std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-                tower_agent_plugin_sdk::codemode::SessionRoot::Persistent(dir)
+                tower_agent::plugin_sdk::codemode::SessionRoot::Persistent(dir)
             }
         };
         #[cfg(feature = "monty")]
-        let mut shared: Option<Arc<tower_agent_plugin_rquickjs::CodemodeHost>> = None;
+        let mut shared: Option<Arc<tower_agent::rquickjs::CodemodeHost>> = None;
         #[cfg(not(feature = "monty"))]
-        let shared: Option<Arc<tower_agent_plugin_rquickjs::CodemodeHost>> = None;
+        let shared: Option<Arc<tower_agent::rquickjs::CodemodeHost>> = None;
         #[cfg(feature = "monty")]
-        if let (Some(jit), tower_agent_plugin_sdk::codemode::SessionRoot::Persistent(dir)) =
+        if let (Some(jit), tower_agent::plugin_sdk::codemode::SessionRoot::Persistent(dir)) =
             (&self.jit, &root)
         {
-            let mut options = tower_agent_plugin_rquickjs::CodemodeOptions::embedded(dir);
+            let mut options = tower_agent::rquickjs::CodemodeOptions::embedded(dir);
             options.mounts.extend(parsed.iter().cloned());
             let codemode =
-                tower_agent_plugin_rquickjs::CodemodeHost::new(options, Arc::clone(&self.host))
+                tower_agent::rquickjs::CodemodeHost::new(options, Arc::clone(&self.host))
                     .map_err(|error| error.to_string())?;
-            jit.register_runtime(tower_agent_plugin_rquickjs::RquickjsRuntime::new(
+            jit.register_runtime(tower_agent::rquickjs::RquickjsRuntime::new(
                 Arc::clone(&codemode),
             ))
             .map_err(|error| error.to_string())?;
             shared = Some(codemode);
         }
         let surface =
-            tower_agent_plugin_rquickjs::ExecCapabilitySurface::new(root.clone(), parsed.clone())
+            tower_agent::rquickjs::ExecCapabilitySurface::new(root.clone(), parsed.clone())
                 .map_err(|error| error.to_string())?;
         self.host.set_capability_surface(Arc::new(surface));
-        let mut plugin = tower_agent_plugin_rquickjs::CodemodePlugin::new(
+        let mut plugin = tower_agent::rquickjs::CodemodePlugin::new(
             workspace,
             root,
             Arc::clone(&self.host),
@@ -420,7 +420,7 @@ impl Session {
             .host(UiState::new())
             .expect("宿主插件应可装配");
         #[cfg(not(feature = "monty"))]
-        let jit: Option<Arc<tower_agent_plugin_sdk::jit_host::JitHost>> = None;
+        let jit: Option<Arc<tower_agent::plugin_sdk::jit_host::JitHost>> = None;
 
         let base_tools = host.tools();
         let script_hooks = Arc::new(ScriptHookRegistry::new());
@@ -823,7 +823,7 @@ impl Session {
 fn is_host_reserved(name: &str) -> bool {
     #[cfg(feature = "monty")]
     {
-        tower_agent_plugin_monty::is_reserved_name(name)
+        tower_agent::monty::is_reserved_name(name)
     }
     #[cfg(not(feature = "monty"))]
     {
@@ -834,7 +834,7 @@ fn is_host_reserved(name: &str) -> bool {
 
 fn script_before_tool_call(
     hooks: Arc<ScriptHookRegistry>,
-) -> tower_agent_runtime::agent_loop::BeforeToolCall {
+) -> tower_agent::runtime::agent_loop::BeforeToolCall {
     Arc::new(move |context| {
         let hooks = Arc::clone(&hooks);
         Box::pin(async move {
@@ -844,7 +844,7 @@ fn script_before_tool_call(
             let mut arguments = serde_json::Value::Object(context.args.clone());
             let results = hooks
                 .invoke(
-                    tower_agent_plugin_sdk::codemode::ScriptHookEvent::ToolCall,
+                    tower_agent::plugin_sdk::codemode::ScriptHookEvent::ToolCall,
                     serde_json::json!({
                         "name": context.tool_call.name,
                         "arguments": arguments,
@@ -857,33 +857,33 @@ fn script_before_tool_call(
                 let value = match hook.value {
                     Ok(value) => value,
                     Err(error) => {
-                        return Some(tower_agent_runtime::agent_loop::BeforeToolCallResult {
+                        return Some(tower_agent::runtime::agent_loop::BeforeToolCallResult {
                             block: true,
                             reason: Some(error.to_string()),
-                            ..tower_agent_runtime::agent_loop::BeforeToolCallResult::default()
+                            ..tower_agent::runtime::agent_loop::BeforeToolCallResult::default()
                         });
                     }
                 };
                 match value {
                     serde_json::Value::Null | serde_json::Value::Bool(true) => {}
                     serde_json::Value::Bool(false) => {
-                        return Some(tower_agent_runtime::agent_loop::BeforeToolCallResult {
+                        return Some(tower_agent::runtime::agent_loop::BeforeToolCallResult {
                             block: true,
                             reason: Some("blocked by script tool_call hook".to_owned()),
-                            ..tower_agent_runtime::agent_loop::BeforeToolCallResult::default()
+                            ..tower_agent::runtime::agent_loop::BeforeToolCallResult::default()
                         });
                     }
                     serde_json::Value::String(reason) => {
-                        return Some(tower_agent_runtime::agent_loop::BeforeToolCallResult {
+                        return Some(tower_agent::runtime::agent_loop::BeforeToolCallResult {
                             block: true,
                             reason: Some(reason),
-                            ..tower_agent_runtime::agent_loop::BeforeToolCallResult::default()
+                            ..tower_agent::runtime::agent_loop::BeforeToolCallResult::default()
                         });
                     }
                     serde_json::Value::Object(object) => {
                         if object.get("action").and_then(serde_json::Value::as_str) == Some("block")
                         {
-                            return Some(tower_agent_runtime::agent_loop::BeforeToolCallResult {
+                            return Some(tower_agent::runtime::agent_loop::BeforeToolCallResult {
                                 block: true,
                                 reason: Some(
                                     object
@@ -892,17 +892,17 @@ fn script_before_tool_call(
                                         .unwrap_or("blocked by script tool_call hook")
                                         .to_owned(),
                                 ),
-                                ..tower_agent_runtime::agent_loop::BeforeToolCallResult::default()
+                                ..tower_agent::runtime::agent_loop::BeforeToolCallResult::default()
                             });
                         }
                         if let Some(next) = object.get("arguments") {
                             if !next.is_object() {
-                                return Some(tower_agent_runtime::agent_loop::BeforeToolCallResult {
+                                return Some(tower_agent::runtime::agent_loop::BeforeToolCallResult {
                                     block: true,
                                     reason: Some(
                                         "tool_call hook arguments must be an object".to_owned(),
                                     ),
-                                    ..tower_agent_runtime::agent_loop::BeforeToolCallResult::default()
+                                    ..tower_agent::runtime::agent_loop::BeforeToolCallResult::default()
                                 });
                             }
                             arguments = next.clone();
@@ -910,20 +910,20 @@ fn script_before_tool_call(
                         }
                     }
                     _ => {
-                        return Some(tower_agent_runtime::agent_loop::BeforeToolCallResult {
+                        return Some(tower_agent::runtime::agent_loop::BeforeToolCallResult {
                             block: true,
                             reason: Some(
                                 "tool_call hook must return null, bool, string, or object"
                                     .to_owned(),
                             ),
-                            ..tower_agent_runtime::agent_loop::BeforeToolCallResult::default()
+                            ..tower_agent::runtime::agent_loop::BeforeToolCallResult::default()
                         });
                     }
                 }
             }
-            Some(tower_agent_runtime::agent_loop::BeforeToolCallResult {
+            Some(tower_agent::runtime::agent_loop::BeforeToolCallResult {
                 arguments: changed.then(|| arguments.as_object().cloned().unwrap_or_default()),
-                ..tower_agent_runtime::agent_loop::BeforeToolCallResult::default()
+                ..tower_agent::runtime::agent_loop::BeforeToolCallResult::default()
             })
         })
     })
@@ -931,7 +931,7 @@ fn script_before_tool_call(
 
 fn script_after_tool_result(
     hooks: Arc<ScriptHookRegistry>,
-) -> tower_agent_runtime::agent_loop::AfterToolCall {
+) -> tower_agent::runtime::agent_loop::AfterToolCall {
     Arc::new(move |context| {
         let hooks = Arc::clone(&hooks);
         Box::pin(async move {
@@ -951,7 +951,7 @@ fn script_after_tool_result(
             let mut is_error = context.is_error;
             let results = hooks
                 .invoke(
-                    tower_agent_plugin_sdk::codemode::ScriptHookEvent::ToolResult,
+                    tower_agent::plugin_sdk::codemode::ScriptHookEvent::ToolResult,
                     serde_json::json!({
                         "name": context.tool_call.name,
                         "arguments": context.args,
@@ -1004,13 +1004,13 @@ fn script_after_tool_result(
                     }
                 }
             }
-            changed.then(|| tower_agent_runtime::agent_loop::AfterToolCallResult {
+            changed.then(|| tower_agent::runtime::agent_loop::AfterToolCallResult {
                 content: Some(vec![ContentBlock::Text(TextContent {
                     text,
                     text_signature: None,
                 })]),
                 is_error: Some(is_error),
-                ..tower_agent_runtime::agent_loop::AfterToolCallResult::default()
+                ..tower_agent::runtime::agent_loop::AfterToolCallResult::default()
             })
         })
     })
@@ -1022,22 +1022,22 @@ pub fn parse_thinking_level(value: &str) -> Option<ModelThinkingLevel> {
     match value.trim().to_ascii_lowercase().as_str() {
         "off" => Some(ModelThinkingLevel::Off),
         "minimal" => Some(ModelThinkingLevel::Level(
-            tower_agent_provider::ThinkingLevel::Minimal,
+            tower_agent::provider::ThinkingLevel::Minimal,
         )),
         "low" => Some(ModelThinkingLevel::Level(
-            tower_agent_provider::ThinkingLevel::Low,
+            tower_agent::provider::ThinkingLevel::Low,
         )),
         "medium" => Some(ModelThinkingLevel::Level(
-            tower_agent_provider::ThinkingLevel::Medium,
+            tower_agent::provider::ThinkingLevel::Medium,
         )),
         "high" => Some(ModelThinkingLevel::Level(
-            tower_agent_provider::ThinkingLevel::High,
+            tower_agent::provider::ThinkingLevel::High,
         )),
         "xhigh" => Some(ModelThinkingLevel::Level(
-            tower_agent_provider::ThinkingLevel::XHigh,
+            tower_agent::provider::ThinkingLevel::XHigh,
         )),
         "max" => Some(ModelThinkingLevel::Level(
-            tower_agent_provider::ThinkingLevel::Max,
+            tower_agent::provider::ThinkingLevel::Max,
         )),
         _ => None,
     }
@@ -1048,19 +1048,19 @@ pub fn parse_thinking_level(value: &str) -> Option<ModelThinkingLevel> {
 pub fn thinking_level_name(level: ModelThinkingLevel) -> &'static str {
     match level {
         ModelThinkingLevel::Off => "off",
-        ModelThinkingLevel::Level(tower_agent_provider::ThinkingLevel::Minimal) => "minimal",
-        ModelThinkingLevel::Level(tower_agent_provider::ThinkingLevel::Low) => "low",
-        ModelThinkingLevel::Level(tower_agent_provider::ThinkingLevel::Medium) => "medium",
-        ModelThinkingLevel::Level(tower_agent_provider::ThinkingLevel::High) => "high",
-        ModelThinkingLevel::Level(tower_agent_provider::ThinkingLevel::XHigh) => "xhigh",
-        ModelThinkingLevel::Level(tower_agent_provider::ThinkingLevel::Max) => "max",
+        ModelThinkingLevel::Level(tower_agent::provider::ThinkingLevel::Minimal) => "minimal",
+        ModelThinkingLevel::Level(tower_agent::provider::ThinkingLevel::Low) => "low",
+        ModelThinkingLevel::Level(tower_agent::provider::ThinkingLevel::Medium) => "medium",
+        ModelThinkingLevel::Level(tower_agent::provider::ThinkingLevel::High) => "high",
+        ModelThinkingLevel::Level(tower_agent::provider::ThinkingLevel::XHigh) => "xhigh",
+        ModelThinkingLevel::Level(tower_agent::provider::ThinkingLevel::Max) => "max",
     }
 }
 
 /// pi 的思考级别取值（帮助文案与错误提示共用）。
 pub const THINKING_LEVELS: &str = "off, minimal, low, medium, high, xhigh, max";
 
-impl tower_agent_plugin_ui::CommandHost for Session {
+impl tower_agent::ui::CommandHost for Session {
     fn new_session(&self) -> Result<(), String> {
         self.reset().map_err(|error| error.to_string())?;
         // `/new` 开一个新会话记录：换 id、清零「已落盘条数」，下一轮 sync 写新的会话。
@@ -1271,7 +1271,7 @@ impl tower_agent_plugin_ui::CommandHost for Session {
                     api_key,
                     model: Some(model_id.clone()),
                     base_url: None,
-                    updated_at: tower_agent_runtime::agent_loop::now_ms(),
+                    updated_at: tower_agent::runtime::agent_loop::now_ms(),
                 });
             }
             store.queue_set_config(
@@ -1309,7 +1309,7 @@ impl tower_agent_plugin_ui::CommandHost for Session {
 fn user_message(text: impl Into<String>) -> AgentMessage {
     AgentMessage::Message(Message::User(UserMessage {
         content: UserContent::Text(text.into()),
-        timestamp: tower_agent_runtime::agent_loop::now_ms(),
+        timestamp: tower_agent::runtime::agent_loop::now_ms(),
     }))
 }
 
@@ -1347,21 +1347,21 @@ pub fn write_event<W: Write>(out: &mut W, event: &AgentEvent) -> std::io::Result
         AgentEvent::AgentStart => writeln!(out, "[agent] start"),
         AgentEvent::AgentEnd { .. } => writeln!(out, "[agent] end"),
         AgentEvent::MessageEnd { message } => match message {
-            tower_agent_runtime::AgentMessage::Message(Message::User(_)) => {
+            tower_agent::runtime::AgentMessage::Message(Message::User(_)) => {
                 writeln!(
                     out,
                     "[user] {}",
-                    tower_agent_plugin_ui::render_message(message)
+                    tower_agent::ui::render_message(message)
                 )
             }
-            tower_agent_runtime::AgentMessage::Message(Message::Assistant(_)) => {
+            tower_agent::runtime::AgentMessage::Message(Message::Assistant(_)) => {
                 writeln!(
                     out,
                     "[assistant] {}",
-                    tower_agent_plugin_ui::render_message(message)
+                    tower_agent::ui::render_message(message)
                 )
             }
-            tower_agent_runtime::AgentMessage::Message(Message::System(_)) => Ok(()),
+            tower_agent::runtime::AgentMessage::Message(Message::System(_)) => Ok(()),
             // 工具结果由 tool_execution_end 那行呈现。
             _ => Ok(()),
         },
@@ -1377,8 +1377,8 @@ pub fn write_event<W: Write>(out: &mut W, event: &AgentEvent) -> std::io::Result
             out,
             "[tool:{}] {tool_name} {}",
             if *is_error { "error" } else { "ok" },
-            tower_agent_plugin_ui::render_message(&tower_agent_runtime::AgentMessage::Message(
-                Message::ToolResult(tower_agent_provider::ToolResultMessage {
+            tower_agent::ui::render_message(&tower_agent::runtime::AgentMessage::Message(
+                Message::ToolResult(tower_agent::provider::ToolResultMessage {
                     tool_call_id: String::new(),
                     tool_name: tool_name.clone(),
                     content: result.content.clone(),
@@ -1412,7 +1412,7 @@ pub async fn run_tui(
     let subscription = session.subscribe();
     let (submissions_tx, mut submissions_rx) = mpsc::unbounded_channel::<String>();
     // 斜杠命令（`/new`、`/model`…）在 TUI 里执行，通过这个 trait 回调到会话。
-    let host: Arc<dyn tower_agent_plugin_ui::CommandHost> = session.clone();
+    let host: Arc<dyn tower_agent::ui::CommandHost> = session.clone();
 
     let driver_session = Arc::clone(session);
     let driver = tokio::spawn(async move {
@@ -1490,13 +1490,13 @@ mod tests {
     use tokio::sync::Semaphore;
     use tower::Service;
     use tower_agent_plugin_providers::provider::faux::{FauxProvider, model};
-    use tower_agent_plugin_ui::CommandHost as _;
-    use tower_agent_provider::{
+    use tower_agent::ui::CommandHost as _;
+    use tower_agent::provider::{
         AssistantEventStream, AssistantMessage, AssistantMessageEvent, BoxStreamService,
         ContentBlock, DoneReason, PiError, StopReason, StreamRequest, TextContent, Usage,
     };
 
-    use tower_agent_plugin_sdk::codemode::storage::ScriptStore;
+    use tower_agent::plugin_sdk::codemode::storage::ScriptStore;
 
     use super::{
         ConfigScope, DynamicPluginLoad, ScriptLanguage, Session, parse_thinking_level, run_print,
@@ -1526,16 +1526,16 @@ mod tests {
     }
 
     async fn call_codemode_tool(
-        tool: &tower_agent_core::AgentTool,
+        tool: &tower_agent::core::AgentTool,
         name: &str,
         arguments: serde_json::Value,
     ) -> String {
         use futures_util::StreamExt as _;
         use tower::ServiceExt as _;
 
-        let mut router = tower_agent_runtime::ToolRouter::new();
+        let mut router = tower_agent::runtime::ToolRouter::new();
         router.insert_boxed(tool.name(), tool.service().clone());
-        let request = tower_agent_core::ToolCallRequest::new(tower_agent_provider::ToolCall {
+        let request = tower_agent::core::ToolCallRequest::new(tower_agent::provider::ToolCall {
             id: format!("codemode:{name}"),
             name: name.to_owned(),
             arguments: arguments.as_object().cloned().unwrap_or_default().into(),
@@ -1555,7 +1555,7 @@ mod tests {
     }
 
     fn last_tool_result_text(
-        state: &tower_agent_runtime::AgentState,
+        state: &tower_agent::runtime::AgentState,
         tool_name: &str,
     ) -> (String, bool) {
         let result = state
@@ -1563,15 +1563,15 @@ mod tests {
             .iter()
             .rev()
             .find_map(|message| match message {
-                tower_agent_runtime::AgentMessage::Message(
-                    tower_agent_provider::Message::ToolResult(result),
+                tower_agent::runtime::AgentMessage::Message(
+                    tower_agent::provider::Message::ToolResult(result),
                 ) if result.tool_name == tool_name => Some(result),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("last `{tool_name}` tool result"));
         (
-            tower_agent_plugin_ui::render_message(&tower_agent_runtime::AgentMessage::Message(
-                tower_agent_provider::Message::ToolResult(result.clone()),
+            tower_agent::ui::render_message(&tower_agent::runtime::AgentMessage::Message(
+                tower_agent::provider::Message::ToolResult(result.clone()),
             )),
             result.is_error,
         )
@@ -1598,7 +1598,7 @@ mod tests {
     #[cfg(feature = "monty")]
     #[test]
     fn no_codemode_disables_the_python_host() {
-        use tower_agent_runtime::{CompactionSettings, Compactor};
+        use tower_agent::runtime::{CompactionSettings, Compactor};
 
         let dir = tempfile::tempdir().expect("tempdir");
         let session = Session::with_compaction_and_codemode(
@@ -1662,7 +1662,7 @@ mod tests {
     }
 
     /// 一条最简的文本事件流（`start → text_* → done`）。
-    fn text_events(model: &tower_agent_provider::Model, text: &str) -> Vec<AssistantMessageEvent> {
+    fn text_events(model: &tower_agent::provider::Model, text: &str) -> Vec<AssistantMessageEvent> {
         let message = |stop_reason: StopReason, content: Vec<ContentBlock>| AssistantMessage {
             content,
             api: model.api.clone(),
@@ -1711,17 +1711,17 @@ mod tests {
         ]
     }
 
-    fn last_assistant_text(state: &tower_agent_runtime::AgentState) -> String {
+    fn last_assistant_text(state: &tower_agent::runtime::AgentState) -> String {
         state
             .messages
             .iter()
             .rev()
             .find_map(|message| match message {
-                tower_agent_runtime::AgentMessage::Message(
-                    tower_agent_provider::Message::Assistant(assistant),
-                ) => Some(tower_agent_plugin_ui::render_message(
-                    &tower_agent_runtime::AgentMessage::Message(
-                        tower_agent_provider::Message::Assistant(assistant.clone()),
+                tower_agent::runtime::AgentMessage::Message(
+                    tower_agent::provider::Message::Assistant(assistant),
+                ) => Some(tower_agent::ui::render_message(
+                    &tower_agent::runtime::AgentMessage::Message(
+                        tower_agent::provider::Message::Assistant(assistant.clone()),
                     ),
                 )),
                 _ => None,
@@ -1758,7 +1758,7 @@ mod tests {
         let roles: Vec<Option<&str>> = state
             .messages
             .iter()
-            .map(tower_agent_runtime::AgentMessage::role)
+            .map(tower_agent::runtime::AgentMessage::role)
             .collect();
         assert_eq!(
             roles,
@@ -1776,8 +1776,8 @@ mod tests {
             .messages
             .iter()
             .find_map(|message| match message {
-                tower_agent_runtime::AgentMessage::Message(
-                    tower_agent_provider::Message::ToolResult(result),
+                tower_agent::runtime::AgentMessage::Message(
+                    tower_agent::provider::Message::ToolResult(result),
                 ) => Some(result),
                 _ => None,
             })
@@ -1785,8 +1785,8 @@ mod tests {
         assert_eq!(tool_result.tool_name, "read");
         assert!(!tool_result.is_error);
         assert_eq!(
-            tower_agent_plugin_ui::render_message(&tower_agent_runtime::AgentMessage::Message(
-                tower_agent_provider::Message::ToolResult(tool_result.clone())
+            tower_agent::ui::render_message(&tower_agent::runtime::AgentMessage::Message(
+                tower_agent::provider::Message::ToolResult(tool_result.clone())
             )),
             "工具读到的内容\n"
         );
@@ -1947,16 +1947,16 @@ on("tool_call", "block");
             .messages
             .iter()
             .find_map(|message| match message {
-                tower_agent_runtime::AgentMessage::Message(
-                    tower_agent_provider::Message::ToolResult(result),
+                tower_agent::runtime::AgentMessage::Message(
+                    tower_agent::provider::Message::ToolResult(result),
                 ) => Some(result.clone()),
                 _ => None,
             })
             .expect("a tool result message");
         assert!(result.is_error, "unknown tool produces an error result");
         assert!(
-            tower_agent_plugin_ui::render_message(&tower_agent_runtime::AgentMessage::Message(
-                tower_agent_provider::Message::ToolResult(result)
+            tower_agent::ui::render_message(&tower_agent::runtime::AgentMessage::Message(
+                tower_agent::provider::Message::ToolResult(result)
             ))
             .contains("Tool nope not found")
         );
@@ -2000,11 +2000,11 @@ on("tool_call", "block");
             .messages
             .iter()
             .filter_map(|message| match message {
-                tower_agent_runtime::AgentMessage::Message(
-                    tower_agent_provider::Message::User(user),
+                tower_agent::runtime::AgentMessage::Message(
+                    tower_agent::provider::Message::User(user),
                 ) => match &user.content {
-                    tower_agent_provider::UserContent::Text(text) => Some(text.clone()),
-                    tower_agent_provider::UserContent::Blocks(_) => None,
+                    tower_agent::provider::UserContent::Text(text) => Some(text.clone()),
+                    tower_agent::provider::UserContent::Blocks(_) => None,
                 },
                 _ => None,
             })
@@ -2169,7 +2169,7 @@ on("tool_call", "block");
     #[tokio::test]
     async fn command_host_persists_config_to_store() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open in-memory");
         let store = Arc::new(crate::store::CliStore::from_storage(
@@ -2217,7 +2217,7 @@ on("tool_call", "block");
     #[tokio::test]
     async fn codemode_scripts_survive_restart_from_turso() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open in-memory");
         let store = Arc::new(crate::store::CliStore::from_storage(
@@ -2287,7 +2287,7 @@ def persisted_echo(args):
     #[tokio::test]
     async fn javascript_jit_uses_the_same_persistence_and_authoring_tools() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open in-memory");
         let store = Arc::new(crate::store::CliStore::from_storage(
@@ -2309,7 +2309,7 @@ tool_register("js_parity", "js_parity", "", { type: "object" });
             .write_script(
                 "js_parity",
                 code,
-                tower_agent_plugin_sdk::jit::JitScriptOptions {
+                tower_agent::plugin_sdk::jit::JitScriptOptions {
                     language: Some(ScriptLanguage::JavaScript),
                     ..Default::default()
                 },
@@ -2341,7 +2341,7 @@ tool_register("js_parity", "js_parity", "", { type: "object" });
     #[tokio::test]
     async fn monty_jit_plugin_cannot_run_on_rquickjs() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open in-memory");
         let store = Arc::new(crate::store::CliStore::from_storage(
@@ -2362,7 +2362,7 @@ def monty_only(args):
         jit.write_script(
             "monty_only",
             monty,
-            tower_agent_plugin_sdk::jit::JitScriptOptions {
+            tower_agent::plugin_sdk::jit::JitScriptOptions {
                 language: Some(ScriptLanguage::Monty),
                 ..Default::default()
             },
@@ -2374,7 +2374,7 @@ def monty_only(args):
             .write_script(
                 "monty_only",
                 "function monty_only() { return 'js'; }",
-                tower_agent_plugin_sdk::jit::JitScriptOptions {
+                tower_agent::plugin_sdk::jit::JitScriptOptions {
                     language: Some(ScriptLanguage::JavaScript),
                     ..Default::default()
                 },
@@ -2409,7 +2409,7 @@ def exported_echo(args):
     return \"exported:\" + args[\"text\"]
 ";
 
-        let original_storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let original_storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open in-memory");
         let original = Arc::new(crate::store::CliStore::from_storage(
@@ -2455,7 +2455,7 @@ def exported_echo(args):
         drop(writer_session);
         drop(original);
 
-        let restored_storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let restored_storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open fresh in-memory");
         let restored = Arc::new(crate::store::CliStore::from_storage(
@@ -2500,7 +2500,7 @@ def exported_echo(args):
     #[tokio::test]
     async fn transcript_persists_across_turns_and_resumes() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open in-memory");
         let store = Arc::new(crate::store::CliStore::from_storage(
@@ -2565,8 +2565,8 @@ def exported_echo(args):
     #[tokio::test]
     async fn compact_command_requests_a_compaction() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let compactor = Arc::new(tower_agent_runtime::Compactor::new(
-            tower_agent_runtime::CompactionSettings::default(),
+        let compactor = Arc::new(tower_agent::runtime::Compactor::new(
+            tower_agent::runtime::CompactionSettings::default(),
         ));
         let session = Session::with_compaction(
             dir.path(),
@@ -2584,7 +2584,7 @@ def exported_echo(args):
     #[tokio::test]
     async fn transcript_persists_the_active_compaction() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let storage = tower_agent_plugin_turso::TursoStorage::in_memory()
+        let storage = tower_agent::turso::TursoStorage::in_memory()
             .await
             .expect("open in-memory");
         let store = Arc::new(crate::store::CliStore::from_storage(
@@ -2592,10 +2592,10 @@ def exported_echo(args):
             tokio::runtime::Handle::current(),
         ));
         let project = crate::store::project_id(dir.path());
-        let compactor = Arc::new(tower_agent_runtime::Compactor::new(
-            tower_agent_runtime::CompactionSettings::default(),
+        let compactor = Arc::new(tower_agent::runtime::Compactor::new(
+            tower_agent::runtime::CompactionSettings::default(),
         ));
-        let known = tower_agent_runtime::Compaction {
+        let known = tower_agent::runtime::Compaction {
             summary: "已有摘要".into(),
             first_kept: 1,
             tokens_before: 99,

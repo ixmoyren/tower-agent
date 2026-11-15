@@ -10,6 +10,7 @@ workspace = true
 
 [features]
 default = [
+    "dynamic",
     "codemode",
     "jit",
     "mcp",
@@ -20,7 +21,7 @@ default = [
 # 可选的前端无关 UI 会话插件 / 协议 / 插件 SDK。
 ui = ["dep:tower-agent-plugin-ui"]
 protocol = ["dep:tower-agent-protocol"]
-plugin-sdk = []
+dynamic = ["tower-agent-plugin-sdk/dynamic", "tower-agent-plugin-host/dynamic"]
 # 默认存储后端：内嵌 Turso（持久化 config / provider 凭据 / 会话 / 历史 / 记忆）。
 storage-turso = ["dep:tower-agent-plugin-turso", "tower-agent-plugin-sdk/storage"]
 # codemode 的引擎无关宿主入口；具体解释器由下面两个子 feature 引入。
@@ -36,7 +37,7 @@ rquickjs = ["codemode", "jit", "dep:tower-agent-plugin-rquickjs"]
 
 [dependencies]
 tower-agent-core = { workspace = true }
-tower-agent-plugin-host = { workspace = true }
+tower-agent-plugin-host = { workspace = true, default-features = false }
 tower-agent-runtime = { workspace = true }
 tower-agent-provider = { workspace = true }
 tower-agent-plugin-tools = { workspace = true }

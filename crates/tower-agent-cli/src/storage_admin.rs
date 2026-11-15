@@ -6,8 +6,8 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use tokio::runtime::Runtime;
-use tower_agent_plugin_sdk::storage::{StorageBackendRegistration, StorageError, StorageManager};
-use tower_agent_plugin_turso::TursoStorage;
+use tower_agent::plugin_sdk::storage::{StorageBackendRegistration, StorageError, StorageManager};
+use tower_agent::turso::TursoStorage;
 
 use crate::{
     args::StorageAction,
@@ -191,7 +191,7 @@ fn render_status(names: &BTreeSet<String>, control: &StorageControl) -> String {
 mod tests {
     use semver::Version;
     use tempfile::TempDir;
-    use tower_agent_plugin_sdk::storage::{
+    use tower_agent::plugin_sdk::storage::{
         ConfigScope, ConfigStore, StoragePlugin, StorageSnapshot,
     };
 
@@ -199,12 +199,12 @@ mod tests {
 
     fn backend(
         name: &str,
-        storage: Arc<dyn tower_agent_plugin_sdk::storage::Storage>,
+        storage: Arc<dyn tower_agent::plugin_sdk::storage::Storage>,
     ) -> StorageBackendRegistration {
         StoragePlugin::new(name, Version::new(1, 0, 0), storage).registration()
     }
 
-    fn open_backend(runtime: &Runtime) -> Arc<dyn tower_agent_plugin_sdk::storage::Storage> {
+    fn open_backend(runtime: &Runtime) -> Arc<dyn tower_agent::plugin_sdk::storage::Storage> {
         let storage = runtime
             .block_on(TursoStorage::in_memory())
             .expect("open in-memory backend");

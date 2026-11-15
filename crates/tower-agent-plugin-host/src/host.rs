@@ -6,12 +6,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
+
+#[cfg(feature = "dynamic")]
+use std::path::Path;
 
 use futures_util::StreamExt as _;
 use semver::Version;
@@ -34,6 +36,7 @@ use tower_agent_plugin_sdk::vfs::{
     WorkspaceReader, WorkspaceWriter,
 };
 
+#[cfg(feature = "dynamic")]
 use crate::bridge::host_bridge;
 
 pub use tower_agent_plugin_sdk::jit::{HostCall, ShadowedTool};
@@ -1145,6 +1148,7 @@ impl Host {
         Ok(Value::Null)
     }
 
+    #[cfg(feature = "dynamic")]
     /// 从目录安装动态插件。扫描、`dlopen`、ABI 适配与注册都在
     /// `tower-agent-plugin` 的加载器里；这里只提供宿主回调桥与注册表归属。
     ///
@@ -1180,6 +1184,7 @@ impl Host {
     ///
     /// 同上：库会被加载并执行。
     #[allow(unsafe_code)]
+    #[cfg(feature = "dynamic")]
     pub unsafe fn install_from_config_dir(self: &Arc<Self>) -> Result<Vec<String>, PluginError> {
         let Some(dir) = config_plugin_dir() else {
             return Ok(Vec::new());

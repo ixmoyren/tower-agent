@@ -13,7 +13,7 @@ path = "src/main.rs"
 workspace = true
 
 [features]
-default = ["codemode", "jit", "mcp", "monty", "rquickjs"]
+default = ["codemode", "jit", "mcp", "monty", "rquickjs", "dynamic", "ui", "storage-turso"]
 # 为 shell / codemode（wasmtime）挂一次 FUSE，让外部进程看到完整 VFS 视图。
 codemode = ["tower-agent/codemode"]
 jit = ["tower-agent/jit"]
@@ -22,34 +22,24 @@ monty = [
     "codemode",
     "jit",
     "tower-agent/monty",
-    "dep:tower-agent-plugin-monty",
 ]
 rquickjs = [
     "codemode",
     "jit",
     "tower-agent/rquickjs",
-    "dep:tower-agent-plugin-rquickjs",
 ]
+dynamic = ["tower-agent/dynamic"]
+ui = ["tower-agent/ui"]
+storage-turso = ["tower-agent/storage-turso"]
 
 [dependencies]
-tower-agent-core = { workspace = true }
-tower-agent-runtime = { workspace = true }
-tower-agent-provider = { workspace = true }
-tower-agent-plugin = { workspace = true }
-tower-agent-plugin-host = { workspace = true }
-tower-agent-plugin-sdk = { workspace = true, features = ["codemode", "dynamic", "jit", "provider", "storage"] }
 tower-agent-tui = { workspace = true }
-tower-agent-vfs = { workspace = true }
-tower-agent-plugin-monty = { workspace = true, optional = true }
-tower-agent-plugin-rquickjs = { workspace = true, optional = true }
 clap = { version = "4.6", features = ["derive"] }
 futures-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tower = { workspace = true }
-tower-agent-plugin-turso.workspace = true
-tower-agent-plugin-ui.workspace = true
 tower-agent = { workspace = true, default-features = false }
 dirs.workspace = true
 toml = "1.1.8"

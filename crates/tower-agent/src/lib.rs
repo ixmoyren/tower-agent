@@ -8,7 +8,7 @@
 //! - [`provider`]：provider Services 与 Models 路由；
 //! - [`tools`]：六个内置工具插件；
 //! - [`mcp`]：静态内置 MCP client 插件（feature `mcp`）；
-//! - [`plugins`]：插件宿主（静态 / 动态 / 热重载）；`plugin-sdk` feature 打开作者 SDK；
+//! - [`plugins`]：插件宿主（静态 / 动态 / 热重载）；`plugin_sdk` 再导出作者 SDK；
 //!   `ui` feature 打开前端无关的 `tower-agent-plugin-ui` 会话插件。
 //!
 //! tower-native：`runtime::Agent` 实现 `core::AgentServiceExt`/`Service<AgentRequest>`，
@@ -31,12 +31,7 @@ pub use tower_agent_plugin_mcp as mcp;
 pub use tower_agent_plugin_monty as monty;
 #[cfg(feature = "rquickjs")]
 pub use tower_agent_plugin_rquickjs as rquickjs;
-#[cfg(any(
-    feature = "plugin-sdk",
-    feature = "storage-turso",
-    feature = "codemode",
-    feature = "jit"
-))]
+#[cfg(any(feature = "storage-turso", feature = "codemode", feature = "jit"))]
 pub use tower_agent_plugin_sdk as plugin_sdk;
 #[cfg(feature = "storage-turso")]
 pub use tower_agent_plugin_turso as turso;

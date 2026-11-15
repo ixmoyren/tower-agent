@@ -8,10 +8,14 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["dynamic"]
+dynamic = ["tower-agent-plugin/dynamic"]
+
 [dependencies]
 tower-agent-core = { workspace = true }
 tower-agent-runtime = { workspace = true }
-tower-agent-plugin = { workspace = true, features = ["dynamic"] }
+tower-agent-plugin = { workspace = true }
 tower-agent-plugin-sdk = { workspace = true, features = ["jit", "vfs"] }
 tower-agent-provider = { workspace = true }
 base64 = "0.22"

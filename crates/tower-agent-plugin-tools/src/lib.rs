@@ -25,7 +25,7 @@ pub mod path_utils;
 pub mod plugin;
 pub mod queue;
 pub mod support;
-pub mod truncate;
+pub use tower_agent_plugin_sdk::truncate;
 
 pub use edit::{
     EditTool, EditToolOptions, create_edit_tool, create_edit_tool_with_queue,

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use tower::{ServiceBuilder, limit::ConcurrencyLimitLayer};
-use tower_agent_runtime::{
+use tower_agent::runtime::{
     Agent, AgentOptions, AgentServiceExt as _, BoxAgentControl, BoxAgentService,
 };
 

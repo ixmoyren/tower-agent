@@ -32,9 +32,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tower_agent_plugin_sdk::codemode::{EngineSelection, ScriptLanguage};
-use tower_agent_plugin_sdk::storage::{ConfigScope, StorageError};
-use tower_agent_runtime::{ShutdownCoordinator, ShutdownOptions};
+use tower_agent::plugin_sdk::codemode::{EngineSelection, ScriptLanguage};
+use tower_agent::plugin_sdk::storage::{ConfigScope, StorageError};
+use tower_agent::runtime::{ShutdownCoordinator, ShutdownOptions};
 
 fn main() -> ExitCode {
     let args = match parse(std::env::args().skip(1)) {
@@ -231,7 +231,7 @@ fn main() -> ExitCode {
                 match result {
                     Ok(setup) => setup,
                     // TUI 里缺凭据可以用 `/login` 补，先进界面而不是直接退出。
-                    Err(tower_agent_provider::ProviderPluginError::MissingCredentials {
+                    Err(tower_agent::provider::ProviderPluginError::MissingCredentials {
                         ..
                     }) if !print_mode => provider::unconfigured_setup(),
                     Err(error) => {
@@ -301,9 +301,9 @@ fn main() -> ExitCode {
     // 上下文压缩：核心能力，设置来自 storage（user / project 有效值，缺省对齐 pi）。
     let compaction = match &store {
         Some(store) => runtime.block_on(store.compaction_settings(Some(&project))),
-        None => tower_agent_runtime::CompactionSettings::default(),
+        None => tower_agent::runtime::CompactionSettings::default(),
     };
-    let compactor = Arc::new(tower_agent_runtime::Compactor::new(compaction));
+    let compactor = Arc::new(tower_agent::runtime::Compactor::new(compaction));
     // 续接会话时恢复持久化的压缩状态，避免重新摘要一遍。
     if let Some(record) = &resume_record
         && let Some(restored) = store::compaction_from_record(record)
@@ -351,7 +351,7 @@ fn main() -> ExitCode {
     let session = match &mcp_plugin {
         Some(plugin) => {
             if let Err(error) = session.install_static_plugin(
-                Arc::clone(plugin) as Arc<dyn tower_agent_plugin::StaticPlugin>
+                Arc::clone(plugin) as Arc<dyn tower_agent::plugin::StaticPlugin>
             ) {
                 eprintln!("MCP 插件安装失败：{error}");
                 return ExitCode::FAILURE;
@@ -459,7 +459,7 @@ fn load_mcp_plugin(
         return Ok(None);
     }
     let plugin = runtime.block_on(mcp::load_plugin(
-        store.map(|store| store as &dyn tower_agent_plugin_sdk::storage::ConfigStore),
+        store.map(|store| store as &dyn tower_agent::plugin_sdk::storage::ConfigStore),
         project,
     ))?;
     let Some(plugin) = plugin else {
@@ -475,12 +475,12 @@ fn load_mcp_plugin(
 /// 但写回不会丢）。失败时返回 `None`，调用方回退到 `cwd`。
 fn prepare_execution_root(
     runtime: &tokio::runtime::Runtime,
-    workspace: &tower_agent_vfs::Workspace,
-) -> Option<tower_agent_vfs::ExecutionRoot> {
+    workspace: &tower_agent::vfs::Workspace,
+) -> Option<tower_agent::vfs::ExecutionRoot> {
     let root = workspace.execution_root().or_else(|_| {
         runtime.block_on(
             workspace
-                .materialize_execution_root(tower_agent_vfs::MaterializeOptions::writable()),
+                .materialize_execution_root(tower_agent::vfs::MaterializeOptions::writable()),
         )
     });
     match root {
@@ -494,10 +494,10 @@ fn prepare_execution_root(
     }
 }
 
-fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Workspace, String> {
-    let workspace = tower_agent_vfs::Workspace::local(cwd).map_err(|error| error.to_string())?;
+fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent::vfs::Workspace, String> {
+    let workspace = tower_agent::vfs::Workspace::local(cwd).map_err(|error| error.to_string())?;
     for spec in specs {
-        let mount = tower_agent_plugin_sdk::codemode::Mount::parse(spec)?;
+        let mount = tower_agent::plugin_sdk::codemode::Mount::parse(spec)?;
         let explicit_guest = spec.split(':').skip(1).any(|part| part.starts_with('/'));
         let guest = if explicit_guest {
             mount.guest.clone()
@@ -515,12 +515,12 @@ fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Work
             cwd.join(&mount.host)
         };
         let mode = if mount.read_only {
-            tower_agent_vfs::MountMode::ReadOnly
+            tower_agent::vfs::MountMode::ReadOnly
         } else {
-            tower_agent_vfs::MountMode::ReadWrite
+            tower_agent::vfs::MountMode::ReadWrite
         };
         let virtual_path =
-            tower_agent_vfs::VfsPath::parse(&guest).map_err(|error| error.to_string())?;
+            tower_agent::vfs::VfsPath::parse(&guest).map_err(|error| error.to_string())?;
         workspace
             .mount_host(host, virtual_path, mode)
             .map_err(|error| error.to_string())?;
@@ -531,11 +531,11 @@ fn build_workspace(cwd: &Path, specs: &[String]) -> Result<tower_agent_vfs::Work
 fn print_sessions() -> ExitCode {
     #[cfg(feature = "rquickjs")]
     {
-        let Some(root) = tower_agent_plugin_sdk::codemode::sessions_root() else {
+        let Some(root) = tower_agent::plugin_sdk::codemode::sessions_root() else {
             eprintln!("拿不到配置目录，无法列出会话。");
             return ExitCode::FAILURE;
         };
-        let sessions = tower_agent_plugin_sdk::codemode::list_sessions_in(&root);
+        let sessions = tower_agent::plugin_sdk::codemode::list_sessions_in(&root);
         println!(
             "codemode 会话（{} 个，{})：",
             sessions.len(),
@@ -556,11 +556,11 @@ fn print_sessions() -> ExitCode {
 fn clear_session(name: &str) -> ExitCode {
     #[cfg(feature = "rquickjs")]
     {
-        let Some(root) = tower_agent_plugin_sdk::codemode::sessions_root() else {
+        let Some(root) = tower_agent::plugin_sdk::codemode::sessions_root() else {
             eprintln!("拿不到配置目录，无法清理会话。");
             return ExitCode::FAILURE;
         };
-        match tower_agent_plugin_sdk::codemode::clear_session_in(&root, name) {
+        match tower_agent::plugin_sdk::codemode::clear_session_in(&root, name) {
             Ok(true) => {
                 println!("已删除 codemode 会话 `{name}`。");
                 ExitCode::SUCCESS
@@ -810,8 +810,8 @@ fn print_tools(codemode: bool) {
         {
             println!(
                 "  {:<12} {}",
-                tower_agent_plugin_rquickjs::TOOL_NAME,
-                tower_agent_plugin_rquickjs::tool_description()
+                tower_agent::rquickjs::TOOL_NAME,
+                tower_agent::rquickjs::tool_description()
                     .lines()
                     .next()
                     .unwrap_or_default()
@@ -855,7 +855,7 @@ fn warn_unknown_tool(name: &str) {
 /// 3. 第一个有存储凭据的 provider。
 fn default_provider(
     snapshot: &store::StoreSnapshot,
-    registry: &tower_agent_provider::ProviderRegistry,
+    registry: &tower_agent::provider::ProviderRegistry,
 ) -> Option<String> {
     let configured = snapshot
         .default_provider
@@ -1033,7 +1033,7 @@ async fn cli_shutdown_signal() {
     }
 }
 
-fn log_shutdown_report(report: &tower_agent_runtime::ShutdownReport, verbose: bool) {
+fn log_shutdown_report(report: &tower_agent::runtime::ShutdownReport, verbose: bool) {
     // 信号触发的停机在 stderr 输出一行阶段耗时，便于排查停机卡点；正常跑完的
     // 一次 CLI 调用保持安静，只在真的有问题时出声。
     if verbose || report.forced || report.remaining_operations > 0 || !report.hook_errors.is_empty()
@@ -1132,7 +1132,7 @@ mod tests {
 
         struct Hook(Arc<AtomicUsize>);
 
-        impl tower_agent_runtime::ShutdownHook for Hook {
+        impl tower_agent::runtime::ShutdownHook for Hook {
             fn shutdown(&self) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
                 let calls = Arc::clone(&self.0);
                 Box::pin(async move {
@@ -1152,20 +1152,20 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             shutdown.state(),
-            tower_agent_runtime::ShutdownState::Stopped
+            tower_agent::runtime::ShutdownState::Stopped
         );
     }
 
     #[test]
     fn print_renderer_formats_core_events() {
-        use tower_agent_runtime::{AgentEvent, AgentMessage};
+        use tower_agent::runtime::{AgentEvent, AgentMessage};
         let mut out: Vec<u8> = Vec::new();
         write_event(
             &mut out,
             &AgentEvent::MessageEnd {
-                message: AgentMessage::Message(tower_agent_provider::Message::User(
-                    tower_agent_provider::UserMessage {
-                        content: tower_agent_provider::UserContent::Text("你好".into()),
+                message: AgentMessage::Message(tower_agent::provider::Message::User(
+                    tower_agent::provider::UserMessage {
+                        content: tower_agent::provider::UserContent::Text("你好".into()),
                         timestamp: 0,
                     },
                 )),

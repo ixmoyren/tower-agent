@@ -55,7 +55,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 
 | Crate                          | 职责                                                                                                               |
 |--------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| `tower-agent`                  | **门面与装配层**：再导出 core / runtime / provider / tools / plugin，并装配宿主插件（可选 ui/protocol/plugin-sdk） |
+| `tower-agent`                  | **门面与装配层**：再导出 core / runtime / provider / tools / plugin，并装配宿主插件（可选 ui/protocol） |
 | `tower-agent-core`             | **契约**：`AgentRequest`/`AgentResponse`/`AgentEventStream`、消息与事件、工具边界、Layer 扩展点、错误              |
 | `tower-agent-runtime`          | **运行时**：`Agent` 编排循环、队列、事件总线；无状态 / 池化 Service 适配                                           |
 | `tower-agent-provider`         | **Provider 协议**：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约；不含具体厂商实现               |
@@ -102,6 +102,14 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 ## 快速开始
 
 **前置要求**：Rust **nightly**（见 `rust-toolchain.toml`）、edition 2024。
+
+**库嵌入**：facade 默认启用全部插件（codemode/jit/mcp/monty/rquickjs/turso）。只需要核心能力时关闭默认特性：
+
+```toml
+tower-agent = { version = "0.1", default-features = false, features = ["codemode"] }
+```
+
+按需选择 `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `ui` / `protocol`。
 
 ```sh
 # 构建（二进制名 tower-agent）

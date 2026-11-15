@@ -28,6 +28,7 @@ pub mod provider;
 #[cfg(feature = "storage")]
 pub mod storage;
 #[cfg(feature = "vfs")]
+pub mod truncate;
 pub mod vfs;
 pub mod tool;
 #[cfg(feature = "wasmtime")]

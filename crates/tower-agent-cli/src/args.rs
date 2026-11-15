@@ -7,7 +7,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
-use tower_agent_plugin_sdk::codemode::ScriptLanguage;
+use tower_agent::plugin_sdk::codemode::ScriptLanguage;
 
 /// 配置作用域（对应 storage 的 `ConfigScope`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn codemode_engine_cli_flag_overrides_config() {
-        use tower_agent_plugin_sdk::codemode::EngineSelection;
+        use tower_agent::plugin_sdk::codemode::EngineSelection;
 
         let args = parse_ok(&["--codemode-engine", "monty"]);
         let selection = EngineSelection {
@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn codemode_config_engine_is_used_without_cli_override() {
-        use tower_agent_plugin_sdk::codemode::EngineSelection;
+        use tower_agent::plugin_sdk::codemode::EngineSelection;
 
         let selection = EngineSelection {
             cli: None,
@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn codemode_script_metadata_overrides_process_default() {
-        use tower_agent_plugin_sdk::codemode::{EngineSelection, ScriptMetadata};
+        use tower_agent::plugin_sdk::codemode::{EngineSelection, ScriptMetadata};
 
         let selection = EngineSelection {
             cli: Some(ScriptLanguage::Monty),

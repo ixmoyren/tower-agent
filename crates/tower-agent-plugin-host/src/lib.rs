@@ -28,6 +28,7 @@
 //! # }
 //! ```
 
+#[cfg(feature = "dynamic")]
 mod bridge;
 mod host;
 

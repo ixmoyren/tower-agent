@@ -71,7 +71,7 @@ dependencies are declared once through workspace dependencies.
 
 | Crate                          | Responsibility                                                                                                                                    |
 |--------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
-| `tower-agent`                  | **Facade and assembly layer**: re-exports core / runtime / provider / tools / plugin and assembles host plugins (optional ui/protocol/plugin-sdk) |
+| `tower-agent`                  | **Facade and assembly layer**: re-exports core / runtime / provider / tools / plugin and assembles host plugins (optional ui/protocol) |
 | `tower-agent-core`             | **Contracts**: `AgentRequest`/`AgentResponse`/`AgentEventStream`, messages & events, tool boundary, layer extension points, errors                |
 | `tower-agent-runtime`          | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                                           |
 | `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
@@ -117,6 +117,14 @@ oversized allocations become traps that never take down the host process.
 ## Quick start
 
 **Prerequisites**: Rust **nightly** (see `rust-toolchain.toml`), edition 2024.
+
+**Library embedding**: the facade enables all plugins by default (codemode/jit/mcp/monty/rquickjs/turso). Disable defaults for a smaller graph:
+
+```toml
+tower-agent = { version = "0.1", default-features = false, features = ["codemode"] }
+```
+
+Pick `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `ui` / `protocol` as needed.
 
 ```sh
 # Build (binary name: tower-agent)
