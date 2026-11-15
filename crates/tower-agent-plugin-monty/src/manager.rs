@@ -24,7 +24,7 @@ use tower_agent_plugin_sdk::jit::{
     HostCall, JitHostServices, JitScriptOptions, JitSummary, JitWriteOptions, ShadowedTool,
 };
 use tower_agent_plugin_sdk::jit_host::JitHost;
-use tower_agent_vfs::{ExecutionRoot, Workspace};
+use tower_agent_plugin_sdk::vfs::{ExecutionRoot, Workspace};
 
 /// monty `/work` 执行根的来源。
 #[derive(Debug, Clone)]
@@ -311,7 +311,7 @@ impl ModManager {
             Ok(root) => root,
             Err(_) => self
                 .workspace
-                .materialize_execution_root(tower_agent_vfs::MaterializeOptions::writable())
+                .materialize_execution_root(tower_agent_plugin_sdk::vfs::MaterializeOptions::writable())
                 .await
                 .map_err(|error| PluginError::Load {
                     plugin: "workspace".to_owned(),
@@ -334,7 +334,7 @@ impl ModManager {
     /// 执行根不是物化副本（`Direct`/`Materialized`）时返回 `Ok(None)`。
     pub async fn flush_materialized_workspace(
         &self,
-    ) -> Result<Option<tower_agent_vfs::MaterializeReport>, PluginError> {
+    ) -> Result<Option<tower_agent_plugin_sdk::vfs::MaterializeReport>, PluginError> {
         // 先取出克隆再释放锁：`MaterializedWorkspace` 是 cheap clone，
         // 避免把 `MutexGuard` 带过 await 点。
         let materialized = {
@@ -1054,7 +1054,7 @@ mod workspace_mount_tests {
 
     use tower_agent_plugin_sdk::PluginRegistry;
     use tower_agent_plugin_sdk::jit::JitHostServices;
-    use tower_agent_vfs::{VfsPath, Workspace};
+    use tower_agent_plugin_sdk::vfs::{VfsPath, Workspace};
 
     use super::{ModManager, WorkspaceMount};
 

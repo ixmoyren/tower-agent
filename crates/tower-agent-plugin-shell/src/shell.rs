@@ -1,7 +1,7 @@
 //! `shell` 工具：内嵌 bashkit 的 bash 兼容执行器。
 //!
 //! 命令在**当前进程内**由 bashkit 解释执行，文件系统通过
-//! [`tower_agent_vfs::WorkspaceFs`] 落到工作区 VFS（挂载、只读、配额、审计
+//! [`WorkspaceFs`] 落到工作区 VFS（挂载、只读、配额、审计
 //! 全部生效），不依赖宿主 bash、也不把工作区投影成宿主目录。
 //!
 //! - 同一个工具复用一条持久 bashkit 会话：变量 / 函数 / 别名跨命令保留；
@@ -34,7 +34,7 @@ use tower_agent_plugin_tools::truncate::{
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
 use crate::workspace_fs::WorkspaceFs;
-use tower_agent_vfs::Workspace;
+use tower_agent_plugin_sdk::vfs::Workspace;
 
 /// `structuredContent.output` 的上限。
 const STRUCTURED_OUTPUT_MAX_BYTES: usize = 1024 * 1024;

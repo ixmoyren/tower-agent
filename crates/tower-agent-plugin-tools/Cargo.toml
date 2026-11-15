@@ -22,9 +22,8 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 tower = { workspace = true }
 tower-agent-runtime = { workspace = true }
-tower-agent-vfs = { workspace = true }
 tower-agent-provider = { workspace = true }
-tower-agent-plugin-sdk.workspace = true
+tower-agent-plugin-sdk = { workspace = true, features = ["vfs"] }
 unicode-normalization = "0.1"
 
 [dev-dependencies]

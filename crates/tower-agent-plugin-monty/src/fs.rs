@@ -10,7 +10,7 @@ use monty_types::{
     ExcType, FileMode, MontyException, MontyFileHandle, MontyObject, dir_stat, file_stat,
     scan::{EntryInfo, ScanArgs, ScanEntry, ScanReply},
 };
-use tower_agent_vfs::{
+use tower_agent_plugin_sdk::vfs::{
     VfsError, VfsKind, VfsPath, Workspace, WriteOptions,
 };
 
@@ -447,7 +447,7 @@ async fn scan(
     Ok(ScanReply::Tree(entries).into_object())
 }
 
-fn entry_info(metadata: &tower_agent_vfs::VfsMetadata, is_symlink: bool) -> EntryInfo {
+fn entry_info(metadata: &tower_agent_plugin_sdk::vfs::VfsMetadata, is_symlink: bool) -> EntryInfo {
     EntryInfo {
         is_dir: metadata.kind == VfsKind::Directory,
         is_file: metadata.kind == VfsKind::File,

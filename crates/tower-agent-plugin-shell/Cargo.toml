@@ -14,7 +14,6 @@ unsafe_code = "allow"
 
 [dependencies]
 bashkit = { version = "0.20", default-features = false }
-tower-agent-vfs = { workspace = true }
 futures-util.workspace = true
 serde_json.workspace = true
 stabby.workspace = true
@@ -22,7 +21,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-util.workspace = true
 tower.workspace = true
-tower-agent-plugin-sdk = { workspace = true, features = ["dynamic"] }
+tower-agent-plugin-sdk = { workspace = true, features = ["dynamic", "vfs"] }
 tower-agent-provider.workspace = true
 tower-agent-runtime.workspace = true
 tower-agent-plugin-tools.workspace = true

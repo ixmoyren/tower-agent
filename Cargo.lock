@@ -4968,7 +4968,6 @@ dependencies = [
  "tower-agent-plugin-sdk",
  "tower-agent-provider",
  "tower-agent-runtime",
- "tower-agent-vfs",
 ]
 
 [[package]]
@@ -5008,7 +5007,6 @@ dependencies = [
  "tower-agent-provider",
  "tower-agent-runtime",
  "tower-agent-sandbox",
- "tower-agent-vfs",
  "tracing",
  "wasmtime",
 ]
@@ -5046,7 +5044,6 @@ dependencies = [
  "tower-agent-plugin-tools",
  "tower-agent-provider",
  "tower-agent-sandbox",
- "tower-agent-vfs",
  "wasmtime",
  "wasmtime-wasi",
 ]
@@ -5092,7 +5089,6 @@ dependencies = [
  "tower-agent-plugin-tools",
  "tower-agent-provider",
  "tower-agent-runtime",
- "tower-agent-vfs",
 ]
 
 [[package]]
@@ -5115,7 +5111,6 @@ dependencies = [
  "tower-agent-plugin-sdk",
  "tower-agent-provider",
  "tower-agent-runtime",
- "tower-agent-vfs",
  "unicode-normalization",
 ]
 

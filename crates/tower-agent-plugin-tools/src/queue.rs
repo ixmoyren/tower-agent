@@ -6,12 +6,12 @@
 use std::{
     collections::HashMap,
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 use tokio::sync::Mutex as AsyncMutex;
-use tower_agent_vfs::VfsPath;
+use tower_agent_plugin_sdk::vfs::VfsPath;
 
 /// 按文件串行化的修改队列。
 #[derive(Clone, Default)]
@@ -46,17 +46,6 @@ impl FileMutationQueue {
         self.run_with_key(format!("vfs:{}", path.as_str()), f).await
     }
 
-    /// 在队列中执行 `f`，保证同一文件上的修改互不并发。
-    pub async fn run<F, Fut, T>(&self, path: &Path, f: F) -> T
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = T>,
-    {
-        let key = queue_key(path).await;
-        self.run_with_key(key.to_string_lossy().into_owned(), f)
-            .await
-    }
-
     async fn run_with_key<F, Fut, T>(&self, key: String, f: F) -> T
     where
         F: FnOnce() -> Fut,
@@ -87,24 +76,6 @@ impl FileMutationQueue {
     }
 }
 
-async fn queue_key(path: &Path) -> PathBuf {
-    match tokio::fs::canonicalize(path).await {
-        Ok(canonical) => canonical,
-        // 目标还不存在（ENOENT/ENOTDIR）时退回绝对路径。
-        Err(_) => match path.canonicalize() {
-            Ok(canonical) => canonical,
-            Err(_) => {
-                if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    std::env::current_dir()
-                        .map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
-                }
-            }
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -116,6 +87,7 @@ mod tests {
     };
 
     use super::FileMutationQueue;
+    use tower_agent_plugin_sdk::vfs::VfsPath;
 
     #[tokio::test]
     async fn same_path_is_serialized() {
@@ -129,8 +101,9 @@ mod tests {
             let active = Arc::clone(&active);
             let max_active = Arc::clone(&max_active);
             handles.push(tokio::spawn(async move {
+                let path = VfsPath::parse("/tmp/queue-test-file").unwrap();
                 queue
-                    .run(std::path::Path::new("/tmp/queue-test-file"), || async {
+                    .run_vfs(&path, || async {
                         let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                         max_active.fetch_max(now, Ordering::SeqCst);
                         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -158,8 +131,9 @@ mod tests {
             let queue = queue.clone();
             let barrier = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
+                let path = VfsPath::parse(name).unwrap();
                 queue
-                    .run(std::path::Path::new(name), || async {
+                    .run_vfs(&path, || async {
                         barrier.wait().await;
                     })
                     .await;

@@ -29,7 +29,7 @@ use tower_agent_plugin_sdk::codemode::{
 };
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
 use tower_agent_runtime::{ShutdownHook, ToolCallRequest};
-use tower_agent_vfs::{
+use tower_agent_plugin_sdk::vfs::{
     ScopedWorkspace, TempRoot, VfsLayout, VfsOpenOptions, VfsReader, VfsWriter, Workspace,
     WorkspaceReader, WorkspaceWriter,
 };
@@ -41,7 +41,7 @@ pub use tower_agent_plugin_sdk::jit::{HostCall, ShadowedTool};
 /// 动态插件 vfs host 协议版本。
 pub const VFS_HOST_PROTOCOL_VERSION: u32 = 1;
 /// 插件 vfs 审计回调。
-type VfsAuditSink = std::sync::Arc<dyn Fn(&tower_agent_vfs::VfsAuditEvent) + Send + Sync>;
+type VfsAuditSink = std::sync::Arc<dyn Fn(&tower_agent_plugin_sdk::vfs::VfsAuditEvent) + Send + Sync>;
 
 /// 可嵌入的宿主能力中心。
 ///
@@ -63,14 +63,14 @@ pub struct Host {
     workspace_root: Mutex<Option<std::path::PathBuf>>,
     /// 可选的工作区 VFS；动态插件通过 `vfs_*` 函数访问。
     vfs: Mutex<Option<ScopedWorkspace>>,
-    vfs_temp_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
-    vfs_config_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
-    vfs_cache_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
-    vfs_data_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
+    vfs_temp_quota: Mutex<tower_agent_plugin_sdk::vfs::WorkspaceQuota>,
+    vfs_config_quota: Mutex<tower_agent_plugin_sdk::vfs::WorkspaceQuota>,
+    vfs_cache_quota: Mutex<tower_agent_plugin_sdk::vfs::WorkspaceQuota>,
+    vfs_data_quota: Mutex<tower_agent_plugin_sdk::vfs::WorkspaceQuota>,
     /// 允许写工作区的插件；其余插件在只读 scope 下运行。
     vfs_writable: Mutex<std::collections::BTreeSet<String>>,
     /// 每个插件的子目录 scope；缺省为工作区根。
-    vfs_scopes: Mutex<std::collections::BTreeMap<String, tower_agent_vfs::VfsPath>>,
+    vfs_scopes: Mutex<std::collections::BTreeMap<String, tower_agent_plugin_sdk::vfs::VfsPath>>,
     vfs_known_plugins: Mutex<std::collections::BTreeSet<String>>,
     plugin_shutdown_hooks: Mutex<Vec<Arc<dyn ShutdownHook>>>,
     self_weak: std::sync::OnceLock<std::sync::Weak<Host>>,
@@ -111,10 +111,10 @@ impl Host {
             kv: Mutex::new(BTreeMap::new()),
             workspace_root: Mutex::new(None),
             vfs: Mutex::new(None),
-            vfs_temp_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
-            vfs_config_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
-            vfs_cache_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
-            vfs_data_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
+            vfs_temp_quota: Mutex::new(tower_agent_plugin_sdk::vfs::WorkspaceQuota::default()),
+            vfs_config_quota: Mutex::new(tower_agent_plugin_sdk::vfs::WorkspaceQuota::default()),
+            vfs_cache_quota: Mutex::new(tower_agent_plugin_sdk::vfs::WorkspaceQuota::default()),
+            vfs_data_quota: Mutex::new(tower_agent_plugin_sdk::vfs::WorkspaceQuota::default()),
             vfs_writable: Mutex::new(std::collections::BTreeSet::new()),
             vfs_scopes: Mutex::new(std::collections::BTreeMap::new()),
             vfs_known_plugins: Mutex::new(std::collections::BTreeSet::new()),
@@ -160,7 +160,7 @@ impl Host {
         let config_quota = *self.vfs_config_quota.lock().expect("vfs config quota poisoned");
         let cache_quota = *self.vfs_cache_quota.lock().expect("vfs cache quota poisoned");
         let data_quota = *self.vfs_data_quota.lock().expect("vfs data quota poisoned");
-        let scope = ScopedWorkspace::new(workspace, tower_agent_vfs::VfsPath::root(), read_only)
+        let scope = ScopedWorkspace::new(workspace, tower_agent_plugin_sdk::vfs::VfsPath::root(), read_only)
             .with_temp_quota(temp_quota)
             .with_config_quota(config_quota)
             .with_cache_quota(cache_quota)
@@ -169,7 +169,7 @@ impl Host {
     }
 
     /// 设置 temp 的独立配额（默认不限；不计入 workspace 配额）。
-    pub fn set_vfs_temp_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+    pub fn set_vfs_temp_quota(&self, quota: tower_agent_plugin_sdk::vfs::WorkspaceQuota) {
         *self.vfs_temp_quota.lock().expect("vfs temp quota poisoned") = quota;
         if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
             *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_temp_quota(quota));
@@ -183,7 +183,7 @@ impl Host {
 
     /// 把某个插件的 vfs 作用域限制到子目录（例如 `/tenants/a`）。
     pub fn set_vfs_scope(&self, plugin: &str, root: &str) -> Result<(), String> {
-        let root = tower_agent_vfs::VfsPath::parse(root).map_err(|error| error.to_string())?;
+        let root = tower_agent_plugin_sdk::vfs::VfsPath::parse(root).map_err(|error| error.to_string())?;
         self.vfs_scopes
             .lock()
             .expect("vfs scopes poisoned")
@@ -200,7 +200,7 @@ impl Host {
     }
 
     /// 设置 config 的独立配额。
-    pub fn set_vfs_config_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+    pub fn set_vfs_config_quota(&self, quota: tower_agent_plugin_sdk::vfs::WorkspaceQuota) {
         *self.vfs_config_quota.lock().expect("vfs config quota poisoned") = quota;
         if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
             *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_config_quota(quota));
@@ -208,7 +208,7 @@ impl Host {
     }
 
     /// 设置 cache 的独立配额。
-    pub fn set_vfs_cache_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+    pub fn set_vfs_cache_quota(&self, quota: tower_agent_plugin_sdk::vfs::WorkspaceQuota) {
         *self.vfs_cache_quota.lock().expect("vfs cache quota poisoned") = quota;
         if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
             *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_cache_quota(quota));
@@ -216,7 +216,7 @@ impl Host {
     }
 
     /// 设置 data 的独立配额。
-    pub fn set_vfs_data_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+    pub fn set_vfs_data_quota(&self, quota: tower_agent_plugin_sdk::vfs::WorkspaceQuota) {
         *self.vfs_data_quota.lock().expect("vfs data quota poisoned") = quota;
         if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
             *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_data_quota(quota));
@@ -236,7 +236,7 @@ impl Host {
     /// 注入插件 vfs 操作的审计回调（actor 为插件名）。
     pub fn set_vfs_audit_sink(
         &self,
-        sink: impl Fn(&tower_agent_vfs::VfsAuditEvent) + Send + Sync + 'static,
+        sink: impl Fn(&tower_agent_plugin_sdk::vfs::VfsAuditEvent) + Send + Sync + 'static,
     ) {
         *self.vfs_audit.lock().expect("vfs audit poisoned") = Some(std::sync::Arc::new(sink));
     }
@@ -271,11 +271,11 @@ impl Host {
         let Some(sink) = sink else {
             return;
         };
-        let Ok(path) = tower_agent_vfs::VfsPath::parse(path) else {
+        let Ok(path) = tower_agent_plugin_sdk::vfs::VfsPath::parse(path) else {
             return;
         };
-        let target = target.and_then(|target| tower_agent_vfs::VfsPath::parse(target).ok());
-        sink(&tower_agent_vfs::VfsAuditEvent {
+        let target = target.and_then(|target| tower_agent_plugin_sdk::vfs::VfsPath::parse(target).ok());
+        sink(&tower_agent_plugin_sdk::vfs::VfsAuditEvent {
             operation,
             path,
             target,
@@ -742,8 +742,8 @@ impl Host {
                         .map(|entry| json!({
                             "path": entry.path.as_str(),
                             "kind": match entry.kind {
-                                tower_agent_vfs::VfsKind::Directory => "directory",
-                                tower_agent_vfs::VfsKind::File => "file",
+                                tower_agent_plugin_sdk::vfs::VfsKind::Directory => "directory",
+                                tower_agent_plugin_sdk::vfs::VfsKind::File => "file",
                             },
                             "len": entry.len,
                         }))
@@ -1474,12 +1474,12 @@ fn arg_bool(call: &HostCall, index: usize, name: &str) -> Option<bool> {
     call.positional_or_kwarg(index, name).and_then(Value::as_bool)
 }
 
-fn metadata_json(metadata: &tower_agent_vfs::VfsMetadata) -> Value {
+fn metadata_json(metadata: &tower_agent_plugin_sdk::vfs::VfsMetadata) -> Value {
     json!({
         "path": metadata.path.as_str(),
         "kind": match metadata.kind {
-            tower_agent_vfs::VfsKind::Directory => "directory",
-            tower_agent_vfs::VfsKind::File => "file",
+            tower_agent_plugin_sdk::vfs::VfsKind::Directory => "directory",
+            tower_agent_plugin_sdk::vfs::VfsKind::File => "file",
         },
         "len": metadata.len,
         "etag": metadata.etag,
@@ -1497,7 +1497,7 @@ mod vfs_host_tests {
     use tower_agent_core::UiState;
     use tower_agent_plugin_sdk::jit::HostCall;
     use tower_agent_plugin_sdk::PluginRegistry;
-    use tower_agent_vfs::{VfsPath, Workspace};
+    use tower_agent_plugin_sdk::vfs::{VfsPath, Workspace};
 
     fn call(plugin: &str, function: &str, args: Vec<Value>) -> HostCall {
         HostCall {

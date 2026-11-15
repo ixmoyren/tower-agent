@@ -20,7 +20,7 @@ serde_json = "1"
 stabby = "72.1.16"
 tempfile = "3.27"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync", "macros", "time", "process", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt", "sync", "macros", "time", "process", "io-util"] }
 tokio-util = { version = "0.7", default-features = false }
 wasmtime = { version = "50", default-features = false, features = ["cranelift", "component-model", "cache", "runtime", "std", "parallel-compilation", "async"] }
 wasmtime-wasi = { version = "50", default-features = false, features = ["p2"] }

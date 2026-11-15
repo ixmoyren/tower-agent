@@ -42,7 +42,7 @@ pub use plugin::{
 };
 pub use queue::FileMutationQueue;
 pub use read::{ReadTool, create_read_tool, create_read_tool_with_workspace};
-pub use tower_agent_vfs::{VfsPath, Workspace};
+pub use tower_agent_plugin_sdk::vfs::{VfsPath, Workspace};
 pub use truncate::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, TruncatedBy, TruncationOptions, TruncationResult,
     format_size, truncate_head, truncate_line, truncate_tail,

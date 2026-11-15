@@ -12,10 +12,9 @@ workspace = true
 tower-agent-core = { workspace = true }
 tower-agent-provider = { workspace = true }
 tower-agent-runtime = { workspace = true }
-tower-agent-plugin-sdk = { workspace = true, features = ["jit"] }
+tower-agent-plugin-sdk = { workspace = true, features = ["jit", "vfs"] }
 tower-agent-plugin-host = { workspace = true }
 tower-agent-sandbox = { workspace = true }
-tower-agent-vfs = { workspace = true }
 futures-util = { workspace = true }
 schemars = { workspace = true }
 semver = { workspace = true }

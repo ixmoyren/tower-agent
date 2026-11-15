@@ -16,7 +16,7 @@ async-trait = "0.1"
 futures-util = { workspace = true }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"], optional = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
 tracing = "0.1"
 
 [target.'cfg(not(windows))'.dependencies]
