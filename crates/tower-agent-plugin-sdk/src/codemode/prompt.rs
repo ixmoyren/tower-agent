@@ -252,7 +252,7 @@ impl PromptBuilder {
                     writeln!(output, "### vfs").expect("writing to String cannot fail");
                     writeln!(
                         output,
-                        "- `vfs.read/stat/read_dir` 访问工作区；`vfs.open_read/open_write` 提供分块流式读写；`vfs.temp_root` 提供自动清理的临时目录。"
+                        "- `vfs.read/stat/read_dir` 访问工作区；`vfs.open_read/open_write` 提供分块流式读写；`vfs.temp_root` 提供自动清理的临时目录；`vfs.config_root/cache_root` 返回持久配置与可重建缓存目录；`vfs.cache_get/put/remove/contains` 按 key 访问可被淘汰的缓存。"
                     )
                     .expect("writing to String cannot fail");
                 }

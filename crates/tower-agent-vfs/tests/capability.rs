@@ -181,3 +181,83 @@ async fn subdir_scope_keeps_temp_accessible_and_writable() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn config_and_cache_are_scoped_and_writable_in_read_only_workspace() {
+    let (_dir, workspace) = workspace();
+    let scoped = ScopedWorkspace::new(
+        workspace,
+        VfsPath::parse("/a").unwrap(),
+        true,
+    );
+    let config = scoped.config_path();
+    let cache = scoped.cache_path();
+    assert!(config.as_str().starts_with("/a/"));
+    assert!(cache.as_str().starts_with("/a/"));
+    scoped.create_dir(config.as_str()).await.unwrap();
+    scoped.create_dir(cache.as_str()).await.unwrap();
+
+    let config_file = format!("{}/settings.json", config.as_str());
+    let mut writer = scoped
+        .open_write(&config_file, VfsOpenOptions::create_truncate())
+        .await
+        .unwrap();
+    writer.write_chunk(b"{\"x\":1}".to_vec()).await.unwrap();
+    writer.close().await.unwrap();
+    assert_eq!(scoped.read(&config_file).await.unwrap(), b"{\"x\":1}");
+
+    let cache_file = format!("{}/blob", cache.as_str());
+    let mut writer = scoped
+        .open_write(&cache_file, VfsOpenOptions::create_truncate())
+        .await
+        .unwrap();
+    writer.write_chunk(b"cached".to_vec()).await.unwrap();
+    writer.close().await.unwrap();
+    assert_eq!(scoped.read(&cache_file).await.unwrap(), b"cached");
+}
+
+#[tokio::test]
+async fn gc_cache_removes_stale_cache_directories() {
+    let (_dir, workspace) = workspace();
+    let scoped = ScopedWorkspace::new(
+        workspace,
+        VfsPath::parse("/a").unwrap(),
+        false,
+    );
+    let cache = scoped.cache_path();
+    scoped.create_dir(&format!("{}/old", cache.as_str())).await.unwrap();
+    let removed = scoped
+        .gc_cache(std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+}
+
+#[tokio::test]
+async fn cache_is_key_addressed_and_survives_new_scope() {
+    let (_dir, workspace) = workspace();
+    let scoped = ScopedWorkspace::read_write(workspace.clone());
+    scoped.cache_put("build/artifact", b"v1").await.unwrap();
+    assert_eq!(scoped.cache_get("build/artifact").await.unwrap(), Some(b"v1".to_vec()));
+    assert!(scoped.cache_contains("build/artifact").await.unwrap());
+    assert!(scoped.cache_get("missing").await.unwrap().is_none());
+
+    // cache 不绑定 owner/session；同一 workspace 的新 scope 仍可读。
+    let reopened = ScopedWorkspace::read_only(workspace);
+    assert_eq!(
+        reopened.cache_get("build/artifact").await.unwrap(),
+        Some(b"v1".to_vec())
+    );
+
+    scoped.cache_remove("build/artifact").await.unwrap();
+    assert!(!scoped.cache_contains("build/artifact").await.unwrap());
+}
+
+#[tokio::test]
+async fn cache_rejects_escaping_keys() {
+    let (_dir, workspace) = workspace();
+    let scoped = ScopedWorkspace::read_write(workspace);
+    assert!(scoped.cache_put("../escape", b"x").await.is_err());
+    assert!(scoped.cache_put("a/../b", b"x").await.is_err());
+    assert!(scoped.cache_put("/absolute", b"x").await.is_err());
+}

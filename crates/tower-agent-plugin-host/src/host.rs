@@ -64,6 +64,8 @@ pub struct Host {
     /// 可选的工作区 VFS；动态插件通过 `vfs_*` 函数访问。
     vfs: Mutex<Option<ScopedWorkspace>>,
     vfs_temp_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
+    vfs_config_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
+    vfs_cache_quota: Mutex<tower_agent_vfs::WorkspaceQuota>,
     /// 允许写工作区的插件；其余插件在只读 scope 下运行。
     vfs_writable: Mutex<std::collections::BTreeSet<String>>,
     /// 每个插件的子目录 scope；缺省为工作区根。
@@ -109,6 +111,8 @@ impl Host {
             workspace_root: Mutex::new(None),
             vfs: Mutex::new(None),
             vfs_temp_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
+            vfs_config_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
+            vfs_cache_quota: Mutex::new(tower_agent_vfs::WorkspaceQuota::default()),
             vfs_writable: Mutex::new(std::collections::BTreeSet::new()),
             vfs_scopes: Mutex::new(std::collections::BTreeMap::new()),
             vfs_known_plugins: Mutex::new(std::collections::BTreeSet::new()),
@@ -150,9 +154,13 @@ impl Host {
 
     /// 安装动态插件可访问的工作区 VFS。默认只读；`read_only=false` 才允许写。
     pub fn set_vfs_workspace(&self, workspace: Workspace, read_only: bool) {
-        let quota = *self.vfs_temp_quota.lock().expect("vfs temp quota poisoned");
+        let temp_quota = *self.vfs_temp_quota.lock().expect("vfs temp quota poisoned");
+        let config_quota = *self.vfs_config_quota.lock().expect("vfs config quota poisoned");
+        let cache_quota = *self.vfs_cache_quota.lock().expect("vfs cache quota poisoned");
         let scope = ScopedWorkspace::new(workspace, tower_agent_vfs::VfsPath::root(), read_only)
-            .with_temp_quota(quota);
+            .with_temp_quota(temp_quota)
+            .with_config_quota(config_quota)
+            .with_cache_quota(cache_quota);
         *self.vfs.lock().expect("vfs poisoned") = Some(scope);
     }
 
@@ -185,6 +193,22 @@ impl Host {
             .lock()
             .expect("vfs scopes poisoned")
             .remove(plugin);
+    }
+
+    /// 设置 config 的独立配额。
+    pub fn set_vfs_config_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+        *self.vfs_config_quota.lock().expect("vfs config quota poisoned") = quota;
+        if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
+            *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_config_quota(quota));
+        }
+    }
+
+    /// 设置 cache 的独立配额。
+    pub fn set_vfs_cache_quota(&self, quota: tower_agent_vfs::WorkspaceQuota) {
+        *self.vfs_cache_quota.lock().expect("vfs cache quota poisoned") = quota;
+        if let Some(scope) = self.vfs.lock().expect("vfs poisoned").take() {
+            *self.vfs.lock().expect("vfs poisoned") = Some(scope.with_cache_quota(quota));
+        }
     }
 
     /// 允许/禁止某个插件写工作区；默认只读。
@@ -607,6 +631,12 @@ impl Host {
         scope.gc_temp(max_age).await.map_err(|error| error.to_string())
     }
 
+    /// 启动时清理 `cache` 下超过 `max_age` 的陈旧目录。
+    pub async fn gc_vfs_cache(&self, max_age: std::time::Duration) -> Result<usize, String> {
+        let scope = self.vfs_scope().ok_or_else(|| "vfs is not configured".to_owned())?;
+        scope.gc_cache(max_age).await.map_err(|error| error.to_string())
+    }
+
     async fn host_vfs(&self, name: &str, call: &HostCall) -> Result<Value, String> {
         let scope = self
             .vfs_scope_for(&call.plugin)
@@ -616,8 +646,62 @@ impl Host {
                 "protocol_version": VFS_HOST_PROTOCOL_VERSION,
                 "workspace": scope.root().as_str(),
                 "temp": scope.temp_path().as_str(),
+                "config": scope.config_path().as_str(),
+                "cache": scope.cache_path().as_str(),
                 "read_only": scope.is_read_only(),
             })),
+            "vfs_config_root" => {
+                let path = scope.config_path();
+                scope
+                    .create_dir(path.as_str())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(json!({ "path": path.as_str() }))
+            }
+            "vfs_cache_root" => {
+                let path = scope.cache_path();
+                scope
+                    .create_dir(path.as_str())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(json!({ "path": path.as_str() }))
+            }
+            "vfs_cache_get" => {
+                let key = arg_str(call, 0, "key").ok_or("vfs_cache_get requires (key)")?;
+                let data = scope
+                    .cache_get(key)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(match data {
+                    Some(data) => json!({ "data": encode_base64(&data) }),
+                    None => Value::Null,
+                })
+            }
+            "vfs_cache_put" => {
+                let key = arg_str(call, 0, "key").ok_or("vfs_cache_put requires (key, data)")?;
+                let data = arg_str(call, 1, "data").ok_or("vfs_cache_put requires (key, data)")?;
+                scope
+                    .cache_put(key, &decode_base64(data)?)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(Value::Null)
+            }
+            "vfs_cache_remove" => {
+                let key = arg_str(call, 0, "key").ok_or("vfs_cache_remove requires (key)")?;
+                scope
+                    .cache_remove(key)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(Value::Null)
+            }
+            "vfs_cache_contains" => {
+                let key = arg_str(call, 0, "key").ok_or("vfs_cache_contains requires (key)")?;
+                let exists = scope
+                    .cache_contains(key)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(json!({ "exists": exists }))
+            }
             "vfs_read" => {
                 let path = arg_str(call, 0, "path").ok_or("vfs_read requires (path)")?;
                 let data = scope.read(path).await.map_err(|e| e.to_string())?;
@@ -1428,6 +1512,34 @@ mod vfs_host_tests {
             .await
             .unwrap();
         assert_eq!(layout["workspace"], "/");
+        assert!(layout["config"].as_str().unwrap().starts_with("/.tower-agent/config"));
+        assert!(layout["cache"].as_str().unwrap().starts_with("/.tower-agent/cache"));
+
+        let config = host
+            .dispatch(call("demo", "vfs_config_root", Vec::new()))
+            .await
+            .unwrap();
+        let config_path = config["path"].as_str().unwrap().to_owned();
+        host.dispatch(call(
+            "demo",
+            "vfs_stat",
+            vec![Value::String(config_path)],
+        ))
+        .await
+        .unwrap();
+
+        let cache = host
+            .dispatch(call("demo", "vfs_cache_root", Vec::new()))
+            .await
+            .unwrap();
+        let cache_path = cache["path"].as_str().unwrap().to_owned();
+        host.dispatch(call(
+            "demo",
+            "vfs_stat",
+            vec![Value::String(cache_path)],
+        ))
+        .await
+        .unwrap();
 
         let open = host
             .dispatch(call(

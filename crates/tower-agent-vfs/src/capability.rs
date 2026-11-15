@@ -3,8 +3,12 @@
 //! - [`ScopedWorkspace`]：把 `Workspace` 限制在一个作用域根与读写模式下；
 //! - [`WorkspaceReader`] / [`WorkspaceWriter`]：分块流式读写，底层仍走
 //!   `Workspace`（包含性检查、只读、配额、审计、锁全部生效）；
-//! - [`VfsLayout`] / [`TempRoot`]：工作区与 temp 的默认目录；temp 是 VFS 语义，
-//!   清理由 `TempRoot` 通过普通 `list` + `remove` 完成，不依赖具体后端。
+//! - [`VfsLayout`]：workspace / temp / config / cache 四个命名空间；
+//! - [`TempRoot`]：temp 的独占子目录；清理通过普通 `list` + `remove` 完成，
+//!   不依赖具体后端。
+//!
+//! config 是持久、按 scope 隔离的配置目录；cache 是可重建、允许按 TTL 清理的
+//! 缓存目录。两者都与 workspace 配额分开，且在只读 workspace scope 下仍可写。
 
 use std::sync::{
     Arc,
@@ -13,7 +17,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 
-use crate::{VfsEntry, VfsError, VfsMetadata, VfsPath, Workspace};
+use crate::{VfsEntry, VfsError, VfsMetadata, VfsPath, Workspace, WriteOptions};
 
 /// 单次流式读写的默认/最大块大小。
 pub const DEFAULT_CHUNK_SIZE: usize = 64 * 1024;
@@ -27,13 +31,36 @@ pub struct VfsLayout {
     pub workspace: VfsPath,
     /// temp 根目录；插件/session 的临时文件放在其子目录下。
     pub temp: VfsPath,
+    /// 持久配置目录（按 scope 隔离，不自动清理）。
+    pub config: VfsPath,
+    /// 缓存目录（可重建，允许按 TTL 清理）。
+    pub cache: VfsPath,
 }
 
 impl VfsLayout {
-    /// 默认布局：工作区 `/`，temp 在隐藏前缀下。
+    /// 构造布局；config/cache 默认位于 `.tower-agent` 前缀下。
     #[must_use]
     pub fn new(workspace: VfsPath, temp: VfsPath) -> Self {
-        Self { workspace, temp }
+        Self {
+            workspace,
+            temp,
+            config: VfsPath::parse("/.tower-agent/config").expect("static config path"),
+            cache: VfsPath::parse("/.tower-agent/cache").expect("static cache path"),
+        }
+    }
+
+    /// 覆盖 config 目录。
+    #[must_use]
+    pub fn with_config(mut self, config: VfsPath) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// 覆盖 cache 目录。
+    #[must_use]
+    pub fn with_cache(mut self, cache: VfsPath) -> Self {
+        self.cache = cache;
+        self
     }
 }
 
@@ -42,6 +69,8 @@ impl Default for VfsLayout {
         Self {
             workspace: VfsPath::root(),
             temp: VfsPath::parse("/.tower-agent/tmp").expect("static temp path"),
+            config: VfsPath::parse("/.tower-agent/config").expect("static config path"),
+            cache: VfsPath::parse("/.tower-agent/cache").expect("static cache path"),
         }
     }
 }
@@ -54,6 +83,8 @@ pub struct ScopedWorkspace {
     read_only: bool,
     layout: VfsLayout,
     temp_quota: crate::WorkspaceQuota,
+    config_quota: crate::WorkspaceQuota,
+    cache_quota: crate::WorkspaceQuota,
 }
 
 impl ScopedWorkspace {
@@ -67,6 +98,8 @@ impl ScopedWorkspace {
             read_only,
             layout,
             temp_quota: crate::WorkspaceQuota::default(),
+            config_quota: crate::WorkspaceQuota::default(),
+            cache_quota: crate::WorkspaceQuota::default(),
         }
     }
 
@@ -135,10 +168,120 @@ impl ScopedWorkspace {
         }
     }
 
+    /// 当前 scope 下的 config 根目录。
+    #[must_use]
+    pub fn config_path(&self) -> VfsPath {
+        self.scoped_path(&self.layout.config, "config")
+    }
+
+    /// 当前 scope 下的 cache 根目录。
+    #[must_use]
+    pub fn cache_path(&self) -> VfsPath {
+        self.scoped_path(&self.layout.cache, "cache")
+    }
+
+    /// cache 的 key 映射为 cache 根下的虚拟路径；拒绝空 key 与越界路径。
+    pub fn cache_key_path(&self, key: &str) -> Result<VfsPath, VfsError> {
+        if key.is_empty() {
+            return Err(VfsError::InvalidPath("cache key must not be empty".to_owned()));
+        }
+        if key
+            .split('/')
+            .any(|segment| segment == ".." || segment == "." || segment.is_empty())
+        {
+            return Err(VfsError::InvalidPath(format!(
+                "cache key `{key}` must be a normalized relative path"
+            )));
+        }
+        let root = self.cache_path();
+        let path = root.join(key)?;
+        if !path.starts_with_mount(&root) {
+            return Err(VfsError::PermissionDenied(format!(
+                "cache key `{key}` escapes cache root"
+            )));
+        }
+        Ok(path)
+    }
+
+    /// 读取 cache 条目；miss 返回 `None`（cache 不保证存在）。
+    pub async fn cache_get(&self, key: &str) -> Result<Option<Vec<u8>>, VfsError> {
+        let path = self.cache_key_path(key)?;
+        match self.workspace.read(&path).await {
+            Ok(data) => Ok(Some(data)),
+            Err(VfsError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// 原子写入 cache 条目（临时文件 + rename，尽力而为）。
+    ///
+    /// cache 是“可重建、可随时淘汰”的，不保证写入后长期存在；调用方必须在
+    /// miss 时能重新计算。
+    pub async fn cache_put(&self, key: &str, data: &[u8]) -> Result<(), VfsError> {
+        self.ensure_quotas();
+        let path = self.cache_key_path(key)?;
+        self.writable(&path)?;
+        self.workspace
+            .write_with(
+                &path,
+                data,
+                WriteOptions {
+                    create_parent: true,
+                    atomic: true,
+                    ..WriteOptions::default()
+                },
+            )
+            .await
+    }
+
+    /// 显式删除 cache 条目。
+    pub async fn cache_remove(&self, key: &str) -> Result<(), VfsError> {
+        let path = self.cache_key_path(key)?;
+        self.writable(&path)?;
+        match self.workspace.remove(&path, false).await {
+            Ok(()) | Err(VfsError::NotFound(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// cache 条目是否存在。
+    pub async fn cache_contains(&self, key: &str) -> Result<bool, VfsError> {
+        let path = self.cache_key_path(key)?;
+        match self.workspace.stat(&path).await {
+            Ok(metadata) => Ok(metadata.kind == crate::VfsKind::File),
+            Err(VfsError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn scoped_path(&self, configured: &VfsPath, name: &str) -> VfsPath {
+        if configured.starts_with_mount(&self.root) {
+            configured.clone()
+        } else {
+            self.root
+                .join(&format!(".tower-agent/{name}"))
+                .unwrap_or_else(|_| configured.clone())
+        }
+    }
+
     /// 设置 temp 目录（默认 `/.tower-agent/tmp`）。
     #[must_use]
     pub fn with_temp(mut self, temp: VfsPath) -> Self {
         self.layout.temp = temp;
+        self
+    }
+
+    /// 设置 config 目录。
+    #[must_use]
+    pub fn with_config(mut self, config: VfsPath) -> Self {
+        self.layout.config = config;
+        self
+    }
+
+    /// 设置 cache 目录。
+    #[must_use]
+    pub fn with_cache(mut self, cache: VfsPath) -> Self {
+        self.layout.cache = cache;
         self
     }
 
@@ -149,7 +292,31 @@ impl ScopedWorkspace {
         self
     }
 
+    /// 设置 config 的独立配额。
+    #[must_use]
+    pub fn with_config_quota(mut self, quota: crate::WorkspaceQuota) -> Self {
+        self.config_quota = quota;
+        self
+    }
+
+    /// 设置 cache 的独立配额。
+    #[must_use]
+    pub fn with_cache_quota(mut self, quota: crate::WorkspaceQuota) -> Self {
+        self.cache_quota = quota;
+        self
+    }
+
+    fn ensure_quotas(&self) {
+        self.workspace
+            .configure_temp_quota(self.temp_path(), self.temp_quota);
+        self.workspace
+            .configure_temp_quota(self.config_path(), self.config_quota);
+        self.workspace
+            .configure_temp_quota(self.cache_path(), self.cache_quota);
+    }
+
     fn resolve(&self, path: &str) -> Result<VfsPath, VfsError> {
+        self.ensure_quotas();
         let absolute = if path.starts_with('/') {
             VfsPath::parse(path)?
         } else {
@@ -158,7 +325,13 @@ impl ScopedWorkspace {
         // temp 是全局 scratch 命名空间，允许在任意 scope 下使用；workspace
         // 访问仍限制在 scope root 内。
         let temp = self.temp_path();
-        if !absolute.starts_with_mount(&self.root) && !absolute.starts_with_mount(&temp) {
+        let config = self.config_path();
+        let cache = self.cache_path();
+        if !absolute.starts_with_mount(&self.root)
+            && !absolute.starts_with_mount(&temp)
+            && !absolute.starts_with_mount(&config)
+            && !absolute.starts_with_mount(&cache)
+        {
             return Err(VfsError::PermissionDenied(format!(
                 "{path}: outside scope {}",
                 self.root
@@ -169,7 +342,11 @@ impl ScopedWorkspace {
 
     fn writable(&self, path: &VfsPath) -> Result<(), VfsError> {
         // temp 始终可写（由 temp 独立配额约束），即使工作区 scope 只读。
-        if self.read_only && !path.starts_with_mount(&self.temp_path()) {
+        if self.read_only
+            && !path.starts_with_mount(&self.temp_path())
+            && !path.starts_with_mount(&self.config_path())
+            && !path.starts_with_mount(&self.cache_path())
+        {
             return Err(VfsError::ReadOnly(path.to_string()));
         }
         Ok(())
@@ -277,21 +454,32 @@ impl ScopedWorkspace {
         self.workspace.rename(&from, &to).await
     }
 
-    /// 清理 `layout.temp` 下超过 `max_age` 的陈旧目录（启动时 GC 用）。
+    /// 清理 temp 下超过 `max_age` 的陈旧条目（启动时 GC 用）。
     ///
-    /// 只删除目录，不删除普通文件；`last_modified` 不可用时跳过，避免误删。
+    /// 文件直接删除，目录递归删除；`last_modified` 不可用时跳过，避免误删。
     pub async fn gc_temp(&self, max_age: std::time::Duration) -> Result<usize, VfsError> {
+        self.gc_namespace(&self.temp_path(), max_age).await
+    }
+
+    /// 清理 cache 下超过 `max_age` 的陈旧条目（启动时 GC 用）。
+    pub async fn gc_cache(&self, max_age: std::time::Duration) -> Result<usize, VfsError> {
+        self.gc_namespace(&self.cache_path(), max_age).await
+    }
+
+    async fn gc_namespace(
+        &self,
+        root: &VfsPath,
+        max_age: std::time::Duration,
+    ) -> Result<usize, VfsError> {
+        self.ensure_quotas();
         let now = std::time::SystemTime::now();
-        let entries = match self.workspace.list(&self.layout.temp, false).await {
+        let entries = match self.workspace.list(root, false).await {
             Ok(entries) => entries,
             Err(VfsError::NotFound(_)) => return Ok(0),
             Err(error) => return Err(error),
         };
         let mut removed = 0;
         for entry in entries {
-            if entry.kind != crate::VfsKind::Directory {
-                continue;
-            }
             let metadata = match self.workspace.stat(&entry.path).await {
                 Ok(metadata) => metadata,
                 Err(VfsError::NotFound(_)) => continue,
@@ -304,7 +492,9 @@ impl ScopedWorkspace {
                 continue;
             };
             if age >= max_age {
-                self.workspace.remove(&entry.path, true).await?;
+                self.workspace
+                    .remove(&entry.path, entry.kind == crate::VfsKind::Directory)
+                    .await?;
                 removed += 1;
             }
         }
@@ -319,6 +509,8 @@ impl ScopedWorkspace {
         let layout = VfsLayout {
             workspace: self.root.clone(),
             temp,
+            config: self.config_path(),
+            cache: self.cache_path(),
         };
         TempRoot::create(&self.workspace, &layout, owner).await
     }

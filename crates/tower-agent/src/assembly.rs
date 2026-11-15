@@ -226,9 +226,9 @@ impl HostPlugins {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let gc_host = std::sync::Arc::clone(&host);
             handle.spawn(async move {
-                let _ = gc_host
-                    .gc_vfs_temps(std::time::Duration::from_secs(24 * 60 * 60))
-                    .await;
+                let ttl = std::time::Duration::from_secs(24 * 60 * 60);
+                let _ = gc_host.gc_vfs_temps(ttl).await;
+                let _ = gc_host.gc_vfs_cache(ttl).await;
             });
         }
         #[cfg(feature = "rquickjs")]

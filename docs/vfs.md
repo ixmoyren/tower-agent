@@ -11,6 +11,25 @@
 - axum 可以按租户提供 `Memory` / `S3` / 其他 OpenDAL service（`opendal` feature）；
 - wasmtime 解释器通过 `tower-agent-sandbox::wasi` 直接以 `wasi:filesystem` 访问 VFS；只认宿主目录的执行器使用 `Direct` 或物化到临时目录。**不提供 FUSE/WinFsp 视图**。
 
+## VFS 命名空间：workspace / temp / config / cache
+
+`VfsLayout` 现在包含四个目录：
+
+| 命名空间 | 默认路径 | 语义 | 清理 |
+|---|---|---|---|
+| workspace | `/` | 项目文件，默认只读 | 不自动清理 |
+| temp | `/.tower-agent/tmp` | 临时文件，按 owner 子目录隔离 | `TempRoot::cleanup` / TTL GC |
+| config | `/.tower-agent/config` | 持久配置，按 scope 隔离 | 不自动清理 |
+| cache | `/.tower-agent/cache` | 可重建缓存 | `gc_cache` TTL GC |
+
+- 子目录 scope（`/tenants/a`）下四者自动映射为 `/tenants/a/...`；
+- temp/config/cache 在只读 workspace scope 下仍可写；
+- 四者都有独立配额（`WorkspaceQuota`），不计入 workspace 配额；
+- 动态插件通过 `vfs_layout` 或 `vfs_config_root` / `vfs_cache_root` 获取路径；
+- config 不自动清理，cache 可由宿主启动时调用 `gc_vfs_cache` 清理。
+
+命名空间语义详见 [`vfs-namespaces.md`](./vfs-namespaces.md)。
+
 ## 分层
 
 ```text

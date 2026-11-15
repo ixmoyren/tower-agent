@@ -27,7 +27,7 @@
 - 文件操作只能访问上表挂载；写入范围由挂载模式决定。
 
 ### vfs
-- `vfs.read/stat/read_dir` 访问工作区；`vfs.open_read/open_write` 提供分块流式读写；`vfs.temp_root` 提供自动清理的临时目录。
+- `vfs.read/stat/read_dir` 访问工作区；`vfs.open_read/open_write` 提供分块流式读写；`vfs.temp_root` 提供自动清理的临时目录；`vfs.config_root/cache_root` 返回持久配置与可重建缓存目录；`vfs.cache_get/put/remove/contains` 按 key 访问可被淘汰的缓存。
 
 ### tools
 - `tool_call(name, args)` 调用宿主工具；`tool_list()` 列出可用工具及其元数据。

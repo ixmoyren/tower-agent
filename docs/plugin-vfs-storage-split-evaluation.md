@@ -282,3 +282,14 @@ pub trait VfsCapability: Send + Sync {
 - storage 拆分必须把 `StoragePlugin` 留在 SDK，避免 storage→plugin 反向依赖；
 - vfs 能力按插件作用域设计，默认只读、写授权、临时目录独立；
 - 先做 storage，再做 vfs，再做 vfs 能力；每一步保持 `cargo test --workspace` 绿。
+
+## 7. config / cache 命名空间
+
+`VfsLayout` 从 workspace/temp 扩展为四个命名空间：
+
+- `workspace`：项目文件，默认只读；
+- `temp`：按 owner 隔离、自动清理；
+- `config`：持久配置，按 scope 隔离，不自动清理；
+- `cache`：可重建缓存，允许 TTL GC。
+
+四者都有独立配额，且在只读 workspace scope 下 config/cache/temp 仍可写。动态插件通过 `vfs_layout`、`vfs_config_root`、`vfs_cache_root` 获取路径；宿主用 `Host::gc_vfs_cache` 清理陈旧缓存。
