@@ -46,6 +46,9 @@ use tower_agent_plugin_sdk::storage::{
     MEMORY_NAMESPACE, Namespace, Storage, StorageEntry, StorageError, StorageFuture, StoragePlugin,
     StorageResult,
 };
+mod vfs;
+
+use tower_agent_plugin_sdk::vfs::{ScopedWorkspace, VfsPath};
 use turso::{Connection, Row, Value as TursoValue};
 
 pub mod tokenizer;
@@ -115,15 +118,31 @@ impl TursoStorage {
     /// 打开（不存在则新建）指定路径的数据库，建好 schema 并拉起后台写任务。
     pub async fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(parent).await.map_err(|error| {
-                StorageError::Backend(format!("create storage directory {parent:?}: {error}"))
-            })?;
-        }
-        let database = turso::Builder::new_local(&path.to_string_lossy())
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // Workspace 负责准备宿主根；数据库文件本身的读写全部走 VFS。
+        let workspace = ScopedWorkspace::local(parent).map_err(|error| {
+            StorageError::Backend(format!("open storage workspace {parent:?}: {error}"))
+        })?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| StorageError::Backend(format!("invalid storage path {path:?}")))?;
+        Self::open_in_workspace(workspace, VfsPath::root(), name).await
+    }
+
+    /// 在已有 VFS 工作区的 `directory` 下打开/新建 `name` 数据库。
+    pub async fn open_in_workspace(
+        workspace: ScopedWorkspace,
+        directory: VfsPath,
+        name: &str,
+    ) -> StorageResult<Self> {
+        let vfs = Arc::new(vfs::TursoVfs::new(workspace, directory));
+        let database = turso::Builder::new_local(name)
             .experimental_index_method(true)
+            .with_io_impl(vfs)
             .build()
             .await
             .map_err(backend)?;

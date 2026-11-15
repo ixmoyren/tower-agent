@@ -378,3 +378,37 @@ async fn memory_put_many_is_indexed() {
         ["m1"]
     );
 }
+
+#[tokio::test]
+async fn opens_database_inside_vfs_workspace() {
+    use tower_agent_plugin_sdk::vfs::{ScopedWorkspace, VfsPath};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let workspace = ScopedWorkspace::local(dir.path()).expect("local vfs");
+    let root = VfsPath::parse("/data").unwrap();
+    let storage = TursoStorage::open_in_workspace(workspace.clone(), root.clone(), "vfs.db")
+        .await
+        .expect("open in vfs");
+    storage
+        .set_config(&ConfigScope::User, "vfs", json!(true))
+        .await
+        .unwrap();
+    storage.flush().await.unwrap();
+    let db = root.join("vfs.db").unwrap();
+    assert!(
+        workspace.stat(db.as_str()).await.is_ok(),
+        "db file must live in VFS"
+    );
+    drop(storage);
+
+    let reopened = TursoStorage::open_in_workspace(workspace, root, "vfs.db")
+        .await
+        .expect("reopen in vfs");
+    assert_eq!(
+        reopened
+            .get_config(&ConfigScope::User, "vfs")
+            .await
+            .unwrap(),
+        Some(json!(true))
+    );
+}

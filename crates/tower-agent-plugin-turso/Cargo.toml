@@ -9,11 +9,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-tower-agent-plugin-sdk = { workspace = true, features = ["storage"] }
+tower-agent-plugin-sdk = { workspace = true, features = ["storage", "vfs"] }
 dirs = { workspace = true }
 semver = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true }
 
 turso = { git = "https://github.com/tursodatabase/turso.git", default-features = false, features = ["fts"] }
 

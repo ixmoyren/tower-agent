@@ -58,6 +58,26 @@ storage.delete(&namespace, "a").await?;
 默认 `search` 是子串匹配；Turso 对 `memory` 命名空间额外维护中文分词 FTS 索引
 （`entry_search.tokens`），因此记忆召回不会退化成全表扫描。其他命名空间不建
 索引，避免把凭据等敏感值写进检索表。
+### Turso 与 VFS
+
+`tower-agent-plugin-turso` 的数据库文件不再通过 `tokio::fs` 直接读写。Turso
+的同步 `IO`/`File` 接口由 `vfs::TursoVfs` 桥接到 `tower-agent-vfs::Workspace`：
+
+```rust
+let storage = TursoStorage::open_in_workspace(
+    scoped_workspace,           // tower_agent_plugin_sdk::vfs::ScopedWorkspace
+    VfsPath::parse("/data")?,
+    "storage.db",
+).await?;
+```
+
+- 数据库、WAL、journal 全部落在 VFS 路径下；
+- `Workspace` 的挂载、只读、配额、审计、锁对数据库文件同样生效；
+- `TursoStorage::open(host_path)` 保留兼容：它只把父目录准备成 Workspace，
+  文件 I/O 仍走 VFS；
+- 插件只依赖 `tower-agent-plugin-sdk`（`storage` + `vfs` feature），不直接依赖 `tower-agent-vfs`；
+- 没有 `tokio::fs` 依赖。
+
 
 ## 业务域命名空间
 

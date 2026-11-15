@@ -128,6 +128,14 @@ impl ScopedWorkspace {
         Self::new(workspace, VfsPath::root(), false)
     }
 
+    /// 从宿主目录构造一个可写 scoped workspace。
+    ///
+    /// 这是给存储类插件/宿主做 bootstrap 的入口；普通插件应接收宿主传入的
+    /// [`ScopedWorkspace`]，而不是自己打开宿主目录。
+    pub fn local(root: impl AsRef<std::path::Path>) -> Result<Self, VfsError> {
+        Ok(Self::read_write(Workspace::local(root)?))
+    }
+
     /// 底层工作区（宿主内部使用；不要透传给动态插件）。
     #[must_use]
     pub fn workspace(&self) -> &Workspace {
@@ -406,6 +414,26 @@ impl ScopedWorkspace {
     pub async fn read_dir(&self, path: &str) -> Result<Vec<VfsEntry>, VfsError> {
         let path = self.resolve(path)?;
         self.workspace.list(&path, false).await
+    }
+
+    /// 按偏移读取一段字节（供随机访问的存储引擎使用）。
+    pub async fn read_range(&self, path: &str, offset: u64, end: u64) -> Result<Vec<u8>, VfsError> {
+        let path = self.resolve(path)?;
+        self.workspace.read_range(&path, offset, end).await
+    }
+
+    /// 按偏移写入（供随机访问的存储引擎使用）。
+    pub async fn write_at(&self, path: &str, offset: u64, data: &[u8]) -> Result<(), VfsError> {
+        let path = self.resolve(path)?;
+        self.writable(&path)?;
+        self.workspace.write_at(&path, offset, data).await
+    }
+
+    /// 截断/扩展到指定长度。
+    pub async fn set_len(&self, path: &str, len: u64) -> Result<(), VfsError> {
+        let path = self.resolve(path)?;
+        self.writable(&path)?;
+        self.workspace.set_len(&path, len).await
     }
 
     /// 打开流式读句柄。
