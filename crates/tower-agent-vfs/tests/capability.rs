@@ -285,3 +285,17 @@ async fn data_is_persistent_scoped_and_writable_in_read_only_workspace() {
     let reopened = ScopedWorkspace::read_only(workspace);
     assert_eq!(reopened.read(&file).await.unwrap(), b"durable");
 }
+
+#[tokio::test]
+async fn plugin_and_script_directories_follow_scope() {
+    let (_dir, workspace) = workspace();
+    let scoped = ScopedWorkspace::read_write(workspace);
+    assert_eq!(
+        scoped.plugin_dir().unwrap().as_str(),
+        "/.tower-agent/data/plugins"
+    );
+    assert_eq!(
+        scoped.script_dir().unwrap().as_str(),
+        "/.tower-agent/config/scripts"
+    );
+}

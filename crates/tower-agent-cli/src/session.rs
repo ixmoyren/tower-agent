@@ -129,18 +129,10 @@ impl DynamicPluginLoad {
         if self.loaded.iter().any(|name| name == "shell") {
             return None;
         }
-        let directory = dirs::config_dir()
-            .map(|dir| {
-                dir.join("tower-agent")
-                    .join("plugins")
-                    .display()
-                    .to_string()
-            })
-            .unwrap_or_else(|| "<系统的配置目录>/tower-agent/plugins".to_owned());
         let reason = self.error.as_deref().unwrap_or("未发现 shell 插件库");
         Some(format!(
             "shell 工具暂不可用：{reason}。其他工具仍可正常使用。\n\
-             请构建 `tower-agent-plugin-shell` 并把动态库放到工作区 VFS 的 `.tower-agent/data/plugins`（兼容旧目录：{directory}）\n\
+             请构建 `tower-agent-plugin-shell` 并把动态库放到工作区 VFS 的 `.tower-agent/data/plugins`\n\
              构建命令：cargo build -p tower-agent-plugin-shell --release"
         ))
     }
@@ -749,21 +741,10 @@ impl Session {
     /// [`DynamicPluginLoad::shell_notice`]。
     #[allow(unsafe_code)] // 加载用户配置目录里的动态库，视作受信任。
     pub async fn load_dynamic_plugins(&self) -> DynamicPluginLoad {
-        let vfs = unsafe { self.host.install_from_vfs_plugins().await };
-        match vfs {
-            Ok(loaded) if !loaded.is_empty() => DynamicPluginLoad {
+        match unsafe { self.host.install_from_vfs_plugins().await } {
+            Ok(loaded) => DynamicPluginLoad {
                 loaded,
                 error: None,
-            },
-            Ok(_) => match unsafe { self.host.install_from_config_dir() } {
-                Ok(loaded) => DynamicPluginLoad {
-                    loaded,
-                    error: None,
-                },
-                Err(error) => DynamicPluginLoad {
-                    loaded: Vec::new(),
-                    error: Some(format!("动态插件加载失败：{error}")),
-                },
             },
             Err(error) => DynamicPluginLoad {
                 loaded: Vec::new(),
@@ -1529,7 +1510,7 @@ mod tests {
         let notice = load.shell_notice().expect("missing shell warning");
         assert!(notice.contains("shell 工具暂不可用"));
         assert!(notice.contains("其他工具仍可正常使用"));
-        assert!(notice.contains("tower-agent/plugins") || notice.contains("tower-agent\\plugins"));
+        assert!(notice.contains(".tower-agent/data/plugins"));
     }
 
     #[test]

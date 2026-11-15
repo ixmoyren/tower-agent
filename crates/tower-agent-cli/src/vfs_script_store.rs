@@ -30,8 +30,7 @@ impl VfsScriptStore {
     /// 在 `scope.config_path()/scripts` 下创建脚本存储。
     pub fn new(scope: ScopedWorkspace) -> StorageResult<Self> {
         let root = scope
-            .config_path()
-            .join("scripts")
+            .script_dir()
             .map_err(|error| StorageError::Backend(error.to_string()))?;
         Ok(Self { scope, root })
     }

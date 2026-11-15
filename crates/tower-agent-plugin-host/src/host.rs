@@ -1202,10 +1202,7 @@ impl Host {
         let Some(scope) = self.vfs_scope() else {
             return Ok(Vec::new());
         };
-        let plugins = scope
-            .data_path()
-            .join("plugins")
-            .map_err(|error| PluginError::Load {
+        let plugins = scope.plugin_dir().map_err(|error| PluginError::Load {
                 plugin: "dynamic".to_owned(),
                 message: error.to_string(),
             })?;

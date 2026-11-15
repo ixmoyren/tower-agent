@@ -207,6 +207,16 @@ impl ScopedWorkspace {
         self.scoped_path(&self.layout.data, "data")
     }
 
+    /// 动态插件库目录：`data/plugins`。
+    pub fn plugin_dir(&self) -> Result<VfsPath, VfsError> {
+        self.data_path().join("plugins")
+    }
+
+    /// JIT 脚本目录：`config/scripts`。
+    pub fn script_dir(&self) -> Result<VfsPath, VfsError> {
+        self.config_path().join("scripts")
+    }
+
     /// cache 的 key 映射为 cache 根下的虚拟路径；拒绝空 key 与越界路径。
     pub fn cache_key_path(&self, key: &str) -> Result<VfsPath, VfsError> {
         if key.is_empty() {
