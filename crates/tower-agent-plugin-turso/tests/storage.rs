@@ -29,6 +29,11 @@ fn user_message(text: &str, timestamp: i64) -> AgentMessage {
     }))
 }
 
+/// 直接拼 legacy 库时用的绑定参数。
+fn text(value: &str) -> turso::Value {
+    turso::Value::Text(value.to_owned())
+}
+
 #[tokio::test]
 async fn generic_namespaces_round_trip_json() {
     let storage = TursoStorage::in_memory().await.expect("open in-memory");
@@ -266,7 +271,19 @@ async fn memory_recall_matches_content_and_tags() {
     );
 
     // 没有命中的查询返回空，而不是退回全部记忆。
-    assert!(storage.recall("the and of", 10).await.unwrap().is_empty());
+    // 分词交给 Turso 的 `jieba` 分词器：它没有停用词表，`the` 也是词元，
+    // 所以多词查询按 OR 命中含 `the` 的记忆。
+    assert_eq!(
+        storage
+            .recall("the and of", 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["c"]
+    );
+    assert!(storage.recall("zebra 鲸鱼", 10).await.unwrap().is_empty());
     assert_eq!(storage.recall("", 10).await.unwrap().len(), 3);
 
     assert_eq!(storage.list_memories(10).await.unwrap().len(), 3);
@@ -296,6 +313,91 @@ async fn writes_apply_in_order_after_flush() {
             .await
             .unwrap(),
         Some(json!(31))
+    );
+}
+
+#[tokio::test]
+async fn legacy_simple_tokenizer_index_is_rebuilt_on_open() {
+    // 旧版本把应用层分词结果写进 `entry_search.tokens`，索引用 `simple` 分词器。
+    // 现在改为 `entry_search.body` + Turso 内建的 `jieba` 分词器，老库打开时必须
+    // 自动换掉旧布局并从 `entry` 重建索引。
+    const LEGACY_SCHEMA: &str = "\
+CREATE TABLE entry (\
+    namespace TEXT NOT NULL,\
+    key       TEXT NOT NULL,\
+    value     TEXT NOT NULL,\
+    PRIMARY KEY (namespace, key)\
+);\
+CREATE TABLE entry_search (\
+    namespace TEXT NOT NULL,\
+    key       TEXT NOT NULL,\
+    tokens    TEXT NOT NULL,\
+    PRIMARY KEY (namespace, key)\
+);\
+CREATE INDEX entry_search_tokens_fts \
+    ON entry_search USING fts (tokens) WITH (tokenizer = 'simple');";
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("legacy.db");
+    // 独立线程 + 独立 runtime：确保 legacy 库在 `TursoStorage::open` 之前完全关闭，
+    // 否则两个实例同时操作同一个文件会报 “connection is busy”。
+    {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("legacy runtime")
+                .block_on(async move {
+                    let database = turso::Builder::new_local(path.to_str().expect("utf-8 path"))
+                        .experimental_index_method(true)
+                        .build()
+                        .await
+                        .expect("build legacy db");
+                    let conn = database.connect().expect("legacy connection");
+                    conn.execute_batch(LEGACY_SCHEMA)
+                        .await
+                        .expect("legacy schema");
+                    conn.execute(
+                        "INSERT INTO entry (namespace, key, value) VALUES (?1, ?2, ?3)",
+                        vec![
+                            text("memory"),
+                            text("m1"),
+                            text(
+                                r#"{"id":"m1","content":"记得这次中文检索的结论","tags":[],"scope":"global","created_at":1}"#,
+                            ),
+                        ],
+                    )
+                    .await
+                    .expect("legacy entry");
+                    // 旧索引里是应用层分词结果（空格分隔）。
+                    conn.execute(
+                        "INSERT INTO entry_search (namespace, key, tokens) VALUES (?1, ?2, ?3)",
+                        vec![
+                            text("memory"),
+                            text("m1"),
+                            text("记得 这次 中文 检索 的 结论"),
+                        ],
+                    )
+                    .await
+                    .expect("legacy search row");
+                });
+        })
+        .join()
+        .expect("legacy setup thread");
+    }
+
+    let storage = TursoStorage::open(&path).await.expect("migrate legacy db");
+    assert_eq!(
+        storage
+            .recall("中文检索", 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        ["m1"],
+        "legacy search rows must be rebuilt from `entry` with the jieba tokenizer"
     );
 }
 

@@ -55,9 +55,10 @@ storage.delete(&namespace, "a").await?;
 `flush`。批量、更新、检索、快照与清理都有默认实现，后端可按需覆盖（例如把
 `put_many` 实现为事务，或让 `search` 走全文索引）。
 
-默认 `search` 是子串匹配；Turso 对 `memory` 命名空间额外维护中文分词 FTS 索引
-（`entry_search.tokens`），因此记忆召回不会退化成全表扫描。其他命名空间不建
-索引，避免把凭据等敏感值写进检索表。
+默认 `search` 是子串匹配；Turso 对 `memory` 命名空间额外维护 FTS 索引
+（`entry_search.body`，`USING fts … WITH (tokenizer = 'jieba')`），因此记忆召回
+不会退化成全表扫描。中文分词由 Turso 内建的 `jieba` 分词器在索引与查询两侧统一
+完成，插件本身不做分词。其他命名空间不建索引，避免把凭据等敏感值写进检索表。
 ### Turso 与 VFS
 
 `tower-agent-plugin-turso` 的数据库文件不再通过 `tokio::fs` 直接读写。Turso
@@ -89,7 +90,7 @@ SDK 的业务适配器都建立在通用能力之上，任何 `Storage` 自动�
 | `ProviderStore` | `provider` | provider 名 |
 | `SessionStore` | `session` | 会话 id |
 | `HistoryStore` | `history` | 会话 id（值为消息数组） |
-| `MemoryStore` | `memory` | 记忆 id（Turso 维护中文分词 FTS） |
+| `MemoryStore` | `memory` | 记忆 id（Turso 用 `jieba` 分词器维护 FTS） |
 | codemode / JIT `ScriptStore` | `codemode.scripts.user` / `codemode.scripts.project.<id>` | 脚本名 |
 
 CLI 的 JIT 脚本使用 VFS 上的 `VfsScriptStore`（`.tower-agent/config/scripts`）；`ScriptStore` 仍可绑定任意 `Storage` 后端，其他宿主可按需选择。

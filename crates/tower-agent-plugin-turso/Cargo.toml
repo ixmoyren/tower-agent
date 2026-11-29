@@ -15,13 +15,7 @@ semver = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 
-turso = { git = "https://github.com/tursodatabase/turso.git", default-features = false, features = ["fts"] }
-
-jieba-rs = "0.11"
-stop-words = "0.10"
-unicode-segmentation = "1"
-waken_snowball = "0.1"
-whichlang = "0.1"
+turso = { git = "https://github.com/ixmoyren/turso.git", branch = "huhuhu", default-features = false, features = ["fts"] }
 
 [dev-dependencies]
 tower-agent-core = { workspace = true }

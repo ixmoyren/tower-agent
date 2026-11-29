@@ -6,12 +6,13 @@
 //!
 //! # 中文全文检索
 //!
-//! `memory` 命名空间额外维护一份中文分词后的 FTS 索引（见 [`tokenizer`]）：
+//! `memory` 命名空间额外维护一份 FTS 索引：
 //!
-//! - 写入：原始 JSON 值写 `entry`，其中字符串字段（记忆的 content / tags 等）
-//!   经应用层分词后写入 `entry_search.tokens`；
-//! - 索引：`CREATE INDEX … USING fts (tokens) WITH (tokenizer = 'simple')`；
-//! - 查询：[`Storage::search`] 用同一套分词处理查询串，再走 `fts_match` / `fts_score`。
+//! - 写入：原始 JSON 值写 `entry`，其中语义文本（记忆的 content / tags 等）
+//!   原样写进 `entry_search.body`；
+//! - 索引：`CREATE INDEX … USING fts (body) WITH (tokenizer = 'jieba')`，
+//!   中文分词由 Turso 内建的 `jieba` 分词器完成（索引侧与查询侧同一套切分）；
+//! - 查询：[`Storage::search`] 直接把查询串交给 `fts_match` / `fts_score`。
 //!
 //! 其他命名空间不建索引，`search` 回退到子串匹配，避免把凭据等敏感值放进 FTS。
 //!
@@ -51,10 +52,6 @@ mod vfs;
 use tower_agent_plugin_sdk::vfs::{ScopedWorkspace, VfsPath};
 use turso::{Connection, Row, Value as TursoValue};
 
-pub mod tokenizer;
-
-pub use tokenizer::{Lang, Tokenized, Tokenizer, detect_language};
-
 /// 后端（插件）名。
 pub const BACKEND_NAME: &str = "turso";
 
@@ -70,11 +67,14 @@ CREATE INDEX IF NOT EXISTS entry_namespace_key ON entry (namespace, key);\
 CREATE TABLE IF NOT EXISTS entry_search (\
     namespace TEXT NOT NULL,\
     key       TEXT NOT NULL,\
-    tokens    TEXT NOT NULL,\
+    body      TEXT NOT NULL,\
     PRIMARY KEY (namespace, key)\
 );\
-CREATE INDEX IF NOT EXISTS entry_search_tokens_fts \
-    ON entry_search USING fts (tokens) WITH (tokenizer = 'simple');";
+CREATE INDEX IF NOT EXISTS entry_search_body_fts \
+    ON entry_search USING fts (body) WITH (tokenizer = 'jieba');";
+
+/// 检索表里存的检索文本列名（老版本叫 `tokens`，存的是应用层分词结果）。
+const SEARCH_BODY_COLUMN: &str = "body";
 
 const SQL_GET_ENTRY: &str = "SELECT value FROM entry WHERE namespace = ?1 AND key = ?2";
 const SQL_PUT_ENTRY: &str =
@@ -85,10 +85,10 @@ const SQL_LIST_ENTRIES_PREFIX: &str = "SELECT key, value FROM entry \
      WHERE namespace = ?1 AND substr(key, 1, length(?2)) = ?2 ORDER BY key";
 const SQL_LIST_NAMESPACES: &str = "SELECT DISTINCT namespace FROM entry ORDER BY namespace";
 const SQL_PUT_SEARCH: &str =
-    "INSERT OR REPLACE INTO entry_search (namespace, key, tokens) VALUES (?1, ?2, ?3)";
+    "INSERT OR REPLACE INTO entry_search (namespace, key, body) VALUES (?1, ?2, ?3)";
 const SQL_DELETE_SEARCH: &str = "DELETE FROM entry_search WHERE namespace = ?1 AND key = ?2";
-const SQL_SEARCH_KEYS: &str = "SELECT key, fts_score(tokens, ?2) AS score \
-     FROM entry_search WHERE namespace = ?1 AND fts_match(tokens, ?2) \
+const SQL_SEARCH_KEYS: &str = "SELECT key, fts_score(body, ?2) AS score \
+     FROM entry_search WHERE namespace = ?1 AND fts_match(body, ?2) \
      ORDER BY score DESC LIMIT ?3";
 
 /// 排队中的写操作（写方法把「现成的 SQL + 参数」推进来，后台任务只负责执行）。
@@ -106,8 +106,6 @@ enum WriteOp {
 pub struct TursoStorage {
     /// 读连接：查询不排在写连接后面。
     read: Connection,
-    /// 应用层分词器（写入侧切检索文本、查询侧切查询串）。
-    tokenizer: Arc<Tokenizer>,
     /// 写队列的发送端（生产者入口）。
     writes: mpsc::UnboundedSender<WriteOp>,
     /// 后台消费者记录的、尚未上报的第一个写入错误。
@@ -205,9 +203,12 @@ impl TursoStorage {
     async fn from_database(database: turso::Database) -> StorageResult<Self> {
         let read = database.connect().map_err(backend)?;
         let write = database.connect().map_err(backend)?;
+        // 老库的检索表布局（`tokens` + `simple`）必须先清掉，`SCHEMA` 才能建出
+        // `body` + `jieba` 的新索引；被清空的检索表随后由 `ensure_search_index`
+        // 从 `entry` 重建。
+        drop_legacy_search_layout(&write).await?;
         write.execute_batch(SCHEMA).await.map_err(backend)?;
-        let tokenizer = Arc::new(Tokenizer::new());
-        ensure_search_index(&write, &tokenizer).await?;
+        ensure_search_index(&write).await?;
 
         let (writes, queue) = mpsc::unbounded_channel();
         let write_error = Arc::new(Mutex::new(None));
@@ -215,7 +216,6 @@ impl TursoStorage {
 
         Ok(Self {
             read,
-            tokenizer,
             writes,
             write_error,
         })
@@ -287,7 +287,7 @@ impl Storage for TursoStorage {
         let namespace = namespace.as_str().to_owned();
         let key = key.to_owned();
         Box::pin(async move {
-            let tokens = should_index(&namespace).then(|| self.indexed_tokens(&value));
+            let body = should_index(&namespace).then(|| search_index_text(&value));
             let mut statements = vec![(
                 SQL_PUT_ENTRY.to_owned(),
                 vec![
@@ -296,10 +296,10 @@ impl Storage for TursoStorage {
                     text(serialize(&value)?),
                 ],
             )];
-            if let Some(tokens) = tokens {
+            if let Some(body) = body {
                 statements.push((
                     SQL_PUT_SEARCH.to_owned(),
-                    vec![text(namespace), text(key), text(tokens)],
+                    vec![text(namespace), text(key), text(body)],
                 ));
             }
             self.enqueue(WriteOp::Transaction(statements))
@@ -386,17 +386,13 @@ impl Storage for TursoStorage {
                     .take(limit)
                     .collect());
             }
-            let terms = self.tokenizer.tokenize_query(&query);
-            if terms.is_empty() {
-                return Ok(Vec::new());
-            }
             let mut rows = self
                 .read
                 .query(
                     SQL_SEARCH_KEYS,
                     vec![
                         text(namespace.as_str().to_owned()),
-                        text(terms),
+                        text(query),
                         TursoValue::Integer(limit as i64),
                     ],
                 )
@@ -422,7 +418,7 @@ impl Storage for TursoStorage {
             let index = should_index(&namespace);
             let mut statements = Vec::with_capacity(entries.len());
             for entry in entries {
-                let tokens = index.then(|| self.indexed_tokens(&entry.value));
+                let body = index.then(|| search_index_text(&entry.value));
                 statements.push((
                     SQL_PUT_ENTRY.to_owned(),
                     vec![
@@ -431,10 +427,10 @@ impl Storage for TursoStorage {
                         text(serialize(&entry.value)?),
                     ],
                 ));
-                if let Some(tokens) = tokens {
+                if let Some(body) = body {
                     statements.push((
                         SQL_PUT_SEARCH.to_owned(),
-                        vec![text(namespace.clone()), text(entry.key), text(tokens)],
+                        vec![text(namespace.clone()), text(entry.key), text(body)],
                     ));
                 }
             }
@@ -482,21 +478,11 @@ impl Storage for TursoStorage {
     }
 }
 
-impl TursoStorage {
-    /// 把一条 JSON 值转成用于全文索引的词元文本。
-    fn indexed_tokens(&self, value: &Json) -> String {
-        indexed_tokens(&self.tokenizer, value)
-    }
-}
-
-/// 把一条 JSON 值转成用于全文索引的词元文本。
+/// 把一条 JSON 值转成写进检索表、交给 Turso `jieba` 分词器索引的文本。
 ///
 /// `memory` 记录的语义文本是 `content` 与 `tags`；只索引它们可以避免 id / scope
-/// 影响语言检测与检索精度。其他形状的 JSON 回退到全部字符串值。
-fn indexed_tokens(tokenizer: &Tokenizer, value: &Json) -> String {
-    tokenizer.tokenize(&search_index_text(value)).indexed()
-}
-
+/// 干扰检索。其他形状的 JSON 回退到全部字符串值。分词本身由 Turso 在索引与查询
+/// 两侧统一完成，这里只负责挑出该索引的字段。
 fn search_index_text(value: &Json) -> String {
     if let Json::Object(fields) = value {
         let mut parts = Vec::new();
@@ -515,12 +501,60 @@ fn search_index_text(value: &Json) -> String {
     strings.join(" ")
 }
 
+/// 清掉老版本（`entry_search.tokens` + `simple` 分词器）的检索表布局。
+///
+/// 老库的 `entry_search` 没有 `body` 列，直接跑 [`SCHEMA`] 会因为在新索引里引用
+/// 不存在的列而失败，所以先按表定义判一下布局：不是 `body` 布局就整表丢弃，
+/// 交给 [`SCHEMA`] 重建、再由 [`ensure_search_index`] 从 `entry` 回灌。
+///
+/// 新建的库还没有 `entry_search`，这里什么都不做。
+async fn drop_legacy_search_layout(conn: &Connection) -> StorageResult<()> {
+    // 先取出表定义并丢掉 rows：同一个连接上有未读完的结果集时不能再发下一条语句。
+    let definition = {
+        let mut rows = conn
+            .query(
+                "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'entry_search'",
+                Vec::<TursoValue>::new(),
+            )
+            .await
+            .map_err(backend)?;
+        let Some(row) = rows.next().await.map_err(backend)? else {
+            return Ok(());
+        };
+        match row.get_value(0).map_err(backend)? {
+            TursoValue::Text(definition) => Some(definition),
+            _ => None,
+        }
+    };
+    let Some(definition) = definition else {
+        return Ok(());
+    };
+    if table_defines_column(&definition, SEARCH_BODY_COLUMN) {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS entry_search_tokens_fts;\
+         DROP INDEX IF EXISTS entry_search_body_fts;\
+         DROP TABLE IF EXISTS entry_search;",
+    )
+    .await
+    .map_err(backend)
+}
+
+/// `CREATE TABLE` 文本里是否定义了 `column` 列。
+fn table_defines_column(definition: &str, column: &str) -> bool {
+    definition
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| word == column)
+}
+
 /// 打开数据库时修复 `memory` 的 FTS 索引。
 ///
 /// 正常写入路径会同时维护 `entry` 与 `entry_search`；这里处理两种情况：
-/// 旧版本升级后 `entry_search` 为空，或索引行数落后于记忆条目。发现落后时重建
-/// 整个 `memory` 索引（只在打开时做一次），之后的写入仍走增量索引。
-async fn ensure_search_index(conn: &Connection, tokenizer: &Tokenizer) -> StorageResult<()> {
+/// 旧版本升级后 `entry_search` 为空（或刚被 [`drop_legacy_search_layout`] 丢弃），
+/// 或索引行数落后于记忆条目。发现落后时重建整个 `memory` 索引（只在打开时做
+/// 一次），之后的写入仍走增量索引。
+async fn ensure_search_index(conn: &Connection) -> StorageResult<()> {
     let entries = count_rows(conn, "SELECT COUNT(*) FROM entry WHERE namespace = ?1").await?;
     if entries == 0 {
         return Ok(());
@@ -540,23 +574,27 @@ async fn ensure_search_index(conn: &Connection, tokenizer: &Tokenizer) -> Storag
     )
     .await
     .map_err(backend)?;
-    let mut rows = conn
-        .query(
-            "SELECT key, value FROM entry WHERE namespace = ?1",
-            vec![text(MEMORY_NAMESPACE)],
-        )
-        .await
-        .map_err(backend)?;
-    while let Some(row) = rows.next().await.map_err(backend)? {
-        let key = column_text(&row, 0)?;
-        let value: Json = deserialize(&column_text(&row, 1)?)?;
+    // 先把要回灌的行读完再写入：同一个连接上有未读完的结果集时不能再发下一条语句。
+    let rows = {
+        let mut rows = conn
+            .query(
+                "SELECT key, value FROM entry WHERE namespace = ?1",
+                vec![text(MEMORY_NAMESPACE)],
+            )
+            .await
+            .map_err(backend)?;
+        let mut buffered = Vec::new();
+        while let Some(row) = rows.next().await.map_err(backend)? {
+            let key = column_text(&row, 0)?;
+            let value: Json = deserialize(&column_text(&row, 1)?)?;
+            buffered.push((key, search_index_text(&value)));
+        }
+        buffered
+    };
+    for (key, body) in rows {
         conn.execute(
             SQL_PUT_SEARCH,
-            vec![
-                text(MEMORY_NAMESPACE),
-                text(key),
-                text(indexed_tokens(tokenizer, &value)),
-            ],
+            vec![text(MEMORY_NAMESPACE), text(key), text(body)],
         )
         .await
         .map_err(backend)?;
