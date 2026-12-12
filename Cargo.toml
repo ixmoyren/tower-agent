@@ -22,8 +22,8 @@ tempfile = "3.27"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "macros", "time", "process", "io-util"] }
 tokio-util = { version = "0.7", default-features = false }
-wasmtime = { version = "50", default-features = false, features = ["cranelift", "component-model", "cache", "runtime", "std", "parallel-compilation", "async"] }
-wasmtime-wasi = { version = "50", default-features = false, features = ["p2"] }
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "component-model", "cache", "runtime", "std", "parallel-compilation", "async"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 
 tower-agent-core = { path = "crates/tower-agent-core" }
 tower-agent-runtime = { path = "crates/tower-agent-runtime" }
@@ -56,3 +56,27 @@ all = { level = "warn", priority = -1 }
 ratatui-core = { git = "https://github.com/ratatui/ratatui.git" }
 ratatui-widgets = { git = "https://github.com/ratatui/ratatui.git" }
 ratatui-termina = { git = "https://github.com/ratatui/ratatui.git" }
+
+[profile.dev]
+opt-level = 0              # 不优化，编译最快
+debug = "line-tables-only" # 保留行号信息，panic 回溯可用；比 full 快很多
+debug-assertions = true    # 保留调试断言（默认值）
+overflow-checks = true     # 整数溢出 panic，尽早发现 bug（默认值）
+incremental = true         # 增量编译（默认值）
+codegen-units = 256        # 大量编译单元并行，追求编译速度（默认值）
+
+# 所有第三方依赖：完全不生成调试信息，进一步加速链接、缩小 target/
+[profile.dev.package."*"]
+debug = false
+
+# 构建脚本 / 过程宏：它们是编译期执行的，优化一下能加速整体构建
+[profile.dev.build-override]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3              # 最高优化（默认值）
+lto = "thin"               # 薄 LTO：性能提升明显，编译时间增加适中
+codegen-units = 1          # 单一编译单元，最大化优化效果（编译变慢）
+panic = "abort"            # 不展开栈，减小体积、略提性能；若需 catch_unwind 则改回 unwind
+strip = "debuginfo"        # 剥离调试信息，但保留符号
