@@ -49,16 +49,19 @@ return {lines: txt.split("\n").length};        // 返回值会以 JSON 带回给
 
 ## 重新生成
 
+在仓库根目录执行（xtask 统一入口，见 `xtask/task.rs`）：
+
 ```sh
-WASI_SDK=~/.cache/wasi-sdk-34.0-x86_64-linux ./generate.sh
+WASI_SDK=~/.cache/wasi-sdk-34.0-x86_64-linux cargo xtask build-wasm rquickjs
 ```
 
-依赖：`cargo-component`、`wasm32-wasip2` target、`WASI_SDK`（rquickjs 要编 quickjs 的 C 源码）。
+依赖：`wit-bindgen-cli`（生成 WIT 绑定）、`wasm32-wasip2` target、`WASI_SDK`（rquickjs 要编 quickjs 的 C 源码）；
+缺哪个 xtask 会直接报错并给出安装提示。
 
 **不需要 quickjs-ng 子模块，也不需要 vendor**：crates.io 上的 `rquickjs-sys` 0.14 **自带**那 4 个
 C 文件（`quickjs.c` / `libregexp.c` / `libunicode.c` / `dtoa.c`），实测直接编得过、跑得起来。
 
-产物：`crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`（约 796 KB）；
+产物：`crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`（约 860 KB）；
 `src/bindings.rs` 与 `target/` 不入库。
 
 ## 宿主实现

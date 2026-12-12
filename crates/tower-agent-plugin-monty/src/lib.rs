@@ -20,7 +20,7 @@
 //! `jit_list` / `jit_remove` / `jit_persist` / `jit_discard`；
 //! 脚本源码与元数据以 [`ScriptStore`] 为真源。
 //!
-//! 重新生成内嵌组件：`./wasm/monty-sandbox/generate.sh`。
+//! 重新生成内嵌组件：`cargo xtask build-wasm monty`。
 
 pub mod fs;
 mod host;

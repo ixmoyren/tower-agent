@@ -442,7 +442,7 @@ LLM
 
 → 规则： **新增 util 先编一遍**；命中这类 API 的，二选一： **不收**，或给它那 **一个 crate** 加一行 attribute（改动面 1 行/1 crate，不 fork 整棵 coreutils 树）。`stat` 目前也不在离线缓存里，需要单独确认。
 
-**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`./generate.sh` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物是 `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`。加命令 = `Cargo.toml` + `src/main.rs` 各一行。
+**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`cargo xtask build-wasm coreutils` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物是 `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`。加命令 = `Cargo.toml` + `src/main.rs` 各一行。
 
 **[实测] profile 有效**：`opt-level="z" + lto=true + strip=true` 把裸构建的 11 MB 压到 **7.4 MB**（`wasm-opt` 处理不了组件，所以这是唯一的压缩手段）。冒烟全过：`argv[0]` 分发、`--version` 里 `util_name()` 正确、未知命令报错、无尾换行文件的尾巴不丢。直接用 `wasmtime run` 可看到退出码 127；经 `wasi:cli/run` 调用时该接口只区分成功与失败，宿主侧得到退出码 1。
 
@@ -458,13 +458,13 @@ LLM
 
 ### 4.1 组件形状
 
-- **两个**独立 workspace，都放在 `wasm/` 下，照 `wasm/monty-sandbox` 的形态（不进主 workspace，`generate.sh` 一条链路出组件）：
+- **两个**独立 workspace，都放在 `wasm/` 下，照 `wasm/monty-sandbox` 的形态（不进主 workspace，`cargo xtask build-wasm` 一条链路出组件）：
     - `wasm/rquickjs-sandbox`：rquickjs + 我们的 API 层 → JS guest 组件；
     - `wasm/coreutils-wasm`：uutils wrapper crate（§3.5）→ multicall 命令组件，产物 `dist/coreutils.wasm`。
 
   两者都是普通 wasm 组件，由宿主 `crates/tower-agent-plugin-rquickjs` 用 `tower-agent-plugin-sdk/wasmtime` 驱动。`rquickjs-sandbox` 的导出面（已核对）：import `tower-agent:codemode/host` + `wasi:*@0.2.12`，export `tower-agent:codemode/sandbox`，产物 `dist/codemode.wasm`（ **796 KB**）。
 
-  **两个产物都入库并内嵌**（决定：内嵌）：`generate.sh` 直接写到 `crates/tower-agent-plugin-rquickjs/assets/{coreutils.wasm,codemode.wasm}`，宿主用 `include_bytes!`（`EMBEDDED_COREUTILS` / `EMBEDDED_SANDBOX`）。形状与 monty-sandbox 一致，代价是仓库 +8.2 MB、二进制 +8.2 MB。
+  **两个产物都入库并内嵌**（决定：内嵌）：`cargo xtask build-wasm` 直接写到 `crates/tower-agent-plugin-rquickjs/assets/{coreutils.wasm,codemode.wasm}`，宿主用 `include_bytes!`（`EMBEDDED_COREUTILS` / `EMBEDDED_SANDBOX`）。形状与 monty-sandbox 一致，代价是仓库 +8.2 MB、二进制 +8.2 MB。
 
   **工具（M2，已落地）**：`CodemodeTool` 实现 `AgentTool`——`into_agent_tool()` 给出 `codemode` 工具，schema = `{code, timeout_ms?}`；结果 `content` 是 stdout（+ `return:` 值），`structured_content` = `{ok, value, stdout, commands[], truncated, duration_ms}`； **命令级进度**（`command-start` + name/args）作为 `ToolResultStream` 的中间项推给 UI，终态结果在最后一项。沙箱跑在工具自带的 32 MiB worker 线程上（wasmtime 同步执行用调用方线程栈）。
 - 目标 `wasm32-wasip2`：rustc **直出组件**（不需要 `wasm-tools component new`）。代价是 **`wasm-opt` 处理不了组件**（Binaryen 不支持），体积只能靠 profile（`opt-level="z"` + `lto` + `strip`）压。
@@ -684,10 +684,10 @@ exec: func(name: string, args: list<string>, opts: exec-opts
 |--------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------|
 | M0     | ✅ 完成：uutils 0.12.0 → wasip2 multicall（零补丁 wrapper；**已扩到 60 util / 11 MB**，§3.5；§6 的坑全部实测）                                                                                   | —    |
 | M1.0   | ✅ 完成：rquickjs 0.14 → `wasm32-wasip2` 组件在 wasmtime 上跑起 JS（1.26 MB；栈/trap 已定性，§3.1）                                                                                              | —    |
-| M1.1   | ✅ 完成：`wasm/coreutils-wasm` 落地（60 util，7.4 MB，`./generate.sh` 一键重建；argv[0] 分发 + `coreutils <util>` 调试形式；冒烟通过，§3.5）                                                     | —    |
-| M1.2   | ✅ 完成：`wasm/rquickjs-sandbox` 落地（rquickjs + WIT `run`/`exec`，796 KB；`./generate.sh` 一键重建，crates.io rquickjs 无需子模块/vendor）                                                     | —    |
+| M1.1   | ✅ 完成：`wasm/coreutils-wasm` 落地（60 util，7.4 MB，`cargo xtask build-wasm coreutils` 一键重建；argv[0] 分发 + `coreutils <util>` 调试形式；冒烟通过，§3.5）                                                     | —    |
+| M1.2   | ✅ 完成：`wasm/rquickjs-sandbox` 落地（rquickjs + WIT `run`/`exec`，796 KB；`cargo xtask build-wasm rquickjs` 一键重建，crates.io rquickjs 无需子模块/vendor）                                                     | —    |
 | M1.3   | ✅ 完成：`crates/tower-agent-plugin-rquickjs` 宿主落地——`bindgen!` 绑定 + 实现 `exec`（起 coreutils 组件、内存 stdio、`argv[0]`=裸命令名）+ 会话根 preopen 成 guest `/`；**6 个冒烟全过**        | —    |
-| M2     | ✅ 完成：`CodemodeTool`（`AgentTool`：schema、超时、`commands[]` 审计、命令级进度流）+ 产物内嵌（`include_bytes!`，测试不再需要 generate.sh）                                                    | M1.3 |
+| M2     | ✅ 完成：`CodemodeTool`（`AgentTool`：schema、超时、`commands[]` 审计、命令级进度流）+ 产物内嵌（`include_bytes!`，测试不再需要本地编 wasm）                                                    | M1.3 |
 | M3     | ✅ 完成：JS 可见表面——命令函数 + thenable `Cmd` 链式 pipeline、`.result()`/抛异常两种取值、`fs` 门面扩到 `mkdir`/`exists`/`rm`、命令表由宿主注入并加**漂移测试**；**13 个测试全过**（新增 4 个） | M2   |
 | M4     | ✅ 完成：挂载策略（会话根可写映射 `/`、额外挂载默认只读、JS 与命令共用同一套 preopen、越界拒绝）+ **CLI 接线**（见 §9.1）                                                                        | M3   |
 | M5     | ✅ 完成：超时改**硬取消**（异步链路）+ epoch 兜底；JIT 缓存不再静默降级；命令引擎进程内共享（套件 96 s → 22 s，见 §9.2）                                                                         | M4   |
@@ -806,7 +806,7 @@ const [a, b] = [execJoin(t1), execJoin(t2)].map((r) => r);  // 或 parallel([t1,
 | API 全靠自研，模型可能写不顺                          | 一次往返失败率升高                 | 工具描述里放 API 摘要 + 范例；`exec` 作降级路径；错误信息带行号与片段                    |
 | rquickjs 是 C 引擎，但**在 wasm 里**                  | 边界强，但引擎自身 bug 会 trap     | 命令实例池 + 复用；trap 归一化成「脚本执行失败」而不是宿主错误                           |
 | 组件体积（rquickjs + 60 util，`wasm-opt` 对组件无效） | 内嵌体积增大                       | `opt-level="z"` + lto + strip（11 MB → 7.4 MB）；真要瘦身就把 util 拆成「核心集/扩展集」 |
-| 产物已内嵌进仓库（`assets/` 共 ~8.2 MB）              | 仓库与二进制各 +8.2 MB             | 有意为之（免去构建期跑 generate.sh）；若嫌大就走上面的拆组件路线                         |
+| 产物已内嵌进仓库（`assets/` 共 ~8.2 MB）              | 仓库与二进制各 +8.2 MB             | 有意为之（免去构建期跑 `cargo xtask build-wasm`）；若嫌大就走上面的拆组件路线                         |
 | preopen / VFS 语义与脚本直觉不一致（§6 坑 3）         | 命令静默失败或越界                 | 会话根 = guest 根；M4 上 VFS 后语义统一；冒烟覆盖 `mv`/`cp`/相对路径                     |
 | `llrt_fs` 进不了 guest（tokio 禁用 `fs`）             | 需要自写 fs 子集，或把 JS 挪回宿主 | 按 §8.1 R1：自写 guest `fs`，复用 `llrt_path`/`llrt_encoding`（不 fork）                 |
 | llrt_modules 是 `0.9.0-beta`                          | 上游变更带来 rebase 成本           | 只取用到的模块（`fs`/`child_process` 已排除）；升级走 rebase + 冒烟                      |
@@ -849,4 +849,4 @@ cd /tmp/tokiowasm && cargo build --target wasm32-wasip2 --offline
 | `llrt/modules/llrt_fs/Cargo.toml`、`llrt_child_process/Cargo.toml`          | 两者 tokio feature = `fs,io-util,rt` / `process`（故 guest 里编不过）        |
 | 本仓库 `crates/tower-agent-plugin-sdk/src/wasmtime/engine.rs`               | `SandboxOptions` / `DEFAULT_MEMORY_LIMIT` / 无 preopen                       |
 | 本仓库 `crates/tower-agent-plugin-monty/src/manager.rs:84`                  | `ModPermissions` 权限形状                                                    |
-| 本仓库 `wasm/monty-sandbox/generate.sh`                                     | 独立 wasm workspace → 组件 → 内嵌的既有流程                                  |
+| 本仓库 `xtask/task.rs`（`cargo xtask build-wasm`）                          | 独立 wasm workspace → 组件 → 内嵌的既有流程                                  |

@@ -11,7 +11,7 @@
 //!
 //! 也支持上游那种 `coreutils <util> args…` 形式（只在本地调试时有用，宿主不必用）。
 //!
-//! 构建：`./generate.sh`（只需 `wasm32-wasip2` target；rustc 直出组件，不需要
+//! 构建：仓库根目录的 `cargo xtask build-wasm coreutils`（只需 `wasm32-wasip2` target；rustc 直出组件，不需要
 //! wasi-sdk / wasm-opt / wasm-tools）。
 
 use std::ffi::OsString;

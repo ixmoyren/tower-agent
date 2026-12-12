@@ -34,7 +34,7 @@ storage-turso = ["tower-agent/storage-turso"]
 
 [dependencies]
 tower-agent-tui = { workspace = true }
-clap = { version = "4.6", features = ["derive"] }
+clap = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

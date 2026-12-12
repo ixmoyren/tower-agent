@@ -2,7 +2,7 @@
 name = "monty-sandbox"
 version = "0.1.0"
 edition = "2024"
-description = "Wasm component sandbox that embeds the monty interpreter (built with cargo-component)."
+description = "Wasm component sandbox that embeds the monty interpreter (bindings generated with wit-bindgen)."
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -10,13 +10,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-monty = "1.3.0"
-monty-types = "1.3.0"
+monty = "1.7.0"
+monty-types = "1.7.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# monty 1.3 的 32 位 HeapData 上限依赖 SmallVec 的紧凑 union 布局。
-smallvec = { version = "1.13", features = ["serde", "union"] }
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["std", "bitflags"] }
 
 [profile.release]
 opt-level = "z"

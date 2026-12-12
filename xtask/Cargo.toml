@@ -1,0 +1,18 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "tower-agent 仓库任务入口（cargo xtask <command>）"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { workspace = true }
+
+[[bin]]
+name = "xtask"
+path = "main.rs"
+
+[lints]
+workspace = true

@@ -21,7 +21,7 @@ wasmtime::component::bindgen!({
 
 pub use self::exports::tower_agent::monty::sandbox::Progress;
 
-/// 内嵌的沙箱组件（由 `wasm/monty-sandbox/generate.sh` 生成）。
+/// 内嵌的沙箱组件（`wasm/monty-sandbox`，由 `cargo xtask build-wasm monty` 生成）。
 const MONTY_SANDBOX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/monty-sandbox.wasm"

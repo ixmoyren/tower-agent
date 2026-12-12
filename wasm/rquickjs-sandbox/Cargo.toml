@@ -3,7 +3,7 @@ name = "rquickjs-sandbox"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88.0"
-description = "Wasm component sandbox that embeds the rquickjs JavaScript engine (built with cargo-component)."
+description = "Wasm component sandbox that embeds the rquickjs JavaScript engine (bindings generated with wit-bindgen)."
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -11,10 +11,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-rquickjs = { version = "0.14", default-features = false, features = ["full-async-wasi"] }
+rquickjs = { version = "0.15", default-features = false, features = ["full-async-wasi"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["std", "bitflags"] }
 
 [profile.release]
 opt-level = "z"

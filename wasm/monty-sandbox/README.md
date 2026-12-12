@@ -24,14 +24,17 @@
 
 ## 重新生成
 
+在仓库根目录执行（xtask 统一入口，见 `xtask/task.rs`）：
+
 ```sh
-./generate.sh
+cargo xtask build-wasm monty
 ```
 
+它会先检查 `wasm32-wasip2` target 与 `wit-bindgen`，再生成绑定、编译、落到 assets。
 产物写到 `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm`。管线：
 
-1. `cargo component bindings` 生成 WIT 绑定；
+1. `wit-bindgen rust --out-dir <target>/wit-bindgen wit` 生成 WIT 绑定，落到 `src/bindings.rs`；
 2. `cargo build --release --target wasm32-wasip2` 由 rustc 直出 component。
 
-依赖：`cargo-component`、`wasm32-wasip2` target。组件体积由 release profile 的
+依赖：`wit-bindgen-cli`、`wasm32-wasip2` target（**不需要 `cargo-component`**）。组件体积由 release profile 的
 `opt-level = "z"`、LTO 和 strip 控制；`wasm-opt` 不支持 component，因此不参与构建。

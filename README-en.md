@@ -235,8 +235,11 @@ cargo check --offline --workspace --all-targets   # type-check everything
 cargo test --offline --workspace --all-targets    # run the full test suite
 cargo clippy --offline --workspace --all-targets -- -D warnings
 
-# Regenerate the embedded monty wasm component (needs cargo-component)
-./wasm/monty-sandbox/generate.sh
+# Repository tasks all go through xtask (workspace build, wasm components)
+cargo xtask --help
+cargo xtask build                      # = cargo build
+cargo xtask build-wasm                 # build all three wasm components
+cargo xtask build-wasm monty           # build one (monty / rquickjs / coreutils)
 ```
 
 ## wasm artifacts (not committed — build them locally)
@@ -245,23 +248,27 @@ The wasm components embedded into the binaries are **not tracked by git** (see t
 `.gitignore`), so **before the first `cargo build` / `cargo test` in a fresh clone you must generate
 them** — otherwise `include_bytes!` fails with `couldn't read …/assets/*.wasm`.
 
-| Artifact                                                    | Embedded by                   | How to build                                         |
-|-------------------------------------------------------------|-------------------------------|------------------------------------------------------|
-| `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `./wasm/monty-sandbox/generate.sh`                   |
-| `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `./wasm/coreutils-wasm/generate.sh`                  |
-| `crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> ./wasm/rquickjs-sandbox/generate.sh` |
+| Artifact                                                    | Embedded by                   | How to build                                     |
+|-------------------------------------------------------------|-------------------------------|--------------------------------------------------|
+| `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`                   |
+| `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `cargo xtask build-wasm coreutils`               |
+| `crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
+
+`cargo xtask build-wasm` without a target builds monty → rquickjs → coreutils in order. The
+commands live in `xtask/`; anything after `--` is forwarded to cargo (e.g.
+`cargo xtask build-wasm coreutils -- --offline`).
 
 Toolchain (needed only when building wasm, not for everyday `cargo build`):
 
 ```sh
 rustup target add wasm32-wasip2          # all three artifacts
-cargo install cargo-component --locked   # monty-sandbox + rquickjs-sandbox
+cargo install wit-bindgen-cli            # WIT bindings for monty-sandbox + rquickjs-sandbox
 # WASI_SDK (wasi-sdk 24+)               # rquickjs-sandbox: rquickjs compiles quickjs's C sources
 ```
 
 - **monty-sandbox** and **coreutils-wasm** both target `wasm32-wasip2`; rustc emits the
-  component directly. monty uses `cargo-component` for WIT bindings and relies on release
-  profile settings to reduce size.
+  component directly. monty uses `wit-bindgen-cli` for WIT bindings (`src/bindings.rs`) and
+  relies on release profile settings to reduce size; `cargo-component` is not needed.
 - **rquickjs-sandbox** needs `WASI_SDK`; the crates.io `rquickjs-sys` ships quickjs's C sources, so **no submodule or vendoring is required**.
 - The first build of a lane pulls dependencies from crates.io; afterwards each workspace's
   `Cargo.lock` pins them, so `--offline` works.

@@ -30,8 +30,10 @@ wasmtime run --argv0 cat --dir=$PWD:: \
 
 ## 重新生成
 
+在仓库根目录执行（xtask 统一入口，见 `xtask/task.rs`）：
+
 ```sh
-./generate.sh
+cargo xtask build-wasm coreutils
 ```
 
 依赖： **只有 `wasm32-wasip2` target**（`rustup target add wasm32-wasip2`）。与 monty-sandbox
@@ -55,7 +57,7 @@ wasmtime run --argv0 cat --dir=$PWD:: \
 
 1. `Cargo.toml` 加依赖（`uu_xxx = "0.12"`）；
 2. `src/main.rs` 的 `utils! { … }` 里加一行 `"xxx" => uu_xxx,`；
-3. `./generate.sh` 编一遍—— **先编再信**。
+3. `cargo xtask build-wasm coreutils` 编一遍—— **先编再信**。
 
 踩过的坑（决定「能不能收」）：
 

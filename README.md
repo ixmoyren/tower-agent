@@ -219,32 +219,39 @@ cargo check --offline --workspace --all-targets   # 全量类型检查
 cargo test --offline --workspace --all-targets    # 全量测试
 cargo clippy --offline --workspace --all-targets -- -D warnings
 
-# 重新生成内嵌的 monty wasm 组件（需要 cargo-component / wasm32-wasip2）
-./wasm/monty-sandbox/generate.sh
+# 仓库任务统一走 xtask（构建主 workspace、生成 wasm 组件）
+cargo xtask --help
+cargo xtask build                      # = cargo build
+cargo xtask build-wasm                 # 三个 wasm 组件全编
+cargo xtask build-wasm monty           # 只编一个（monty / rquickjs / coreutils）
 ```
 
 ## wasm 产物（不入库，需本地编译）
 
 内嵌进二进制的 wasm 组件 **不进 git**（见 `.gitignore` 的 `# wasm` 段），所以 **全新克隆后第一次
 `cargo build` / `cargo test` 之前，必须先把产物编出来**（否则 `include_bytes!` 报
-`couldn't read …/assets/*.wasm`）。三个产物、三条生成脚本：
+`couldn't read …/assets/*.wasm`）。三个产物，一条命令（或按需指定 target）：
 
-| 产物                                                        | 谁内嵌                        | 怎么编                                               |
-|-------------------------------------------------------------|-------------------------------|------------------------------------------------------|
-| `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `./wasm/monty-sandbox/generate.sh`                   |
-| `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `./wasm/coreutils-wasm/generate.sh`                  |
-| `crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> ./wasm/rquickjs-sandbox/generate.sh` |
+| 产物                                                        | 谁内嵌                        | 怎么编                                     |
+|-------------------------------------------------------------|-------------------------------|--------------------------------------------|
+| `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`             |
+| `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `cargo xtask build-wasm coreutils`         |
+| `crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
+
+`cargo xtask build-wasm`（不带参数）会按 monty → rquickjs → coreutils 依次构建。命令实现在
+`xtask/`，`--` 之后的参数原样透传给 cargo（例如 `cargo xtask build-wasm coreutils -- --offline`）。
 
 工具链（只在编 wasm 时要用，日常 `cargo build` 不需要）：
 
 ```sh
 rustup target add wasm32-wasip2          # 三个产物都要
-cargo install cargo-component --locked   # monty-sandbox 与 rquickjs-sandbox
+cargo install wit-bindgen-cli            # monty-sandbox 与 rquickjs-sandbox 的 WIT 绑定
 # WASI_SDK（wasi-sdk 24+ 的根目录）       # rquickjs-sandbox：rquickjs 要编 quickjs 的 C 源码
 ```
 
 - **monty-sandbox** 与 **coreutils-wasm** 都使用 `wasm32-wasip2`，由 rustc 直出组件；
-  monty-sandbox 额外需要 `cargo-component` 生成 WIT 绑定，并依靠 release profile 压缩体积。
+  monty-sandbox 额外需要 `wit-bindgen-cli` 生成 WIT 绑定（产物 `src/bindings.rs`），
+  并依靠 release profile 压缩体积；不依赖 `cargo-component`。
 - **rquickjs-sandbox** 需要 `WASI_SDK`（本机可在 `~/.cache/wasi-sdk-*`）；crates.io 上的 `rquickjs-sys`
   自带 quickjs 的 C 源码，所以 **不需要子模块或 vendor**。
 - 首次构建某条链路要从 crates.io 拉依赖；之后各 workspace 里的 `Cargo.lock` 已固定版本，可加 `--offline`。

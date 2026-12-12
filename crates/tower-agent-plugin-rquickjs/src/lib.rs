@@ -65,11 +65,11 @@ pub use runtime::RquickjsRuntime;
 /// 暴露给 agent 的 codemode 工具（`AgentTool`）。
 pub use tool::{CodemodeTool, TOOL_NAME, tool, tool_description, tool_parameters};
 
-/// 内嵌的 JS 沙箱组件（由 `wasm/rquickjs-sandbox/generate.sh` 生成并入库）。
+/// 内嵌的 JS 沙箱组件（`wasm/rquickjs-sandbox`，由 `cargo xtask build-wasm rquickjs` 生成）。
 pub const EMBEDDED_SANDBOX: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/codemode.wasm"));
 
-/// 内嵌的命令层组件（由 `wasm/coreutils-wasm/generate.sh` 生成并入库）。
+/// 内嵌的命令层组件（`wasm/coreutils-wasm`，由 `cargo xtask build-wasm coreutils` 生成）。
 pub const EMBEDDED_COREUTILS: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/coreutils.wasm"
