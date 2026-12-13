@@ -376,9 +376,7 @@ impl Command for Tee {
             data.extend_from_slice(&ctx.stdin);
             if let Err(error) = ctx.workspace.write(&path, &data).await {
                 code = 1;
-                stderr.extend_from_slice(
-                    format!("tee: {file}: {}\n", crate::util::errno_text(&error)).as_bytes(),
-                );
+                stderr.extend_from_slice(format!("tee: {file}: {}\n", error.strerror()).as_bytes());
             }
         }
         CommandOutput {

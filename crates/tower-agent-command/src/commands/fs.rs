@@ -6,10 +6,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use tower_agent_vfs::{VfsKind, VfsPath};
 
-use crate::{
-    registry::{Command, CommandContext, CommandOutput},
-    util::errno_text,
-};
+use crate::registry::{Command, CommandContext, CommandOutput};
 
 /// `ls [-a] [-l] [-R] [path...]`
 pub struct Ls;
@@ -170,7 +167,7 @@ async fn create_parents(ctx: &CommandContext, path: &VfsPath) -> Result<(), Stri
                 .workspace
                 .create_dir(&entry)
                 .await
-                .map_err(|error| errno_text(&error).to_owned())?,
+                .map_err(|error| error.strerror().to_owned())?,
         }
     }
     Ok(())

@@ -1,4 +1,4 @@
-//! codemode 冒烟：真起两个内嵌组件（JS 沙箱 + coreutils），从宿主侧跑脚本。
+//! codemode 冒烟：真起内嵌的 JS 沙箱组件，命令走宿主的 `tower-agent-command`。
 //!
 //! 两组测试：
 //! - 直接驱动 [`CodemodeHost`]（走 `on_big_stack`：wasmtime 同步执行用调用方线程的栈）；

@@ -15,6 +15,7 @@ async fn collect_inputs(
     command: &str,
     paths: &[String],
     recursive: bool,
+    no_ignore: bool,
 ) -> Result<Vec<(String, Vec<u8>)>, CommandOutput> {
     if paths.is_empty() {
         return Ok(vec![("<stdin>".to_owned(), ctx.stdin.clone())]);
@@ -41,8 +42,19 @@ async fn collect_inputs(
                 .list(&resolved, true)
                 .await
                 .map_err(|error| CommandOutput::path_error(command, &resolved, &error))?;
+            let ignores = if no_ignore {
+                None
+            } else {
+                Some(tower_agent_vfs::VfsIgnores::load(&ctx.workspace, &resolved).await)
+            };
             for entry in entries {
                 if entry.kind != VfsKind::File {
+                    continue;
+                }
+                if ignores
+                    .as_ref()
+                    .is_some_and(|ignores| ignores.is_ignored(&entry.path, false))
+                {
                     continue;
                 }
                 let data = ctx
@@ -73,6 +85,7 @@ struct GrepOptions {
     count: bool,
     files_with_matches: bool,
     recursive: bool,
+    no_ignore: bool,
 }
 
 /// `grep [-i] [-n] [-v] [-c] [-l] [-r] PATTERN [PATH...]`
@@ -85,7 +98,7 @@ impl Command for Grep {
     }
 
     fn usage(&self) -> &'static str {
-        "grep [-i] [-n] [-v] [-c] [-l] [-r] PATTERN [PATH...]"
+        "grep [-i] [-n] [-v] [-c] [-l] [-r] [--no-ignore] PATTERN [PATH...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
@@ -100,6 +113,7 @@ impl Command for Grep {
                 "-c" => options.count = true,
                 "-l" => options.files_with_matches = true,
                 "-r" | "-R" => options.recursive = true,
+                "--no-ignore" => options.no_ignore = true,
                 "-E" | "-F" => {}
                 other if other.starts_with('-') && other.len() > 1 => {
                     return CommandOutput::usage("grep", format!("invalid option -- '{other}'"));
@@ -117,10 +131,11 @@ impl Command for Grep {
             Ok(regex) => regex,
             Err(error) => return CommandOutput::failure(2, format!("grep: {error}\n")),
         };
-        let inputs = match collect_inputs(ctx, "grep", &rest, options.recursive).await {
-            Ok(inputs) => inputs,
-            Err(output) => return output,
-        };
+        let inputs =
+            match collect_inputs(ctx, "grep", &rest, options.recursive, options.no_ignore).await {
+                Ok(inputs) => inputs,
+                Err(output) => return output,
+            };
         let multiple = inputs.len() > 1 || options.recursive;
         let mut out = Vec::new();
         let mut matched_any = false;
@@ -185,7 +200,7 @@ impl Command for Find {
     }
 
     fn usage(&self) -> &'static str {
-        "find [PATH...] [-name PAT] [-type f|d] [-maxdepth N] [-mindepth N]"
+        "find [PATH...] [-name PAT] [-type f|d] [-maxdepth N] [-mindepth N] [--no-ignore]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
@@ -194,6 +209,7 @@ impl Command for Find {
         let mut kind: Option<VfsKind> = None;
         let mut max_depth: Option<usize> = None;
         let mut min_depth = 0usize;
+        let mut no_ignore = false;
         let mut index = 0;
         while index < args.len() {
             match args[index].as_str() {
@@ -215,6 +231,7 @@ impl Command for Find {
                         None => return CommandOutput::usage("find", "missing argument to `-type`"),
                     }
                 }
+                "--no-ignore" => no_ignore = true,
                 "-maxdepth" => {
                     index += 1;
                     max_depth = args.get(index).and_then(|value| value.parse().ok());
@@ -262,7 +279,17 @@ impl Command for Find {
                 Ok(entries) => entries,
                 Err(error) => return CommandOutput::path_error("find", &base, &error),
             };
+            let ignores = if no_ignore {
+                None
+            } else {
+                Some(tower_agent_vfs::VfsIgnores::load(&ctx.workspace, &base).await)
+            };
             for entry in entries {
+                if ignores.as_ref().is_some_and(|ignores| {
+                    ignores.is_ignored(&entry.path, entry.kind == VfsKind::Directory)
+                }) {
+                    continue;
+                }
                 let depth = depth_of(&base, &entry.path);
                 if depth < min_depth {
                     continue;
@@ -344,7 +371,7 @@ impl Command for Sed {
             Ok(substitution) => substitution,
             Err(message) => return CommandOutput::failure(2, format!("sed: {message}\n")),
         };
-        let inputs = match collect_inputs(ctx, "sed", &files, false).await {
+        let inputs = match collect_inputs(ctx, "sed", &files, false, false).await {
             Ok(inputs) => inputs,
             Err(output) => return output,
         };

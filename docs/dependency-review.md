@@ -51,7 +51,8 @@ L8   tower-agent-cli
 | `tower-agent-plugin` | runtime |
 | `tower-agent-plugin-sdk` | plugin, runtime；可选 core/provider/sandbox/storage/vfs |
 | `tower-agent-plugin-host` | core, plugin(dynamic), sdk(jit/vfs), provider, runtime |
-| `tower-agent-command` | vfs, plugin, provider, runtime |
+| `tower-agent-command` | vfs |
+| `tower-agent-plugin-tools` | sdk(vfs), provider, runtime |
 | `tower-agent-plugin-providers` | sdk(provider), provider |
 | `tower-agent-plugin-ui` | core, sdk, provider, runtime |
 | `tower-agent-plugin-mcp` | sdk(storage), provider, runtime |
@@ -169,7 +170,7 @@ shell 使用 `tower_agent_plugin_tools::truncate` 做输出截断。这让“she
 **P2**
 
 4. CLI 去掉与 facade 重复的直接依赖；
-5. 把 `truncate` 下沉到 `tower-agent-command` 并由 SDK 再导出，解除 shell → 工具插件；
+5. `truncate` 留在 SDK，工具面与 shell 共用，解除 shell → 工具插件；
 6. 删除 monty 的重复 dev 依赖。
 
 **P3**
@@ -193,7 +194,7 @@ cargo tree -p tower-agent-cli --edges normal
 - P1.2：删除 facade 空 `plugin-sdk` feature；SDK 通过 `storage-turso` / `codemode` / `jit` 条件再导出；
 - P1.3：README 增加 `default-features = false` 说明（见“库嵌入”段落）；
 - P2.4：CLI 只直接依赖 `tower-agent`、`tower-agent-tui`、测试用 providers；`storage-turso`/`ui`/`dynamic` 通过 facade feature 转发；
-- P2.5：`truncate` 下沉到 `tower-agent-command`（SDK 再导出），shell 不再依赖工具插件；
+- P2.5：`truncate` 留在 `tower-agent-plugin-sdk`，shell 不再依赖工具插件；
 - P2.6：删除 monty 重复 dev 依赖；
 - P3.9：新增 `scripts/check-deps.py` 与 CI 依赖方向检查。
 

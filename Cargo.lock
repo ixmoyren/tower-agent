@@ -4886,6 +4886,7 @@ dependencies = [
  "tower-agent-plugin-providers",
  "tower-agent-plugin-rquickjs",
  "tower-agent-plugin-sdk",
+ "tower-agent-plugin-tools",
  "tower-agent-plugin-turso",
  "tower-agent-plugin-ui",
  "tower-agent-protocol",
@@ -4920,25 +4921,11 @@ name = "tower-agent-command"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
- "dirs",
- "futures-util",
- "globset",
- "ignore",
  "regex",
- "semver",
- "serde_json",
- "similar",
  "tempfile",
  "thiserror",
  "tokio",
- "tokio-util",
- "tower",
- "tower-agent-plugin",
- "tower-agent-provider",
- "tower-agent-runtime",
  "tower-agent-vfs",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -5065,6 +5052,7 @@ dependencies = [
  "tower-agent-core",
  "tower-agent-plugin-host",
  "tower-agent-plugin-sdk",
+ "tower-agent-plugin-tools",
  "tower-agent-provider",
  "tower-agent-sandbox",
  "wasmtime",
@@ -5087,7 +5075,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
- "tower-agent-command",
  "tower-agent-core",
  "tower-agent-plugin",
  "tower-agent-provider",
@@ -5112,6 +5099,29 @@ dependencies = [
  "tower-agent-plugin-sdk",
  "tower-agent-provider",
  "tower-agent-runtime",
+]
+
+[[package]]
+name = "tower-agent-plugin-tools"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dirs",
+ "futures-util",
+ "globset",
+ "ignore",
+ "regex",
+ "semver",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-agent-plugin-sdk",
+ "tower-agent-provider",
+ "tower-agent-runtime",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -5238,6 +5248,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures-util",
+ "ignore",
  "libc",
  "opendal",
  "rustix",

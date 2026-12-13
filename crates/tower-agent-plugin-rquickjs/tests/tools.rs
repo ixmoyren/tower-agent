@@ -14,7 +14,7 @@ use tower_agent_plugin_sdk::codemode::{ScriptHookEvent, ScriptHookRegistry, Scri
 use tower_agent_plugin_sdk::{
     CapabilityId, Permission, PermissionDecision, PermissionPolicy, PermissionPrompter,
 };
-use tower_agent_command::create_read_tool;
+use tower_agent_plugin_tools::create_read_tool;
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
 
 fn host() -> Arc<Host> {

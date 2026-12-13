@@ -1,0 +1,30 @@
+[package]
+name = "tower-agent-plugin-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Agent-facing tool plugins (read/edit/write/grep/find/ls) over the tower-agent VFS workspace."
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+dirs = { workspace = true }
+futures-util = { workspace = true }
+globset = "0.4"
+ignore = "0.4"
+regex = "1"
+semver = { workspace = true }
+serde_json = { workspace = true }
+similar = "3.2"
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tower = { workspace = true }
+tower-agent-plugin-sdk = { workspace = true, features = ["vfs"] }
+tower-agent-provider = { workspace = true }
+tower-agent-runtime = { workspace = true }
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }

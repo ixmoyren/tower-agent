@@ -53,3 +53,27 @@ pub enum VfsError {
     #[error("invalid mount: {0}")]
     InvalidMount(String),
 }
+
+impl VfsError {
+    /// POSIX `strerror` 风格的文案。
+    ///
+    /// 命令面（`ls`/`cp` 失败）与工具面（模型看到的错误）共用这一份映射，
+    /// 避免同一个错误在两边出现两套说法。
+    #[must_use]
+    pub fn strerror(&self) -> &'static str {
+        match self {
+            Self::NotFound(_) => "No such file or directory",
+            Self::PermissionDenied(_) | Self::ReadOnly(_) => "Permission denied",
+            Self::IsADirectory(_) => "Is a directory",
+            Self::NotADirectory(_) => "Not a directory",
+            Self::DirectoryNotEmpty(_) => "Directory not empty",
+            Self::QuotaExceeded => "No space left on device",
+            Self::InvalidPath(_) | Self::InvalidMount(_) => "Invalid argument",
+            Self::ConditionNotMatch(_) => "Resource changed",
+            Self::LockTimeout(_) => "Resource temporarily unavailable",
+            Self::MountHasChildren(_) => "Device or resource busy",
+            Self::Unsupported { .. } => "Operation not supported",
+            Self::Backend(_) => "Input/output error",
+        }
+    }
+}

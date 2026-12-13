@@ -8,6 +8,7 @@ mod backend;
 mod capability;
 mod backends;
 mod error;
+mod gitignore;
 mod execution;
 mod locks;
 mod mount;
@@ -24,6 +25,7 @@ pub use backends::StdFsBackend;
 #[cfg(feature = "opendal")]
 pub use backends::OpenDalBackend;
 pub use error::VfsError;
+pub use gitignore::VfsIgnores;
 pub use execution::ExecutionRoot;
 pub use locks::CrossProcessGuard;
 pub use materialize::{MaterializeOptions, MaterializeReport, MaterializedWorkspace};

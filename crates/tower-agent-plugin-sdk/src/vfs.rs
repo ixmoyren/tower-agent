@@ -7,6 +7,7 @@
 pub use tower_agent_vfs::{
     DEFAULT_CHUNK_SIZE, MAX_CHUNK_SIZE, ExecutionRoot, MaterializeOptions, MaterializeReport,
     MountMode, ScopedWorkspace, TempRoot, VfsAuditEvent, VfsEntry, VfsError, VfsKind, VfsLayout,
-    VfsMetadata, VfsOpenOptions, VfsPath, VfsReader, VfsWriter, Workspace, WorkspaceQuota,
+    VfsIgnores, VfsMetadata, VfsOpenOptions, VfsPath, VfsReader, VfsWriter, Workspace,
+    WorkspaceQuota,
     WorkspaceReader, WorkspaceWriter, WriteOptions,
 };

@@ -1,6 +1,6 @@
 //! 命令实现共用的小工具：glob、行切分、数字解析、转义。
 
-use tower_agent_vfs::{VfsError, VfsPath};
+use tower_agent_vfs::VfsPath;
 
 /// `*` / `?` 通配符匹配（不跨 `/`，与 shell 的 `-name` 语义一致）。
 #[must_use]
@@ -128,26 +128,6 @@ pub fn unescape(input: &str) -> String {
         index += 1;
     }
     out
-}
-
-/// `VfsError` → `strerror` 风格文案（写进 stderr）。
-#[must_use]
-pub fn errno_text(error: &VfsError) -> &'static str {
-    match error {
-        VfsError::NotFound(_) => "No such file or directory",
-        VfsError::PermissionDenied(_) | VfsError::ReadOnly(_) => "Permission denied",
-        VfsError::IsADirectory(_) => "Is a directory",
-        VfsError::NotADirectory(_) => "Not a directory",
-        VfsError::DirectoryNotEmpty(_) => "Directory not empty",
-        VfsError::QuotaExceeded => "No space left on device",
-        VfsError::InvalidPath(_) => "Invalid argument",
-        VfsError::InvalidMount(_) => "Invalid argument",
-        VfsError::ConditionNotMatch(_) => "Resource changed",
-        VfsError::LockTimeout(_) => "Resource temporarily unavailable",
-        VfsError::MountHasChildren(_) => "Device or resource busy",
-        VfsError::Unsupported { .. } => "Operation not supported",
-        VfsError::Backend(_) => "Input/output error",
-    }
 }
 
 /// 展开字符集合（支持 `a-z` 区间）。

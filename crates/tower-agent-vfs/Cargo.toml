@@ -14,6 +14,7 @@ opendal = ["dep:opendal"]
 [dependencies]
 async-trait = "0.1"
 futures-util = { workspace = true }
+ignore = "0.4"
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-memory"], optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }

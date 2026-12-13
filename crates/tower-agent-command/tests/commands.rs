@@ -278,3 +278,52 @@ async fn custom_registry_limits_the_surface() {
         127
     );
 }
+
+#[tokio::test]
+async fn recursive_search_honours_gitignore() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/.gitignore", "target/\n*.log\n!keep.log\n").await;
+    write(&toolbox, "/src/main.rs", "// TODO: real\n").await;
+    write(&toolbox, "/target/build.rs", "// TODO: generated\n").await;
+    write(&toolbox, "/debug.log", "TODO: noisy\n").await;
+    write(&toolbox, "/keep.log", "TODO: wanted\n").await;
+
+    // grep -r 默认跳过被忽略的路径（与 agent 工具面一致）。
+    let found = run(&toolbox, "grep", &["-r", "-n", "TODO", "."]).await;
+    let text = stdout(&found);
+    assert!(text.contains("src/main.rs:1:// TODO: real"), "{text}");
+    assert!(text.contains("keep.log:1:TODO: wanted"), "{text}");
+    assert!(
+        !text.contains("target/build.rs"),
+        "target/ 应被 .gitignore 跳过：{text}"
+    );
+    assert!(
+        !text.contains("debug.log"),
+        "*.log 应被 .gitignore 跳过：{text}"
+    );
+
+    // `--no-ignore` 恢复全量；显式文件参数不受影响。
+    let all = stdout(&run(&toolbox, "grep", &["-r", "-n", "--no-ignore", "TODO", "."]).await);
+    assert!(all.contains("target/build.rs"), "{all}");
+    assert!(all.contains("debug.log"), "{all}");
+    let explicit = run(&toolbox, "grep", &["TODO", "debug.log"]).await;
+    assert_eq!(explicit.code, 0, "显式文件参数不该被 .gitignore 过滤");
+
+    // find 同样遵守。
+    let listed = stdout(&run(&toolbox, "find", &[".", "-name", "*.rs"]).await);
+    assert!(listed.contains("src/main.rs"), "{listed}");
+    assert!(!listed.contains("target/build.rs"), "{listed}");
+    let listed_all = stdout(&run(&toolbox, "find", &[".", "-name", "*.rs", "--no-ignore"]).await);
+    assert!(listed_all.contains("target/build.rs"), "{listed_all}");
+}
+
+#[tokio::test]
+async fn posix_error_text_is_shared_with_the_vfs_enum() {
+    let (_dir, toolbox) = workspace();
+    let output = run(&toolbox, "cat", &["missing.txt"]).await;
+    assert_eq!(output.code, 1);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "cat: /missing.txt: No such file or directory\n"
+    );
+}

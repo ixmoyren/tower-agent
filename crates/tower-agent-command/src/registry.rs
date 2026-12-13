@@ -5,10 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use tower_agent_vfs::{VfsError, VfsPath, Workspace};
 
-use crate::{
-    DEFAULT_MAX_OUTPUT, DEFAULT_TIMEOUT, ToolError,
-    util::{display_path, errno_text},
-};
+use crate::{DEFAULT_MAX_OUTPUT, DEFAULT_TIMEOUT, ToolError, util::display_path};
 
 /// 一次命令执行的结果（等价于 `(exit code, stdout, stderr)`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,7 +48,7 @@ impl CommandOutput {
     /// `name: path: strerror` 形式的失败。
     #[must_use]
     pub fn path_error(command: &str, path: &VfsPath, error: &VfsError) -> Self {
-        Self::failure(1, format!("{command}: {path}: {}\n", errno_text(error)))
+        Self::failure(1, format!("{command}: {path}: {}\n", error.strerror()))
     }
 
     /// `name: message` 形式的用法错误（退出码 2，与 GNU coreutils 一致）。

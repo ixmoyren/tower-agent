@@ -3,31 +3,17 @@ name = "tower-agent-command"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Auditable tool surface over the tower-agent VFS: sandbox commands plus agent-facing tools."
+description = "Sandbox command surface over the tower-agent VFS: coreutils-style commands (argv in, bytes out)."
 
 [lints]
 workspace = true
 
 [dependencies]
 async-trait = "0.1"
-base64 = "0.23"
-dirs = { workspace = true }
-futures-util = { workspace = true }
-globset = "0.4"
-ignore = "0.4"
 regex = "1"
-semver = { workspace = true }
-serde_json = { workspace = true }
-similar = "3.2"
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
-tokio-util = { workspace = true }
-tower = { workspace = true }
-tower-agent-plugin = { workspace = true }
-tower-agent-provider = { workspace = true }
-tower-agent-runtime = { workspace = true }
 tower-agent-vfs = { workspace = true }
-unicode-normalization = "0.1"
 
 [dev-dependencies]
 tempfile = { workspace = true }

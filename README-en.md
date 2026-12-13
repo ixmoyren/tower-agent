@@ -76,7 +76,8 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-runtime`          | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                                           |
 | `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
 | `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK                      |
-| `tower-agent-command`          | **Two tool surfaces over the VFS**: sandbox commands (cat/grep/sed/…) and the six agent tools (read/edit/write/grep/find/ls) + plugin declarations |
+| `tower-agent-command`          | **Sandbox command surface**: coreutils-style commands over the VFS (cat/grep/sed/ls/cp/…), argv → bytes + exit code; depends on `tower-agent-vfs` only |
+| `tower-agent-plugin-tools`     | **Agent tool surface**: the six `AgentTool`s (read/edit/write/grep/find/ls) plus plugin declarations; JSON → `ToolResultStream` |
 | `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent bashkit session over the workspace VFS, exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
 | `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |

@@ -152,7 +152,7 @@ async fn javascript_engine_capability_matrix() {
     let ui = UiState::new();
     let host = Host::new(ui.clone(), PluginRegistry::new());
     host.host_api()
-        .register_tool(tower_agent_command::create_read_tool(workspace.path()));
+        .register_tool(tower_agent_plugin_tools::create_read_tool(workspace.path()));
     let codemode = CodemodeHost::with_permissions(
         CodemodeOptions::embedded(session.path())
             .mount(Mount::read_only(workspace.path(), "/work")),

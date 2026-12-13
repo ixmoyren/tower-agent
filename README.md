@@ -60,7 +60,8 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-runtime`          | **运行时**：`Agent` 编排循环、队列、事件总线；无状态 / 池化 Service 适配                                           |
 | `tower-agent-provider`         | **Provider 协议**：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约；不含具体厂商实现               |
 | `tower-agent-plugin-providers` | **具体 Provider 实现与插件集合**：Anthropic/OpenAI/Google、兼容配置与 sidecar，通过 SDK 注册 Provider 能力         |
-| `tower-agent-command`          | **VFS 之上的两套工具面**：沙箱命令集（`cat`/`grep`/`sed`/…）与六个 agent 工具（`read`/`edit`/`write`/`grep`/`find`/`ls`）+ 静态插件声明 |
+| `tower-agent-command`          | **沙箱命令面**：VFS 之上的 coreutils 风格命令（`cat`/`grep`/`sed`/`ls`/`cp`/…），argv → 字节流 + 退出码；只依赖 `tower-agent-vfs` |
+| `tower-agent-plugin-tools`     | **agent 工具面**：六个 `AgentTool`（`read`/`edit`/`write`/`grep`/`find`/`ls`）与静态插件声明；JSON → `ToolResultStream` |
 | `tower-agent-vfs`              | **工作区 VFS**：路径、挂载表、`std::fs`/OpenDAL 后端、配额、审计、锁、执行根、materializer                            |
 | `tower-agent-sandbox`          | **wasm 执行沙箱**：WASI 文件系统、wasmtime 引擎与实例池；依赖 `tower-agent-vfs`                                      |
 | `tower-agent-storage`          | **存储核心**：命名空间 KV、config/history/memory/provider/session 适配器、StorageManager；不依赖 plugin                  |

@@ -267,7 +267,7 @@ codemode：让 LLM 用 **一段 JavaScript** 在一次工具调用里完成多�
 - 不做完整 Node 运行时：不做网络（`net`/`tls`/`http`/`fetch`/`dns`）、不做 `worker_threads`、不做 npm 生态。
 - 不做 bash 兼容、不解析 shell 语法（是否要 `sh()` 见 §8 Q4）。
 - 不做 guest 内并发（`Promise.all` 式的并行命令；受 p2 限制，见 §6）。
-- 不替换 `tower-agent-command` 里的六个 agent 工具插件；`shell` 由独立的 `tower-agent-plugin-shell` 动态插件提供。
+- 不替换 `tower-agent-plugin-tools` 里的六个 agent 工具插件；`shell` 由独立的 `tower-agent-plugin-shell` 动态插件提供。
 
 ## 2. 架构
 
@@ -461,9 +461,10 @@ LLM
 ```text
 tower-agent-vfs      资源抽象（挂载、只读、配额、审计、锁、包含性检查）
       │
-tower-agent-command  **唯一实现**（VFS 之上）+ 两套适配面：
-                       · 命令面 cat/grep/sed/find/ls/cp/…（argv → stdout/退出码）
-                       · agent 工具 read/edit/write/grep/find/ls（JSON/截断/插件声明）
+tower-agent-command  沙箱命令面 cat/grep/sed/find/ls/cp/…
+                     （argv → stdout/退出码；只依赖 vfs）
+tower-agent-plugin-tools  agent 工具面 read/edit/write/grep/find/ls
+                     （JSON → ToolResultStream；插件清单/能力/权限）
       │
 tower-agent-sandbox  tools::ToolHost —— 只做注册与分发，不含命令语义
       │
@@ -478,8 +479,9 @@ plugin-monty / plugin-rquickjs   只做 WIT 协议 ↔ ToolHost 的翻译
   只有一处真源。
 - **不引入第二份 coreutils**：内嵌 uutils 组件当命令层会让 `cp`/`rm`/`sed` 出现两套语义。
   `wasm/coreutils-wasm` 只保留为 WASI VFS 的端到端测试夹具。
-- **呈现层有意分化**：`commands/` 与 `agent/` 的同名操作不合并（argv→stdout vs JSON→结构化结果
-  + 截断 + 图片），要统一的是它们调用的 `Workspace` 语义，而不是把两个适配器合成一个。
+- **两个 crate 互不依赖**：命令面只依赖 `tower-agent-vfs`，工具面依赖 `plugin-sdk`；同名操作
+  各有一份适配器（argv→stdout vs JSON→结构化结果 + 截断 + 图片）是有意的呈现层分化，
+  要统一的是它们调用的 `Workspace` 语义（外加 `tower-agent-plugin-sdk::truncate` 规则）。
 
 
 ## 4. JS guest 组件设计

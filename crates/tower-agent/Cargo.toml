@@ -41,6 +41,7 @@ tower-agent-plugin-host = { workspace = true, default-features = false }
 tower-agent-runtime = { workspace = true }
 tower-agent-provider = { workspace = true }
 tower-agent-command = { workspace = true }
+tower-agent-plugin-tools = { workspace = true }
 tower-agent-sandbox = { workspace = true }
 tower-agent-vfs = { workspace = true }
 tower-agent-plugin = { workspace = true }

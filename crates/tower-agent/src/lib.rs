@@ -14,10 +14,10 @@
 //! tower-native：`runtime::Agent` 实现 `core::AgentServiceExt`/`Service<AgentRequest>`，
 //! 可 `.layer()` 组合或 `.boxed_agent()` 后交给 axum/tonic 等宿主。
 
-pub use tower_agent_command as tools;
 pub use tower_agent_core as core;
 pub use tower_agent_plugin as plugin;
 pub use tower_agent_plugin_providers as providers;
+pub use tower_agent_plugin_tools as tools;
 pub use tower_agent_provider as provider;
 pub use tower_agent_runtime as runtime;
 pub use tower_agent_sandbox as sandbox;
