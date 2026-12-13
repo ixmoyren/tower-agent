@@ -1,6 +1,6 @@
 # Tool description
 
-在 wasm 沙箱中执行Python（monty 子集）codemode 脚本，用于组合已授权的命令、文件、宿主工具和扩展能力。已授权能力：exec, fs, vfs, tools, register_tools, hooks, commands, ui, state。只能使用提示中明确列出的接口。
+在 wasm 沙箱中执行Python（monty 子集）codemode 脚本，用于组合已授权的命令、文件、宿主工具和扩展能力。已授权能力：exec, fs, vfs, tools, register_tools, hooks, slash_commands, ui, state。只能使用提示中明确列出的接口。
 
 # Instructions
 
@@ -38,8 +38,8 @@
 ### hooks
 - `on("tool_call", handler)` 和 `on("tool_result", handler)` 可观察或调整工具调用。
 
-### commands
-- `register_command(name, handler)` 注册 agent 命令。
+### slash_commands
+- `register_command(name, handler)` 注册斜杠命令。
 
 ### ui
 - `ui_status`、`ui_panel`、`ui_clear`、`ui_tool_render` 贡献前端无关的 UI。
@@ -88,7 +88,7 @@ on("tool_call", handler)
 on("tool_result", handler)
 ```
 
-### commands
+### slash_commands
 ```text
 register_command("name", handler)
 ```

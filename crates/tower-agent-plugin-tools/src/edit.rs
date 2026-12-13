@@ -6,9 +6,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
+use tower_agent_plugin_sdk::vfs::{VfsError, Workspace};
 use tower_agent_provider::{Arguments, JsonObject, JsonValue};
 use tower_agent_runtime::{AgentError, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::vfs::{VfsError, Workspace};
 
 use super::{
     edit_diff::{

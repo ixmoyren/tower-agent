@@ -104,8 +104,8 @@ pub enum Capability {
     RegisterTools,
     /// 注册工具生命周期 Hook。
     Hooks,
-    /// 注册 agent 命令。
-    Commands,
+    /// 注册斜杠命令（`register_command`）。与 `command`（coreutils 命令集）无关。
+    SlashCommands,
     /// 贡献 UI 状态。
     Ui,
     /// 读写脚本私有状态并输出日志。
@@ -121,7 +121,7 @@ impl Capability {
         Self::Tools,
         Self::RegisterTools,
         Self::Hooks,
-        Self::Commands,
+        Self::SlashCommands,
         Self::Ui,
         Self::State,
     ];
@@ -136,7 +136,7 @@ impl Capability {
             Self::Tools => "tools",
             Self::RegisterTools => "register_tools",
             Self::Hooks => "hooks",
-            Self::Commands => "commands",
+            Self::SlashCommands => "slash_commands",
             Self::Ui => "ui",
             Self::State => "state",
         }
@@ -151,7 +151,7 @@ impl Capability {
             "tools" => Ok(Self::Tools),
             "register_tools" => Ok(Self::RegisterTools),
             "hooks" => Ok(Self::Hooks),
-            "commands" => Ok(Self::Commands),
+            "slash_commands" => Ok(Self::SlashCommands),
             "ui" => Ok(Self::Ui),
             "state" => Ok(Self::State),
             _ => Err(CapabilityError::UnknownCapability {
@@ -194,7 +194,7 @@ pub struct ScriptPermissions {
     /// 允许注册工具生命周期 Hook。
     pub hooks: bool,
     /// 允许注册 agent 命令。
-    pub commands: bool,
+    pub slash_commands: bool,
     /// 允许贡献 UI。
     pub ui: bool,
     /// 允许访问私有状态并输出日志。
@@ -212,7 +212,7 @@ impl ScriptPermissions {
             tools: true,
             register_tools: true,
             hooks: true,
-            commands: true,
+            slash_commands: true,
             ui: true,
             state: true,
         }
@@ -228,7 +228,7 @@ impl ScriptPermissions {
             tools: false,
             register_tools: false,
             hooks: false,
-            commands: false,
+            slash_commands: false,
             ui: false,
             state: false,
         }
@@ -244,7 +244,7 @@ impl ScriptPermissions {
             Capability::Tools => self.tools,
             Capability::RegisterTools => self.register_tools,
             Capability::Hooks => self.hooks,
-            Capability::Commands => self.commands,
+            Capability::SlashCommands => self.slash_commands,
             Capability::Ui => self.ui,
             Capability::State => self.state,
         }
@@ -259,7 +259,7 @@ impl ScriptPermissions {
             Capability::Tools => &mut self.tools,
             Capability::RegisterTools => &mut self.register_tools,
             Capability::Hooks => &mut self.hooks,
-            Capability::Commands => &mut self.commands,
+            Capability::SlashCommands => &mut self.slash_commands,
             Capability::Ui => &mut self.ui,
             Capability::State => &mut self.state,
         };

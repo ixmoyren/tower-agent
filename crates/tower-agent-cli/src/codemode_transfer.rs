@@ -287,7 +287,7 @@ mod tests {
                 "tools": true,
                 "register_tools": true,
                 "hooks": true,
-                "commands": true,
+                "slash_commands": true,
                 "ui": true,
                 "state": true,
             }),

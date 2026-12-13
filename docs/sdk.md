@@ -52,7 +52,7 @@ SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿�
 `tower-agent-plugin-sdk` 的目标形态（模块划分，不是新 crate）：
 
 - `tool`：工具注册（含 pi 的 `exposure` / `namespace` / `annotations` / `outputSchema`）
-- `command`：斜杠命令、快捷键、CLI flag
+- `slash-command`：斜杠命令、快捷键、CLI flag
 - `hook`：事件 / 钩子（工具调用前后、消息、回合、压缩…）
 - `provider`：Provider 注册、JSONL wire、动态 Provider 适配；virtual model 与 MCP server 后续扩展
 - `ui`：UI 贡献（状态栏 / 面板 / 渲染器）
@@ -61,7 +61,7 @@ SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿�
 - `packaging`：manifest 宏、stabby 动态入口、动态工具描述与 ABI 类型（ **已有**，保留）
 - `vfs`（feature）：受控资源访问——`Workspace` / `ScopedWorkspace` / `VfsPath` / 配额 / 审计。普通插件用按作用域限制的 `ScopedWorkspace`。
 - `command`（feature）：在 `vfs` 之上的一组**命令集**（`cat`/`grep`/`sed`/`cp`/`base64`/`sha256sum`/…，argv → 字节流 + 退出码）。`command = ["vfs", ...]`，**开了它必然同时有 `vfs`**；命令只经 `Workspace` 访问文件，因此挂载/只读/配额/审计自动生效。
-  > 注意：这里的 `command` 指「coreutils 风格命令集」，与上面的扩展点 `command`（**斜杠命令 / 快捷键**）不是一回事。若后续要消除歧义，可把扩展点改名为 `slash-command`。
+  首个消费方是 `tower-agent-plugin-tools` 的 `command` 工具（直接把它包成 `AgentTool`）。
 - `storage`（feature）：通用命名空间键值存储（`Namespace` + `Storage`：单值 / 批量读写、前缀查询、Merge Patch 更新、关键词检索、删除、快照与迁移）；配置、凭据、会话、历史、记忆是建立在它之上的领域适配器。codemode / JIT 的 `ScriptRecord` / `ScriptStore` 属于 `codemode::storage`，不在通用契约里。默认关闭，由存储插件和需要持久化能力的宿主启用。
 - `codemode`（feature）：脚本权限、CapabilitySurface、Hook、Prompt、解释器描述与 codemode 执行路由；同时启用 `wasmtime`。
 - `jit`（feature）：JIT 插件 load / reload / unload 契约和解释器路由；依赖 `codemode` 与 `storage`。
@@ -83,7 +83,7 @@ SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿�
 | `registerTool`（含 `exposure` / `namespace` / `annotations` / `outputSchema`） | ✅ `AgentTool` 已带 exposure / namespace / annotations；SDK 提供 typed 注册与完整元数据       | provider 可逐步消费新字段                     | `plugin_sdk::tool::ToolMetadata::…`                | ✅（monty 已有 `tool_register`） |
 | `ctx.executeTool(name, args)`（嵌套调用、`parentToolCallId`、记账）            | ❌                                                                                            | 需要 runtime 支持"工具内再调工具"的记录与事件 | `plugin_sdk::tool::call(...)`                      | ✅（monty 已有 `tool_call`）     |
 | `pi.on(...)` 41 个事件（多数可 transform / block / continue）                  | ◐ Rust 与 codemode 脚本均支持 `tool_call` / `tool_result` hook；其余事件仍为通知面            | 其余事件                                      | `plugin_sdk::hook::on(Event, handler)`             | ✅ v0 工具前后事件               |
-| `registerCommand` / `registerShortcut` / `registerFlag`                        | ❌ 斜杠命令是硬编码表                                                                         | 命令/快捷键/flag 注册表 + 前端接线            | `plugin_sdk::command::*`                           | ❌                               |
+| `registerCommand` / `registerShortcut` / `registerFlag`                        | ❌ 斜杠命令是硬编码表                                                                         | 命令/快捷键/flag 注册表 + 前端接线            | `plugin_sdk::slash_command::*`                     | ❌                               |
 | `registerProvider` / `registerVirtualModel`                                    | ◐ Provider 作为普通 Static / Dynamic 插件注册 `Arc<dyn ProviderPlugin>`；virtual model 未实现 | virtual model 目录与动态替换                  | `plugin_sdk::provider::ProviderPluginRegistration` | ❌                               |
 | MCP client                                                                     | ✅ 由静态内置插件 `tower-agent-plugin-mcp` 提供，不属于 SDK feature                           | MCP server 适配                               | `tower_agent::mcp::McpPlugin`                      | ❌                               |
 | `sendMessage` / `sendUserMessage` / `appendEntry`                              | ❌                                                                                            | 会话注入入口                                  | `plugin_sdk::session::*`                           | ❌                               |
@@ -184,7 +184,7 @@ context.register_tool(tool);
 | `tool_list()`                                               | 列出可用工具                              | `tools`          |
 | `tool_register(name, fn, desc, params)` / `tool_unregister` | 注册新工具                                | `register_tools` |
 | `on(event, handler)`                                        | 挂钩子（`tool_call` / `tool_result` / …） | `hooks`          |
-| `register_command(name, handler)`                           | 注册斜杠命令                              | `commands`       |
+| `register_command(name, handler)`                           | 注册斜杠命令                              | `slash_commands` |
 | `state_get` / `state_set` / `log`                           | 脚本私有状态与日志                        | `state`          |
 | `ui_status` / `ui_panel` / `ui_clear` / `ui_tool_render`    | UI 贡献                                   | `ui`             |
 
@@ -213,7 +213,7 @@ pub struct ScriptPermissions {
     pub tools: bool,          // tool_call / tool_list
     pub register_tools: bool, // tool_register
     pub hooks: bool,          // on(...)
-    pub commands: bool,       // register_command
+    pub slash_commands: bool, // register_command
     pub ui: bool,
     pub state: bool,
 }
@@ -240,7 +240,7 @@ JSON 回传脚本（未授权 / 未知能力 / 引擎错误 / 超时 / 取消 / 
 | S0    | 本文档 + `codemode.md` §0（评审） ✅ 决策已定：Q1/Q2/Q4/Q7                                                                                               |
 | S1 ✅ | **`tower-agent-plugin-sdk` 扩展点 v0**：`tool` + async `hook`；工具前后钩子已接 `BeforeToolCallLayer` / `AfterToolResultLayer`，Rust 侧可用              |
 | S2 ✅ | 脚本侧 host function（v0 范围）：`tool_call` / `tool_register` / `on(tool_call)` / `on(tool_result)`；权限矩阵；prompt 同步；两引擎已改变真实 agent 行为 |
-| S3    | `command` / `ui` 扩展点；Rust 与脚本都能注册斜杠命令                                                                                                     |
+| S3    | `slash-command` / `ui` 扩展点；Rust 与脚本都能注册斜杠命令                                                                                                     |
 | S4    | runtime 事件面补齐（§3.1 的第 3–5 条），脚本可真的“改行为”                                                                                               |
 | S5    | Provider 注册能力 ✅；MCP client 插件 ✅；MCP server 与 `resources` 后续补齐                                                                                |
 

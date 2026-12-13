@@ -45,11 +45,12 @@ fn default_tools(cwd: impl AsRef<std::path::Path>) -> Vec<AgentTool> {
         tower_agent_plugin_tools::create_grep_tool(cwd),
         tower_agent_plugin_tools::create_find_tool(cwd),
         tower_agent_plugin_tools::create_ls_tool(cwd),
+        tower_agent_plugin_tools::create_command_tool(cwd),
     ]
 }
 
 /// 内置工具名，顺序与 [`default_tools`] 一致。
-const DEFAULT_TOOL_NAMES: [&str; 6] = ["read", "edit", "write", "grep", "find", "ls"];
+const DEFAULT_TOOL_NAMES: [&str; 7] = ["read", "edit", "write", "grep", "find", "ls", "command"];
 
 /// 像 agent 循环那样调用一次工具，收集完整的部分结果 + 终态结果。
 async fn run_tool(tool: &AgentTool, args: JsonValue) -> Vec<tower_agent_runtime::AgentToolResult> {
@@ -82,7 +83,7 @@ async fn default_tools_do_not_include_shell() {
     let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
     assert_eq!(
         names,
-        vec!["read", "edit", "write", "grep", "find", "ls"],
+        vec!["read", "edit", "write", "grep", "find", "ls", "command"],
         "shell is provided by the dynamic tower-agent-plugin-shell plugin"
     );
     assert_eq!(names.as_slice(), DEFAULT_TOOL_NAMES.as_slice());
@@ -621,4 +622,78 @@ async fn vfs_find_and_grep_honor_gitignore() {
     let text = first_text(&matches[0]);
     assert!(text.contains("src/main.rs"), "grep output: {text}");
     assert!(!text.contains("ignored.txt"), "grep output: {text}");
+}
+
+#[tokio::test]
+async fn command_tool_runs_the_sdk_command_capability() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("data.txt"), "b\na\nb\n").unwrap();
+    let tool = tower_agent_plugin_tools::create_command_tool(dir.path());
+
+    // 正常命令：参数按 argv 原样传递（不做 shell 解析）。
+    let items = run_tool(
+        &tool,
+        serde_json::json!({ "name": "sort", "args": ["data.txt"] }),
+    )
+    .await;
+    let result = items.last().expect("terminal result");
+    assert!(!result.is_error, "{}", first_text(result));
+    assert_eq!(first_text(result), "a\nb\nb\n");
+    let details = result.details.as_ref().expect("details");
+    assert_eq!(details.get("code").and_then(|v| v.as_i64()), Some(0));
+
+    // stdin 透传。
+    let items = run_tool(
+        &tool,
+        serde_json::json!({ "name": "wc", "args": ["-l"], "stdin": "1\n2\n3\n" }),
+    )
+    .await;
+    assert_eq!(first_text(items.last().unwrap()).trim(), "3");
+
+    // 非零退出 → 工具结果标记为错误，并带上 stderr。
+    let items = run_tool(
+        &tool,
+        serde_json::json!({ "name": "cat", "args": ["missing.txt"] }),
+    )
+    .await;
+    let result = items.last().unwrap();
+    assert!(result.is_error);
+    assert!(
+        first_text(result).contains("No such file or directory"),
+        "{}",
+        first_text(result)
+    );
+
+    // 未知命令 → 127 原样带回。
+    let items = run_tool(&tool, serde_json::json!({ "name": "nope" })).await;
+    let result = items.last().unwrap();
+    assert_eq!(
+        result
+            .details
+            .as_ref()
+            .unwrap()
+            .get("code")
+            .and_then(|v| v.as_i64()),
+        Some(127)
+    );
+
+    // 缺参数是参数错误。
+    let items = run_tool(&tool, serde_json::json!({})).await;
+    assert!(items.last().unwrap().is_error);
+}
+
+#[tokio::test]
+async fn command_tool_declares_the_sdk_command_set() {
+    let tool_schema = tower_agent_plugin_tools::CommandTool::parameters();
+    assert_eq!(
+        tool_schema
+            .get("required")
+            .and_then(|value| value.as_array())
+            .map(Vec::len),
+        Some(1)
+    );
+    let description = tower_agent_plugin_tools::CommandTool::description();
+    for expected in ["cat", "grep", "sed", "sha256sum"] {
+        assert!(description.contains(expected), "missing `{expected}`");
+    }
 }

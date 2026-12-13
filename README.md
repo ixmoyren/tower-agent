@@ -36,8 +36,8 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 - **多 Provider**：Anthropic Messages、OpenAI Chat Completions（含兼容端点）、OpenAI
   Responses、Google Generative AI、DeepSeek 以独立 Provider 插件注册；宿主也可实现
   `ProviderPlugin` 注入自定义 LLM。
-- **六个内置工具**：`read` / `edit` / `write` / `grep` / `find` / `ls`，以及独立的动态
-  `shell` 插件；六个静态工具本身都是可组合的 tower `Layer`。`shell` 插件内嵌
+- **七个内置工具**：`read` / `edit` / `write` / `grep` / `find` / `ls` / `command`，以及独立的动态
+  `shell` 插件；七个静态工具本身都是可组合的 tower `Layer`。`shell` 插件内嵌
   [bashkit](https://github.com/everruns/bashkit)，文件系统走 `tower-agent-vfs` 的工作区 VFS，通过动态插件 ABI 提供 `tool.shell`。
 - **MCP client**：静态内置插件 `tower-agent-plugin-mcp` 基于 `tower-mcp` 连接 stdio 或
   Streamable HTTP MCP server，把远端工具适配成标准 `AgentTool`。
@@ -61,7 +61,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-provider`         | **Provider 协议**：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约；不含具体厂商实现               |
 | `tower-agent-plugin-providers` | **具体 Provider 实现与插件集合**：Anthropic/OpenAI/Google、兼容配置与 sidecar，通过 SDK 注册 Provider 能力         |
 | `tower-agent-command`          | **沙箱命令面**：VFS 之上的 coreutils 风格命令（58 个：`cat`/`grep`/`sed`/`ls`/`cp`/`base64`/`sha256sum`/…），argv → 字节流 + 退出码；只依赖 `tower-agent-vfs` |
-| `tower-agent-plugin-tools`     | **agent 工具面**：六个 `AgentTool`（`read`/`edit`/`write`/`grep`/`find`/`ls`）与静态插件声明；JSON → `ToolResultStream` |
+| `tower-agent-plugin-tools`     | **agent 工具面**：七个 `AgentTool`（`read`/`edit`/`write`/`grep`/`find`/`ls`/`command`）与静态插件声明；JSON → `ToolResultStream` |
 | `tower-agent-vfs`              | **工作区 VFS**：路径、挂载表、`std::fs`/OpenDAL 后端、配额、审计、锁、执行根、materializer                            |
 | `tower-agent-sandbox`          | **wasm 执行沙箱**：WASI 文件系统、wasmtime 引擎与实例池；依赖 `tower-agent-vfs`                                      |
 | `tower-agent-storage`          | **存储核心**：命名空间 KV、config/history/memory/provider/session 适配器、StorageManager；不依赖 plugin                  |
@@ -236,7 +236,7 @@ cargo xtask build-wasm monty           # 只编一个（monty / rquickjs / coreu
 | 产物                                                        | 谁内嵌                        | 怎么编                                     |
 |-------------------------------------------------------------|-------------------------------|--------------------------------------------|
 | `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`             |
-| `crates/tower-agent-sandbox/assets/coreutils.wasm`    | `tower-agent-sandbox`（`coreutils` feature：完整语义命令层） | `cargo xtask build-wasm coreutils` |
+| `crates/tower-agent-sandbox/tests/assets/coreutils.wasm` | `tower-agent-sandbox`（仅 WASI VFS 端到端测试夹具） | `cargo xtask build-wasm coreutils` |
 | `crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
 
 `cargo xtask build-wasm`（不带参数）会按 monty → rquickjs → coreutils 依次构建。命令实现在

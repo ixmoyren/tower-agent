@@ -6,7 +6,7 @@
 //!
 //! 产出的 [`PluginRegistry`] 固定包含：
 //!
-//! - 六个内置工具插件（`read` / `edit` / …，来自 [`tower_agent_plugin_tools::builtin_plugins`]）；
+//! - 七个内置工具插件（`read` / `edit` / …，来自 [`tower_agent_plugin_tools::builtin_plugins`]）；
 //!   `shell` 由独立的动态插件 `tower-agent-plugin-shell` 提供；
 //! - 五个内置 provider 插件（Anthropic / OpenAI / OpenAI Responses / Google / DeepSeek）；
 //! - `codemode`（feature `codemode`，需显式 [`HostPlugins::with_codemode`]）：受保护静态插件，

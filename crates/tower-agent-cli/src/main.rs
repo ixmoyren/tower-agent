@@ -33,9 +33,13 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tower_agent::plugin_sdk::codemode::{EngineSelection, ScriptLanguage};
-use tower_agent::plugin_sdk::storage::{ConfigScope, StorageError};
-use tower_agent::runtime::{ShutdownCoordinator, ShutdownOptions};
+use tower_agent::{
+    plugin_sdk::{
+        codemode::{EngineSelection, ScriptLanguage},
+        storage::{ConfigScope, StorageError},
+    },
+    runtime::{ShutdownCoordinator, ShutdownOptions},
+};
 
 fn main() -> ExitCode {
     let args = match parse(std::env::args().skip(1)) {
@@ -480,8 +484,7 @@ fn prepare_execution_root(
 ) -> Option<tower_agent::vfs::ExecutionRoot> {
     let root = workspace.execution_root().or_else(|_| {
         runtime.block_on(
-            workspace
-                .materialize_execution_root(tower_agent::vfs::MaterializeOptions::writable()),
+            workspace.materialize_execution_root(tower_agent::vfs::MaterializeOptions::writable()),
         )
     });
     match root {
@@ -789,6 +792,48 @@ fn render_config_value(value: &serde_json::Value) -> String {
     }
 }
 
+/// `--list-tools` 里工具名所占的宽度（含 `  ` 前缀）。
+const TOOL_NAME_COLUMN: usize = 14;
+
+/// `--list-tools` 的单行宽度上限（终端里不折行、也不刷屏）。
+const TOOL_LINE_WIDTH: usize = 100;
+
+/// 每个工具最多显示多少行描述；超出的部分用 `…` 截断。
+const TOOL_DESCRIPTION_LINES: usize = 4;
+
+/// 按词折行，并在超过 [`TOOL_DESCRIPTION_LINES`] 行时截断。
+///
+/// 描述本身可能是单行长文本（例如 `command` 会内联全部命令名），也可能是多段；
+/// 这里统一按空白重新折行，保证终端输出不会出现超宽行。
+fn wrap_description(text: &str) -> Vec<String> {
+    let width = TOOL_LINE_WIDTH.saturating_sub(TOOL_NAME_COLUMN).max(20);
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+            continue;
+        }
+        if current.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+        } else {
+            current.push(' ');
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.len() > TOOL_DESCRIPTION_LINES {
+        lines.truncate(TOOL_DESCRIPTION_LINES);
+        if let Some(last) = lines.last_mut() {
+            last.push_str(" …");
+        }
+    }
+    lines
+}
+
 fn print_tools(codemode: bool) {
     println!(
         "内置工具（{} 个）：",
@@ -798,11 +843,17 @@ fn print_tools(codemode: bool) {
         .tools()
         .expect("内置工具插件应可解析")
     {
+        let wrapped = wrap_description(&tool.tool_description());
+        let mut lines = wrapped.into_iter();
         println!(
-            "  {:<12} {}",
+            "  {:<width$} {}",
             tool.name(),
-            tool.tool_description().lines().next().unwrap_or_default()
+            lines.next().unwrap_or_default(),
+            width = TOOL_NAME_COLUMN - 2
         );
+        for line in lines {
+            println!("{}{line}", " ".repeat(TOOL_NAME_COLUMN));
+        }
     }
     // codemode 只在 `--codemode` 打开时才进工具集；这里只列名字与描述，**不构造工具**
     // （构造要编译 7.4 MB 组件，为了列个名字不值）。

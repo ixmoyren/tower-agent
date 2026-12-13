@@ -288,13 +288,10 @@ impl PromptBuilder {
                     )
                     .expect("writing to String cannot fail");
                 }
-                Capability::Commands => {
-                    writeln!(output, "### commands").expect("writing to String cannot fail");
-                    writeln!(
-                        output,
-                        "- `register_command(name, handler)` 注册 agent 命令。"
-                    )
-                    .expect("writing to String cannot fail");
+                Capability::SlashCommands => {
+                    writeln!(output, "### slash_commands").expect("writing to String cannot fail");
+                    writeln!(output, "- `register_command(name, handler)` 注册斜杠命令。")
+                        .expect("writing to String cannot fail");
                 }
                 Capability::Ui => {
                     writeln!(output, "### ui").expect("writing to String cannot fail");
@@ -400,7 +397,7 @@ impl PromptBuilder {
                     )
                     .expect("writing to String cannot fail");
                 }
-                (_, Capability::Commands) => {
+                (_, Capability::SlashCommands) => {
                     writeln!(output, "```text\nregister_command(\"name\", handler)\n```")
                         .expect("writing to String cannot fail");
                 }

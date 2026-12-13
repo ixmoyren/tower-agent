@@ -101,10 +101,16 @@ fn storage_management_commands_list_the_default_backend() {
 
 #[tokio::test]
 async fn codemode_export_import_commands_round_trip_through_the_database() {
-    use tower_agent::plugin_sdk::codemode::storage::{ScriptRecord, ScriptStore};
-    use tower_agent::plugin_sdk::codemode::{ScriptLanguage, ScriptPermissions};
-    use tower_agent::plugin_sdk::storage::{ConfigScope, Storage};
-    use tower_agent::turso::TursoStorage;
+    use tower_agent::{
+        plugin_sdk::{
+            codemode::{
+                ScriptLanguage, ScriptPermissions,
+                storage::{ScriptRecord, ScriptStore},
+            },
+            storage::{ConfigScope, Storage},
+        },
+        turso::TursoStorage,
+    };
 
     let home = tempfile::tempdir().expect("home");
     let work = tempfile::tempdir().expect("work");
@@ -200,7 +206,7 @@ fn list_tools_prints_every_builtin_tool() {
     let output = cli().arg("--list-tools").output().expect("run cli");
     assert!(output.status.success());
     let text = stdout(&output);
-    for name in ["read", "edit", "write", "grep", "find", "ls"] {
+    for name in ["read", "edit", "write", "grep", "find", "ls", "command"] {
         assert!(text.contains(name), "missing `{name}` in:\n{text}");
     }
     assert!(
@@ -209,7 +215,41 @@ fn list_tools_prints_every_builtin_tool() {
             .any(|line| line.trim_start().starts_with("shell ")),
         "shell is dynamically loaded:\n{text}"
     );
-    assert!(text.contains("内置工具（6 个）"), "got:\n{text}");
+    assert!(text.contains("内置工具（7 个）"), "got:\n{text}");
+
+    // 描述按 100 列折行，不出现超宽行。
+    let widest = text
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        widest <= 100,
+        "工具列表不应有超宽行（实际 {widest}）：\n{text}"
+    );
+
+    // `command` 内联了全部命令名，必然折行 + 截断：首行 + 3 行续行，末行以 `…` 结尾。
+    let lines: Vec<&str> = text.lines().collect();
+    let index = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("command "))
+        .unwrap_or_else(|| panic!("missing `command` in:\n{text}"));
+    let continuation: Vec<&str> = lines[index + 1..]
+        .iter()
+        .copied()
+        .take_while(|line| line.starts_with("              "))
+        .collect();
+    assert_eq!(
+        continuation.len(),
+        3,
+        "`command` 描述应折成 4 行（含续行缩进）：\n{text}"
+    );
+    assert!(
+        continuation
+            .last()
+            .is_some_and(|line| line.trim_end().ends_with('…')),
+        "超长描述应被截断：\n{text}"
+    );
 }
 
 #[test]

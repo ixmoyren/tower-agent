@@ -108,6 +108,26 @@ impl Arguments {
         }
     }
 
+    /// 取出可选字符串数组参数。
+    pub fn opt_str_array(&self, key: &str) -> Result<Option<Vec<String>>, String> {
+        match self.get(key) {
+            None | Some(JsonValue::Null) => Ok(None),
+            Some(JsonValue::Array(values)) => values
+                .iter()
+                .map(|value| match value {
+                    JsonValue::String(text) => Ok(text.clone()),
+                    _ => Err(format!(
+                        "Invalid argument `{key}`: expected an array of strings"
+                    )),
+                })
+                .collect::<Result<Vec<String>, String>>()
+                .map(Some),
+            Some(_) => Err(format!(
+                "Invalid argument `{key}`: expected an array of strings"
+            )),
+        }
+    }
+
     /// 取出可选正整数参数。
     pub fn opt_u64(&self, key: &str) -> Result<Option<u64>, String> {
         match self.get(key) {

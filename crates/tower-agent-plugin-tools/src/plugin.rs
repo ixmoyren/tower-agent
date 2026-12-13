@@ -8,20 +8,21 @@ use std::sync::Arc;
 use semver::Version;
 use tower_agent_plugin_sdk::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
+    vfs::Workspace,
 };
-use tower_agent_plugin_sdk::vfs::Workspace;
 
 /// 内置静态工具插件的版本。
 const BUILTIN_VERSION: Version = Version::new(1, 0, 0);
 
 /// 内置工具插件名称，按稳定的注册顺序排列。
-pub const DEFAULT_TOOL_NAMES: [&str; 6] = [
+pub const DEFAULT_TOOL_NAMES: [&str; 7] = [
     crate::ReadTool::NAME,
     crate::EditTool::NAME,
     crate::WriteTool::NAME,
     crate::GrepTool::NAME,
     crate::FindTool::NAME,
     crate::LsTool::NAME,
+    crate::CommandTool::NAME,
 ];
 
 macro_rules! define_tool_plugin {
@@ -54,10 +55,11 @@ macro_rules! define_tool_plugin {
     };
 }
 
+define_tool_plugin!(ReadPlugin, "read", crate::create_read_tool_with_workspace);
 define_tool_plugin!(
-    ReadPlugin,
-    "read",
-    crate::create_read_tool_with_workspace
+    CommandPlugin,
+    "command",
+    crate::create_command_tool_with_workspace
 );
 
 /// 共享同一个 [`FileMutationQueue`] 的插件。
@@ -85,10 +87,7 @@ macro_rules! define_queued_tool_plugin {
 
             /// 使用调用方提供的共享队列构造插件。
             #[must_use]
-            pub fn with_queue(
-                workspace: Workspace,
-                queue: crate::FileMutationQueue,
-            ) -> Self {
+            pub fn with_queue(workspace: Workspace, queue: crate::FileMutationQueue) -> Self {
                 Self { workspace, queue }
             }
         }
@@ -107,26 +106,10 @@ macro_rules! define_queued_tool_plugin {
     };
 }
 
-define_queued_tool_plugin!(
-    EditPlugin,
-    "edit",
-    crate::create_edit_tool_with_queue
-);
-define_queued_tool_plugin!(
-    WritePlugin,
-    "write",
-    crate::create_write_tool_with_queue
-);
-define_tool_plugin!(
-    GrepPlugin,
-    "grep",
-    crate::create_grep_tool_with_workspace
-);
-define_tool_plugin!(
-    FindPlugin,
-    "find",
-    crate::create_find_tool_with_workspace
-);
+define_queued_tool_plugin!(EditPlugin, "edit", crate::create_edit_tool_with_queue);
+define_queued_tool_plugin!(WritePlugin, "write", crate::create_write_tool_with_queue);
+define_tool_plugin!(GrepPlugin, "grep", crate::create_grep_tool_with_workspace);
+define_tool_plugin!(FindPlugin, "find", crate::create_find_tool_with_workspace);
 define_tool_plugin!(LsPlugin, "ls", crate::create_ls_tool_with_workspace);
 
 /// 构造内置插件实例，但不注册它们。
@@ -152,7 +135,9 @@ pub fn builtin_plugins_with_workspace(workspace: Workspace) -> Vec<Arc<dyn Stati
         Arc::new(WritePlugin::with_queue(workspace.clone(), queue)),
         Arc::new(GrepPlugin::new(workspace.clone())),
         Arc::new(FindPlugin::new(workspace.clone())),
-        Arc::new(LsPlugin::new(workspace)),
+        Arc::new(LsPlugin::new(workspace.clone())),
+        // 直接使用 SDK 的 `command` 能力（coreutils 命令集），不自己实现命令语义。
+        Arc::new(CommandPlugin::new(workspace)),
     ]
 }
 

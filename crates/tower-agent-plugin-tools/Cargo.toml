@@ -21,7 +21,7 @@ similar = "3.2"
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tower = { workspace = true }
-tower-agent-plugin-sdk = { workspace = true, features = ["vfs"] }
+tower-agent-plugin-sdk = { workspace = true, features = ["vfs", "command"] }
 tower-agent-provider = { workspace = true }
 tower-agent-runtime = { workspace = true }
 unicode-normalization = "0.1"

@@ -47,8 +47,8 @@ used directly as a library.
 - **Multiple providers**: Anthropic Messages, OpenAI Chat Completions (incl. compatible
   endpoints), OpenAI Responses, Google Generative AI, and DeepSeek, behind a unified
   `Models` router with catalog refresh.
-- **Six static built-in tools plus a dynamic shell**: `read` / `edit` / `write` / `grep` /
-  `find` / `ls` are composable tower `Layer` plugins. The separate
+- **Seven static built-in tools plus a dynamic shell**: `read` / `edit` / `write` / `grep` /
+  `find` / `ls` / `command` are composable tower `Layer` plugins. The separate
   `tower-agent-plugin-shell` dynamic plugin embeds
   [bashkit](https://github.com/everruns/bashkit) over the workspace VFS and exposes `tool.shell`.
 - **MCP client**: the built-in static `tower-agent-plugin-mcp` plugin uses `tower-mcp` to
@@ -76,7 +76,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-runtime`          | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                                           |
 | `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
 | `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK                      |
-| `tower-agent-command`          | **Sandbox command surface**: 48 coreutils-style commands over the VFS (cat/grep/sed/ls/cp/base64/sha256sum/…), argv → bytes + exit code; depends on `tower-agent-vfs` only |
+| `tower-agent-command`          | **Sandbox command surface**: 58 coreutils-style commands over the VFS (cat/grep/sed/ls/cp/base64/sha256sum/…), argv → bytes + exit code; depends on `tower-agent-vfs` only |
 | `tower-agent-plugin-tools`     | **Agent tool surface**: the six `AgentTool`s (read/edit/write/grep/find/ls) plus plugin declarations; JSON → `ToolResultStream` |
 | `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent bashkit session over the workspace VFS, exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
 | `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
@@ -209,7 +209,7 @@ tower-agent/
 ├── examples/                # dynamic plugin and dynamic provider (cdylib) examples
 └── wasm/                    # independent wasm component workspaces
     ├── monty-sandbox/       #   compiles the monty interpreter into a wasm component
-    ├── coreutils-wasm/      #   codemode's command layer (uutils multicall, 60 commands)
+    ├── coreutils-wasm/      #   uutils multicall fixture for WASI VFS end-to-end tests
     └── rquickjs-sandbox/    #   codemode's JS sandbox (rquickjs -> wasip2)
 ```
 
@@ -252,7 +252,7 @@ them** — otherwise `include_bytes!` fails with `couldn't read …/assets/*.was
 | Artifact                                                    | Embedded by                   | How to build                                     |
 |-------------------------------------------------------------|-------------------------------|--------------------------------------------------|
 | `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`                   |
-| `crates/tower-agent-sandbox/assets/coreutils.wasm`    | `tower-agent-sandbox` (`coreutils` feature: full-semantics command layer) | `cargo xtask build-wasm coreutils` |
+| `crates/tower-agent-sandbox/tests/assets/coreutils.wasm` | `tower-agent-sandbox` (WASI VFS e2e fixture only) | `cargo xtask build-wasm coreutils` |
 | `crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
 
 `cargo xtask build-wasm` without a target builds monty → rquickjs → coreutils in order. The

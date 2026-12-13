@@ -72,7 +72,7 @@ feature，把任意 `Operator` 包成 `OpenDalBackend`。wasmtime 解释器走 W
 - `VfsMetadata::last_modified` 是 `Option<SystemTime>`（原生后端来自 `metadata.modified()`，OpenDAL 后端由 `Timestamp` 转换），挂载层取 Unix 秒作为 mtime。
 - `WorkspaceCapabilities`：从 `Backend::capabilities()` 读取后端能力，再叠加挂载读写模式。
 - 单元测试：路径规范化、挂载最长前缀、Memory 往返、Fs 后端、只读拒绝。
-- **六个内置工具已切到 `Workspace`**：`read/write/edit/grep/find/ls` 的构造器接受 `Workspace`，保留 `create_*_tool(cwd)` 兼容包装。
+- **七个内置工具都走 `Workspace`**：`read/write/edit/grep/find/ls/command` 的构造器接受 `Workspace`；`command` 直接把 SDK 的 `command` 能力（coreutils 命令集）包成工具。
 - `HostPlugins::new(cwd)` 现在构造本地 `Workspace`，`HostPlugins::with_workspace` 供自定义工作区接入。
 - **CLI 已接线**：`Session` 持有 `Workspace`；`--mount <dir>[:<guest>][:ro|rw]` 把额外宿主目录挂进工作区（缺省 guest 为 `/mnt/<name>`）；`Session::with_workspace_and_codemode` 是新的装配入口，`cwd` 只作为兼容/显示字段。
 - `ConfigScope` 在本地 Fs 工作区继续用规范化 cwd（兼容既有记录），纯虚拟工作区用 `WorkspaceId`。

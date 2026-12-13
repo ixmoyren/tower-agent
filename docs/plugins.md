@@ -81,7 +81,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
     - 若干 **能力**（`provides`）；
     - 若干 **工具**（`AgentTool`）；每个内置工具本身就是一个 `tower::Layer`（第 9 节）。
 - 插件还可贡献三层中间件与事件处理器：`agent_layers()`（包 `BoxAgentService`）、`tool_layers()`（包 `BoxToolService`）、`event_handlers()`（纯通知）。`AgentLayer` / `ToolLayer` 是对象安全的装箱层 trait，也可用 `tower_agent_layer` / `tower_tool_layer` 适配任意 tower `Layer`；宿主用 `PluginContext::apply_agent_layers` / `apply_tool_layers` 组合、`dispatch_event` 派发。
-- 静态插件之间通过 `Layer` 顺序 + 能力注册组合； **内置 tool（`read` / `edit` / `write` / `grep` / `find` / `ls`）各自是一个独立的静态插件**，拆出来的每个 tool 都是 tower 中的 layer（第 9 节）。`shell` 是独立动态插件 `tower-agent-plugin-shell`。
+- 静态插件之间通过 `Layer` 顺序 + 能力注册组合； **内置 tool（`read` / `edit` / `write` / `grep` / `find` / `ls` / `command`）各自是一个独立的静态插件**，拆出来的每个 tool 都是 tower 中的 layer（第 9 节）。`shell` 是独立动态插件 `tower-agent-plugin-shell`。
 - 静态插件 **不能**依赖动态或 JIT 插件（第 6.5 节）：它是进程内的编译期单元，必须自洽。
 
 ### 4.2 动态插件（stabby）
@@ -294,8 +294,8 @@ stabby::export! {
 
 ## 9. 内置工具插件化
 
-1. **静态内置工具各自是一个插件**：`read` / `edit` / `write` / `grep` / `find` / `ls` 分别注册为独立静态插件；`shell` 通过动态插件 `tower-agent-plugin-shell` 提供 `tool.shell`。
-2. **静态 tool 都是 tower 中的 layer**：`tower-agent-plugin-tools` 里的六个静态工具插件除实现叶服务 `Service<ToolCallRequest>` 外，还实现 `tower::Layer<S>`——层叠到内层按名分派服务上后，命中本工具名就执行工具、否则委托内层。`tower_agent_plugin_tools::create_*_tool` 把工具层叠到「工具未找到」基础服务上。动态 `shell` 通过 `AbiToolCall` / `AbiToolResult` 边界接入同一工具服务契约。
+1. **静态内置工具各自是一个插件**：`read` / `edit` / `write` / `grep` / `find` / `ls` / `command` 分别注册为独立静态插件；`shell` 通过动态插件 `tower-agent-plugin-shell` 提供 `tool.shell`。
+2. **静态 tool 都是 tower 中的 layer**：`tower-agent-plugin-tools` 里的七个静态工具插件除实现叶服务 `Service<ToolCallRequest>` 外，还实现 `tower::Layer<S>`——层叠到内层按名分派服务上后，命中本工具名就执行工具、否则委托内层。`tower_agent_plugin_tools::create_*_tool` 把工具层叠到「工具未找到」基础服务上。动态 `shell` 通过 `AbiToolCall` / `AbiToolResult` 边界接入同一工具服务契约。
 3. **工具钩子也是 layer**：`tower_agent_runtime::layer` 提供 `BeforeToolCallLayer` / `AfterToolResultLayer`，分别对应 pi 的 `tool_call`（可放行/改写/拦截）与 `tool_result`（逐条改写结果）钩子。
 4. **typed 工具注册**：`tower_agent_runtime::ToolRegistration::new::<P, _, _>(...)` 用 schemars 生成参数 schema、用 serde 反序列化入参，校验失败编码为 `is_error` 工具结果。
 5. `tower-agent-plugin-tools` 导出六个独立静态插件和 `builtin_plugins(cwd)` 插件集合，但 **不创建注册表、不解析、不安装**；`shell` 由 `tower-agent-plugin-shell` 以动态 `cdylib` 提供。`tower-agent::assembly::HostPlugins` 负责登记静态插件，运行时动态插件由宿主加载器登记到同一 `PluginRegistry` 并解析安装。`tower-agent-cli` 的 `select_tools`（`--tools` / `--exclude-tools` / `--no-tools`）在装配后的解析结果上过滤。
@@ -329,7 +329,7 @@ stabby::export! {
 crates/
   tower-agent-plugin/               通用宿主：注册表、解析、生命周期、权限与动态 ABI
   tower-agent-plugin-sdk/           插件作者 SDK 与可选 provider/storage/codemode/jit/wasmtime feature
-  tower-agent-plugin-tools/        六个静态内置工具插件
+  tower-agent-plugin-tools/        七个静态内置工具插件
   tower-agent-plugin-providers/     内置与可配置 Provider 插件
   tower-agent-plugin-shell/         动态 shell 插件
   tower-agent-plugin-mcp/           MCP client 静态插件

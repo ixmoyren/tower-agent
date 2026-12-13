@@ -13,9 +13,9 @@ use globset::{GlobBuilder, GlobMatcher};
 use ignore::WalkBuilder;
 use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
+use tower_agent_plugin_sdk::vfs::{VfsKind, Workspace};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::vfs::{VfsKind, Workspace};
 
 use super::{
     layer::ToolNotFound,

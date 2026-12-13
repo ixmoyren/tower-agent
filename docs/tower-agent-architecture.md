@@ -27,7 +27,7 @@ tower-agent/                 （facade：re-export core + runtime + provider + t
   tower-agent-runtime/       有状态运行时：编排循环、队列、事件总线；无状态/池化 Service 适配
   tower-agent-provider/      Provider 协议：消息/模型/请求/Service/Models/HTTP/SSE
   tower-agent-plugin-providers/ 具体 provider 实现与静态插件声明
-  tower-agent-command/              沙箱命令集 + 六个静态内置工具（+ tower-agent-plugin-shell 动态 shell）
+  tower-agent-command/              沙箱命令面 + 七个静态内置工具（含 `command`；+ tower-agent-plugin-shell 动态 shell）
   tower-agent-plugin-mcp/           MCP client 静态插件（多个远端 server）
   tower-agent-protocol/      帧 / CBOR / RPC（按需保留）
   tower-agent-plugin/        通用插件宿主：注册表 / 生命周期 / HostApi / 权限 / 三类加载器 / extension slot
