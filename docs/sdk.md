@@ -59,6 +59,9 @@ SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿�
 - `session`：发消息、追加条目、会话控制
 - `host`：`HostApi` / 能力调用（ **已有**，保留）
 - `packaging`：manifest 宏、stabby 动态入口、动态工具描述与 ABI 类型（ **已有**，保留）
+- `vfs`（feature）：受控资源访问——`Workspace` / `ScopedWorkspace` / `VfsPath` / 配额 / 审计。普通插件用按作用域限制的 `ScopedWorkspace`。
+- `command`（feature）：在 `vfs` 之上的一组**命令集**（`cat`/`grep`/`sed`/`cp`/`base64`/`sha256sum`/…，argv → 字节流 + 退出码）。`command = ["vfs", ...]`，**开了它必然同时有 `vfs`**；命令只经 `Workspace` 访问文件，因此挂载/只读/配额/审计自动生效。
+  > 注意：这里的 `command` 指「coreutils 风格命令集」，与上面的扩展点 `command`（**斜杠命令 / 快捷键**）不是一回事。若后续要消除歧义，可把扩展点改名为 `slash-command`。
 - `storage`（feature）：通用命名空间键值存储（`Namespace` + `Storage`：单值 / 批量读写、前缀查询、Merge Patch 更新、关键词检索、删除、快照与迁移）；配置、凭据、会话、历史、记忆是建立在它之上的领域适配器。codemode / JIT 的 `ScriptRecord` / `ScriptStore` 属于 `codemode::storage`，不在通用契约里。默认关闭，由存储插件和需要持久化能力的宿主启用。
 - `codemode`（feature）：脚本权限、CapabilitySurface、Hook、Prompt、解释器描述与 codemode 执行路由；同时启用 `wasmtime`。
 - `jit`（feature）：JIT 插件 load / reload / unload 契约和解释器路由；依赖 `codemode` 与 `storage`。

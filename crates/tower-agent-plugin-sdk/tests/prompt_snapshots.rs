@@ -1,4 +1,5 @@
 //! 根据能力集生成的 codemode 提示词快照，便于审阅变化。
+#![cfg(feature = "codemode")]
 
 use tower_agent_plugin_sdk::codemode::{
     Capability, PromptBuilder, PromptLimits, PromptMount, ScriptLanguage,

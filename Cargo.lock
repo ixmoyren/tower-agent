@@ -5080,6 +5080,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
+ "tower-agent-command",
  "tower-agent-core",
  "tower-agent-plugin",
  "tower-agent-provider",

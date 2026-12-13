@@ -20,6 +20,7 @@ stabby = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
+tower-agent-command = { workspace = true, optional = true }
 tower-agent-core = { workspace = true, optional = true }
 tower-agent-plugin = { workspace = true }
 tower-agent-provider = { workspace = true, optional = true }
@@ -32,6 +33,8 @@ tower-agent-vfs = { workspace = true, optional = true }
 [features]
 default = []
 vfs = ["dep:tower-agent-vfs"]
+# VFS 之上的命令集（沙箱 `exec` 的实现）。**必须同时开 `vfs`**。
+command = ["vfs", "dep:tower-agent-command"]
 dynamic = ["tower-agent-plugin/dynamic", "dep:stabby", "dep:rkyv"]
 provider = [
     "dep:tower-agent-provider",

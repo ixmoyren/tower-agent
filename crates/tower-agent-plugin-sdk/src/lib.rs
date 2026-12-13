@@ -8,6 +8,9 @@
 //!   插件，通过通用 [`PluginContext`] registration slot 注册 `ProviderPlugin`。
 //! - `wasmtime` feature 再导出 `tower-agent-sandbox` 的 Wasmtime 组件沙箱、
 //!   资源限制、JIT 缓存和实例池。
+//! - `vfs` feature 提供按作用域限制的 `Workspace`（受控资源访问）；
+//!   `command` feature 在同一 `Workspace` 之上提供命令集（argv → 字节流 + 退出码），
+//!   并强制要求 `vfs`。
 //! - `storage` feature 提供通用命名空间键值存储；配置 / 凭据 / 会话 / 历史 / 记忆
 //!   是建立在它之上的适配器，codemode / JIT 脚本在 `codemode::storage` 声明自己的
 //!   命名空间与记录类型。
@@ -18,6 +21,8 @@
 
 #[cfg(feature = "codemode")]
 pub mod codemode;
+#[cfg(feature = "command")]
+pub mod command;
 pub mod hook;
 #[cfg(feature = "jit")]
 pub mod jit;
