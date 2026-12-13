@@ -87,6 +87,10 @@ struct GrepOptions {
     recursive: bool,
     no_ignore: bool,
     only_matching: bool,
+    word_match: bool,
+    line_match: bool,
+    before: usize,
+    after: usize,
 }
 
 /// `grep [-i] [-n] [-v] [-c] [-l] [-r] PATTERN [PATH...]`
@@ -99,14 +103,16 @@ impl Command for Grep {
     }
 
     fn usage(&self) -> &'static str {
-        "grep [-i] [-n] [-v] [-c] [-l] [-o] [-r] [--no-ignore] PATTERN [PATH...]"
+        "grep [-i] [-n] [-v] [-c] [-l] [-o] [-w] [-x] [-A N] [-B N] [-C N] [-r] [--no-ignore] PATTERN [PATH...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let mut options = GrepOptions::default();
         let mut rest = Vec::new();
         let mut pattern: Option<String> = None;
-        for arg in args {
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
             match arg.as_str() {
                 "-i" => options.ignore_case = true,
                 "-n" => options.line_number = true,
@@ -116,6 +122,26 @@ impl Command for Grep {
                 "-r" | "-R" => options.recursive = true,
                 "--no-ignore" => options.no_ignore = true,
                 "-o" => options.only_matching = true,
+                "-w" => options.word_match = true,
+                "-x" => options.line_match = true,
+                "-A" | "-B" | "-C" => {
+                    let which = arg.clone();
+                    index += 1;
+                    let Some(value) = args
+                        .get(index)
+                        .and_then(|value| value.parse::<usize>().ok())
+                    else {
+                        return CommandOutput::usage("grep", format!("invalid `{which}`"));
+                    };
+                    match which.as_str() {
+                        "-A" => options.after = value,
+                        "-B" => options.before = value,
+                        _ => {
+                            options.before = value;
+                            options.after = value;
+                        }
+                    }
+                }
                 "-E" | "-F" => {}
                 other if other.starts_with('-') && other.len() > 1 => {
                     return CommandOutput::usage("grep", format!("invalid option -- '{other}'"));
@@ -125,11 +151,19 @@ impl Command for Grep {
                     Some(_) => rest.push(other.to_owned()),
                 },
             }
+            index += 1;
         }
         let Some(pattern) = pattern else {
             return CommandOutput::usage("grep", "missing pattern");
         };
-        let regex = match build_regex(&pattern, options.ignore_case) {
+        let expression = if options.line_match {
+            format!("^(?:{pattern})$")
+        } else if options.word_match {
+            format!(r"\b(?:{pattern})\b")
+        } else {
+            pattern.clone()
+        };
+        let regex = match build_regex(&expression, options.ignore_case) {
             Ok(regex) => regex,
             Err(error) => return CommandOutput::failure(2, format!("grep: {error}\n")),
         };
@@ -142,52 +176,94 @@ impl Command for Grep {
         let mut out = Vec::new();
         let mut matched_any = false;
         for (name, data) in inputs {
-            let mut hits = 0usize;
-            let mut file_out = Vec::new();
-            for (index, line) in split_lines(&data).into_iter().enumerate() {
-                let text = String::from_utf8_lossy(line);
-                let is_match = regex.is_match(&text);
-                if is_match == options.invert {
-                    continue;
-                }
-                hits += 1;
+            let lines = split_lines(&data);
+            let texts: Vec<String> = lines
+                .iter()
+                .map(|line| String::from_utf8_lossy(line).into_owned())
+                .collect();
+            let matches: Vec<bool> = texts
+                .iter()
+                .map(|text| regex.is_match(text) != options.invert)
+                .collect();
+            let hits = matches.iter().filter(|matched| **matched).count();
+            if hits > 0 {
                 matched_any = true;
-                if options.count || options.files_with_matches {
-                    continue;
-                }
-                if options.only_matching {
-                    for matched in regex.find_iter(&text) {
-                        if multiple {
-                            file_out.extend_from_slice(format!("{name}:").as_bytes());
-                        }
-                        if options.line_number {
-                            file_out.extend_from_slice(format!("{}:", index + 1).as_bytes());
-                        }
-                        file_out.extend_from_slice(matched.as_str().as_bytes());
-                        file_out.push(b'\n');
-                    }
-                    continue;
-                }
-                if multiple {
-                    file_out.extend_from_slice(format!("{name}:").as_bytes());
-                }
-                if options.line_number {
-                    file_out.extend_from_slice(format!("{}:", index + 1).as_bytes());
-                }
-                file_out.extend_from_slice(line);
-                file_out.push(b'\n');
             }
             if options.files_with_matches {
                 if hits > 0 {
                     out.extend_from_slice(format!("{name}\n").as_bytes());
                 }
-            } else if options.count {
+                continue;
+            }
+            if options.count {
                 if multiple {
                     out.extend_from_slice(format!("{name}:").as_bytes());
                 }
                 out.extend_from_slice(format!("{hits}\n").as_bytes());
+                continue;
+            }
+            if options.only_matching {
+                for (index, text) in texts.iter().enumerate() {
+                    if !matches[index] {
+                        continue;
+                    }
+                    for matched in regex.find_iter(text) {
+                        if multiple {
+                            out.extend_from_slice(format!("{name}:").as_bytes());
+                        }
+                        if options.line_number {
+                            out.extend_from_slice(format!("{}:", index + 1).as_bytes());
+                        }
+                        out.extend_from_slice(matched.as_str().as_bytes());
+                        out.push(b'\n');
+                    }
+                }
+                continue;
+            }
+            // 上下文（-A/-B/-C）：先标记要输出的行区间，再按组输出，组间用 `--` 分隔。
+            let with_context = options.before > 0 || options.after > 0;
+            let mut selected = vec![false; texts.len()];
+            if with_context {
+                for (index, matched) in matches.iter().enumerate() {
+                    if !*matched {
+                        continue;
+                    }
+                    let start = index.saturating_sub(options.before);
+                    let end = (index + options.after + 1).min(texts.len());
+                    for slot in &mut selected[start..end] {
+                        *slot = true;
+                    }
+                }
             } else {
-                out.extend_from_slice(&file_out);
+                selected.clone_from(&matches);
+            }
+            let mut previous_emitted: Option<usize> = None;
+            for (index, line) in lines.iter().enumerate() {
+                if !selected[index] {
+                    continue;
+                }
+                if with_context
+                    && previous_emitted.is_some_and(|previous| index > previous + 1)
+                    && index > 0
+                {
+                    out.extend_from_slice(b"--\n");
+                }
+                previous_emitted = Some(index);
+                if multiple {
+                    out.extend_from_slice(format!("{name}:").as_bytes());
+                }
+                if options.line_number {
+                    out.extend_from_slice(format!("{}:", index + 1).as_bytes());
+                }
+                // 上下文行的分隔符：匹配行用 `:`，上下文行用 `-`。
+                if with_context && options.line_number && !matches[index] {
+                    let len = out.len();
+                    if len > 0 && out[len - 1] == b':' {
+                        out[len - 1] = b'-';
+                    }
+                }
+                out.extend_from_slice(line);
+                out.push(b'\n');
             }
         }
         CommandOutput {

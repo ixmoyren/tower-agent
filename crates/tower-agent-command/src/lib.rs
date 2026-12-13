@@ -11,7 +11,7 @@
 //! 1. **只有一份命令实现**：本 crate 是沙箱可见命令的唯一来源。不要再引入第二份
 //!    coreutils（例如内嵌 uutils 组件当命令层）——那会立刻产生两套 `cp`/`rm`/`sed`
 //!    语义。`wasm/coreutils-wasm` 只保留为 WASI VFS 的端到端测试夹具，不参与分发。
-//! 2. **命令集是可增补的子集**：目前 48 个，覆盖 agent 脚本里真正用到的部分（文本、检索、
+//! 2. **命令集是可增补的子集**：目前 58 个，覆盖 agent 脚本里真正用到的部分（文本、检索、
 //!    路径、校验和、编码、算术）。缺命令就按「一个 `impl Command` + `commands/mod.rs` 一行
 //!    注册」补，不要为了某个边界语义去引入第二套实现。
 //! 3. **只依赖 `tower-agent-vfs`**：本 crate 不认识 agent 栈（runtime / plugin / provider），

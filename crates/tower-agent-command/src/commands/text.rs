@@ -69,6 +69,11 @@ fn parse_count(args: &[String], default: usize) -> Result<(usize, Vec<String>), 
     Ok((count, rest))
 }
 
+/// `-n -N`：除末尾 N 行以外的全部。
+fn parse_skip_tail(value: &str) -> Option<usize> {
+    value.strip_prefix('-').and_then(|rest| rest.parse().ok())
+}
+
 fn parse_count_value(value: &str) -> Result<usize, CommandOutput> {
     let value = value.strip_prefix('+').unwrap_or(value);
     value
@@ -158,11 +163,36 @@ impl Command for Head {
     }
 
     fn usage(&self) -> &'static str {
-        "head [-n N] [-c N] [file...]"
+        "head [-n N | -n -N] [-c N] [file...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
-        let (bytes, count, files) = match split_byte_and_line_args(args, "head", 10) {
+        // `-n -N`：输出除末尾 N 行之外的全部。
+        let mut skip_tail: Option<usize> = None;
+        let mut rewritten = Vec::with_capacity(args.len());
+        let mut index = 0;
+        while index < args.len() {
+            if args[index] == "-n" {
+                index += 1;
+                match args.get(index) {
+                    Some(value) if parse_skip_tail(value).is_some() => {
+                        skip_tail = parse_skip_tail(value);
+                        index += 1;
+                        continue;
+                    }
+                    Some(value) => {
+                        rewritten.push("-n".to_owned());
+                        rewritten.push(value.clone());
+                        index += 1;
+                        continue;
+                    }
+                    None => return CommandOutput::usage("head", "option requires an argument"),
+                }
+            }
+            rewritten.push(args[index].clone());
+            index += 1;
+        }
+        let (bytes, count, files) = match split_byte_and_line_args(&rewritten, "head", 10) {
             Ok(parsed) => parsed,
             Err(output) => return output,
         };
@@ -182,7 +212,12 @@ impl Command for Head {
                 out.extend_from_slice(&data[..end]);
                 continue;
             }
-            for line in split_lines(&data).into_iter().take(count) {
+            let lines = split_lines(&data);
+            let keep = match skip_tail {
+                Some(skip) => lines.len().saturating_sub(skip),
+                None => count,
+            };
+            for line in lines.into_iter().take(keep) {
                 out.extend_from_slice(line);
                 out.push(b'\n');
             }
@@ -627,6 +662,46 @@ impl Command for Cut {
     }
 }
 
+/// `-k 2,3` / `-k 2` → 1-based 闭区间。
+fn parse_key_spec(value: &str) -> Option<(usize, usize)> {
+    match value.split_once(',') {
+        Some((start, end)) => {
+            let start: usize = start.parse().ok()?;
+            let end: usize = end.parse().ok()?;
+            (start >= 1 && end >= start).then_some((start, end))
+        }
+        None => {
+            let start: usize = value.parse().ok()?;
+            (start >= 1).then_some((start, start))
+        }
+    }
+}
+
+/// `1.5K` / `2Mi` → 字节数（`sort -h` 用）。
+fn parse_human_size(value: &str) -> u64 {
+    let digits: String = value
+        .trim()
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
+        .collect();
+    if digits.is_empty() {
+        return 0;
+    }
+    let base: f64 = digits.parse().unwrap_or(0.0);
+    let suffix = value.trim()[digits.len()..].trim();
+    let mut multiplier = 1.0_f64;
+    for ch in suffix.chars() {
+        match ch.to_ascii_uppercase() {
+            'K' => multiplier *= 1024.0,
+            'M' => multiplier *= 1024.0 * 1024.0,
+            'G' => multiplier *= 1024.0 * 1024.0 * 1024.0,
+            'T' => multiplier *= 1024.0 * 1024.0 * 1024.0 * 1024.0,
+            _ => {}
+        }
+    }
+    (base * multiplier) as u64
+}
+
 fn parse_field_list(value: &str) -> Option<Vec<(usize, usize)>> {
     let mut ranges = Vec::new();
     for part in value.split(',') {
@@ -656,24 +731,47 @@ impl Command for Sort {
     }
 
     fn usage(&self) -> &'static str {
-        "sort [-r] [-n] [-u] [file...]"
+        "sort [-r] [-n] [-u] [-f] [-h] [-t CHAR] [-k N[,M]] [file...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let mut reverse = false;
         let mut numeric = false;
         let mut unique = false;
+        let mut fold_case = false;
+        let mut human = false;
+        let mut delimiter: Option<char> = None;
+        // 键区间是 1-based、闭区间；`None` 表示按整行。
+        let mut key: Option<(usize, usize)> = None;
         let mut files = Vec::new();
-        for arg in args {
-            match arg.as_str() {
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
                 "-r" => reverse = true,
                 "-n" => numeric = true,
                 "-u" => unique = true,
+                "-f" => fold_case = true,
+                "-h" => human = true,
+                "-t" => {
+                    index += 1;
+                    match args.get(index) {
+                        Some(value) => delimiter = unescape(value).chars().next(),
+                        None => return CommandOutput::usage("sort", "option requires an argument"),
+                    }
+                }
+                "-k" => {
+                    index += 1;
+                    match args.get(index).and_then(|value| parse_key_spec(value)) {
+                        Some(spec) => key = Some(spec),
+                        None => return CommandOutput::usage("sort", "invalid `-k`"),
+                    }
+                }
                 other if other.starts_with('-') => {
                     return CommandOutput::usage("sort", format!("invalid option -- '{other}'"));
                 }
                 other => files.push(other.to_owned()),
             }
+            index += 1;
         }
         let mut data = Vec::new();
         for file in files {
@@ -689,15 +787,37 @@ impl Command for Sort {
             .into_iter()
             .map(|line| String::from_utf8_lossy(line).into_owned())
             .collect();
-        if numeric {
-            lines.sort_by(|left, right| {
-                let left = parse_int(left.trim()).unwrap_or(0);
-                let right = parse_int(right.trim()).unwrap_or(0);
-                left.cmp(&right)
-            });
-        } else {
-            lines.sort();
-        }
+        let key_of = |line: &str| -> String {
+            let Some((start, end)) = key else {
+                return line.to_owned();
+            };
+            let fields: Vec<&str> = match delimiter {
+                Some(delimiter) => line.split(delimiter).collect(),
+                None => line.split_whitespace().collect(),
+            };
+            fields
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index + 1 >= start && *index < end)
+                .map(|(_, value)| *value)
+                .collect::<Vec<&str>>()
+                .join(" ")
+        };
+        lines.sort_by(|left, right| {
+            let (a, b) = (key_of(left), key_of(right));
+            let ordering = if human {
+                parse_human_size(&a).cmp(&parse_human_size(&b))
+            } else if numeric {
+                parse_int(a.trim())
+                    .unwrap_or(0)
+                    .cmp(&parse_int(b.trim()).unwrap_or(0))
+            } else if fold_case {
+                a.to_lowercase().cmp(&b.to_lowercase())
+            } else {
+                a.cmp(&b)
+            };
+            ordering
+        });
         if unique {
             lines.dedup();
         }

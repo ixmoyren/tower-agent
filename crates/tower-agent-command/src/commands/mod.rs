@@ -2,6 +2,7 @@
 //!
 //! 新增一个命令 = 一个 `impl Command` + 这里加一行 `register` + `names()` 里加一个名字。
 
+mod data;
 mod fs;
 mod misc;
 mod search;
@@ -13,12 +14,15 @@ use crate::Registry;
 #[must_use]
 pub fn names() -> &'static [&'static str] {
     &[
+        "b2sum",
         "base64",
         "basename",
         "cat",
+        "cksum",
         "comm",
         "cp",
         "cut",
+        "date",
         "dirname",
         "du",
         "echo",
@@ -30,12 +34,16 @@ pub fn names() -> &'static [&'static str] {
         "fold",
         "grep",
         "head",
+        "join",
         "ln",
         "ls",
+        "md5sum",
         "mkdir",
         "mktemp",
         "mv",
         "nl",
+        "numfmt",
+        "od",
         "paste",
         "printf",
         "pwd",
@@ -45,6 +53,7 @@ pub fn names() -> &'static [&'static str] {
         "rmdir",
         "sed",
         "seq",
+        "sha1sum",
         "sha256sum",
         "shuf",
         "sort",
@@ -57,10 +66,12 @@ pub fn names() -> &'static [&'static str] {
         "touch",
         "tr",
         "true",
+        "tsort",
         "unexpand",
         "uniq",
         "unlink",
         "wc",
+        "yes",
     ]
 }
 
@@ -69,8 +80,10 @@ pub fn names() -> &'static [&'static str] {
 pub fn registry() -> Registry {
     Registry::new()
         .register(text::Base64)
+        .register(data::B2Sum)
         .register(fs::Basename)
         .register(text::Cat)
+        .register(data::Cksum)
         .register(text::Comm)
         .register(fs::Cp)
         .register(text::Cut)
@@ -79,18 +92,23 @@ pub fn registry() -> Registry {
         .register(text::Expand)
         .register(misc::Expr)
         .register(text::Factor)
+        .register(misc::Date)
         .register(text::Echo)
         .register(fs::False)
         .register(search::Find)
         .register(text::Fold)
         .register(search::Grep)
         .register(text::Head)
+        .register(data::Join)
         .register(fs::Ln)
         .register(fs::Ls)
+        .register(data::Md5Sum)
         .register(fs::Mkdir)
         .register(fs::Mktemp)
         .register(fs::Mv)
         .register(text::Nl)
+        .register(data::Numfmt)
+        .register(data::Od)
         .register(text::Paste)
         .register(text::Printf)
         .register(fs::Pwd)
@@ -100,6 +118,7 @@ pub fn registry() -> Registry {
         .register(fs::Rmdir)
         .register(search::Sed)
         .register(text::Seq)
+        .register(data::Sha1Sum)
         .register(text::Sha256Sum)
         .register(text::Shuf)
         .register(text::Sort)
@@ -111,9 +130,11 @@ pub fn registry() -> Registry {
         .register(fs::Test)
         .register(fs::Touch)
         .register(text::Tr)
+        .register(data::Tsort)
         .register(text::Unexpand)
         .register(fs::True)
         .register(fs::Unlink)
+        .register(misc::Yes)
         .register(text::Uniq)
         .register(text::Wc)
 }

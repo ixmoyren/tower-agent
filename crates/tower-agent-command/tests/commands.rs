@@ -62,6 +62,12 @@ async fn registry_exposes_the_documented_commands() {
     for name in tower_agent_command::builtin_names() {
         assert!(names.contains(name), "`{name}` not registered");
     }
+    // 反向：注册表里的每个命令都必须出现在 names()（否则 guest 拿不到它）。
+    assert_eq!(
+        tower_agent_command::builtin_names(),
+        registry.names().as_slice(),
+        "builtin_names() 与注册表漂移"
+    );
 }
 
 #[tokio::test]
@@ -508,4 +514,189 @@ async fn added_options_work() {
         0
     );
     assert_eq!(read(&toolbox, "/f.txt").await, "ALPHA\nbeta\n");
+}
+
+#[tokio::test]
+async fn data_commands() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/bin.dat", "abc\0\n").await;
+
+    // od：默认八进制 2 字节字 / -c / -tx1
+    let octal = stdout(&run(&toolbox, "od", &["bin.dat"]).await);
+    assert!(octal.contains("061141"), "{octal}");
+    let chars = stdout(&run(&toolbox, "od", &["-c", "bin.dat"]).await);
+    assert!(chars.contains(" a   b   c  \\0  \\n"), "{chars}");
+    let hex = stdout(&run(&toolbox, "od", &["-An", "-t", "x1", "bin.dat"]).await);
+    assert!(hex.contains("61 62 63 00 0a"), "{hex}");
+
+    // join
+    write(&toolbox, "/j1.txt", "a 1\nb 2\n").await;
+    write(&toolbox, "/j2.txt", "a X\nc Y\n").await;
+    assert_eq!(
+        stdout(&run(&toolbox, "join", &["j1.txt", "j2.txt"]).await),
+        "a 1 X\n"
+    );
+    let outer = stdout(
+        &run(
+            &toolbox,
+            "join",
+            &["-a", "1", "-a", "2", "j1.txt", "j2.txt"],
+        )
+        .await,
+    );
+    assert!(outer.contains("b 2"), "{outer}");
+    assert!(outer.contains("c Y"), "{outer}");
+
+    // tsort
+    write(&toolbox, "/deps.txt", "b a\nc b\n").await;
+    assert_eq!(
+        stdout(&run(&toolbox, "tsort", &["deps.txt"]).await),
+        "c\nb\na\n"
+    );
+    write(&toolbox, "/loop.txt", "a b\nb a\n").await;
+    assert_ne!(run(&toolbox, "tsort", &["loop.txt"]).await.code, 0);
+
+    // numfmt
+    assert_eq!(
+        stdout(&run(&toolbox, "numfmt", &["--to=si", "1500"]).await),
+        "1.5K\n"
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "numfmt", &["--to=iec", "2048"]).await),
+        "2K\n"
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "numfmt", &["--from=iec", "--to=si", "2K"]).await),
+        "2.0K\n"
+    );
+
+    // cksum 定值（POSIX，与 GNU cksum 输出一致）
+    write(&toolbox, "/hi.txt", "hi\n").await;
+    assert_eq!(
+        stdout(&run(&toolbox, "cksum", &["hi.txt"]).await),
+        "1479881546 3 hi.txt\n"
+    );
+
+    // 摘要
+    let md5 = stdout(&run(&toolbox, "md5sum", &["hi.txt"]).await);
+    assert!(md5.starts_with("764efa883dda1e11db47671c4a3bbd9e"), "{md5}");
+    let sha1 = stdout(&run(&toolbox, "sha1sum", &["hi.txt"]).await);
+    assert!(
+        sha1.starts_with("55ca6286e3e4f4fba5d0448333fa99fc5a404a73"),
+        "{sha1}"
+    );
+    let b2 = stdout(&run(&toolbox, "b2sum", &["hi.txt"]).await);
+    assert!(b2.starts_with("7ea59e7a000ec003846b6607dfd5f921"), "{b2}");
+
+    // date（固定 epoch，避免时区/时钟依赖）
+    assert_eq!(
+        stdout(&run(&toolbox, "date", &["-u", "-d", "@0", "+%Y-%m-%d %H:%M:%S"]).await),
+        "1970-01-01 00:00:00\n"
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "date", &["-d", "@1700000000", "+%F"]).await),
+        "2023-11-14\n"
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "date", &["-d", "@0", "+%a %j"]).await),
+        "Thu 001\n"
+    );
+
+    // yes 受输出上限约束（不会无限写）
+    let capped = toolbox
+        .exec_with_timeout(
+            "yes",
+            &[],
+            b"",
+            None,
+            Some(std::time::Duration::from_secs(5)),
+        )
+        .await
+        .expect("exec");
+    assert!(!capped.stdout.is_empty());
+    assert!(capped.stdout.len() <= tower_agent_command::DEFAULT_MAX_OUTPUT);
+    // 只由 `y\n` 组成，且正好在输出上限内停下（不会无限写）。
+    assert_eq!(capped.stdout.len() % 2, 0);
+    assert!(capped.stdout.chunks(2).all(|pair| pair == b"y\n"));
+}
+
+#[tokio::test]
+async fn grep_context_and_matchers() {
+    let (_dir, toolbox) = workspace();
+    write(
+        &toolbox,
+        "/ctx.txt",
+        "one\ntwo hit\nthree\nfour\nfive hit\nsix\n",
+    )
+    .await;
+
+    // 组之间用 `--` 分隔（GNU grep 语义）。
+    let after = stdout(&run(&toolbox, "grep", &["-A", "1", "hit", "ctx.txt"]).await);
+    assert_eq!(after, "two hit\nthree\n--\nfive hit\nsix\n");
+
+    let before = stdout(&run(&toolbox, "grep", &["-B", "1", "-n", "hit", "ctx.txt"]).await);
+    assert_eq!(before, "1-one\n2:two hit\n--\n4-four\n5:five hit\n");
+
+    let lines = stdout(&run(&toolbox, "grep", &["-x", "three", "ctx.txt"]).await);
+    assert_eq!(lines, "three\n");
+
+    let word = run(&toolbox, "grep", &["-w", "on", "ctx.txt"]).await;
+    assert_eq!(word.code, 1, "-w 不应匹配 one");
+    let word_ok = run(&toolbox, "grep", &["-w", "one", "ctx.txt"]).await;
+    assert_eq!(word_ok.code, 0);
+}
+
+#[tokio::test]
+async fn sort_keys_and_ls_rm_cp_head_options() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/data.tsv", "b 2\na 1\nc 3\n").await;
+
+    let by_first = stdout(&run(&toolbox, "sort", &["-k", "1,1", "data.tsv"]).await);
+    assert_eq!(by_first, "a 1\nb 2\nc 3\n");
+    let by_second_desc = stdout(&run(&toolbox, "sort", &["-k", "2,2", "-r", "data.tsv"]).await);
+    assert_eq!(by_second_desc, "c 3\nb 2\na 1\n");
+
+    write(&toolbox, "/case.txt", "B\na\nC\n").await;
+    assert_eq!(
+        stdout(&run(&toolbox, "sort", &["-f", "case.txt"]).await),
+        "a\nB\nC\n"
+    );
+
+    write(&toolbox, "/sizes.txt", "1K\n900\n2K\n").await;
+    assert_eq!(
+        stdout(&run(&toolbox, "sort", &["-h", "sizes.txt"]).await),
+        "900\n1K\n2K\n"
+    );
+
+    // ls -d / -h
+    let dirs_only = stdout(&run(&toolbox, "ls", &["-d", "data.tsv"]).await);
+    assert_eq!(dirs_only, "data.tsv\n");
+    write(&toolbox, "/big.bin", &"x".repeat(2048)).await;
+    let human = stdout(&run(&toolbox, "ls", &["-l", "-h", "big.bin"]).await);
+    assert!(human.contains("2.0K"), "{human}");
+
+    // rm -d
+    assert_eq!(run(&toolbox, "mkdir", &["emptydir"]).await.code, 0);
+    assert_eq!(run(&toolbox, "rm", &["-d", "emptydir"]).await.code, 0);
+    assert_eq!(run(&toolbox, "mkdir", &["full"]).await.code, 0);
+    write(&toolbox, "/full/x", "1").await;
+    assert_ne!(run(&toolbox, "rm", &["-d", "full"]).await.code, 0);
+
+    // cp -n
+    write(&toolbox, "/src.txt", "new").await;
+    write(&toolbox, "/dst.txt", "old").await;
+    assert_eq!(
+        run(&toolbox, "cp", &["-n", "src.txt", "dst.txt"])
+            .await
+            .code,
+        0
+    );
+    assert_eq!(read(&toolbox, "/dst.txt").await, "old");
+
+    // head -n -N
+    write(&toolbox, "/five.txt", "1\n2\n3\n4\n5\n").await;
+    assert_eq!(
+        stdout(&run(&toolbox, "head", &["-n", "-2", "five.txt"]).await),
+        "1\n2\n3\n"
+    );
 }

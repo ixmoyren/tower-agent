@@ -18,16 +18,20 @@ impl Command for Ls {
     }
 
     fn usage(&self) -> &'static str {
-        "ls [-a] [-l] [-R] [path...]"
+        "ls [-a] [-l] [-h] [-d] [-R] [path...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let mut long = false;
         let mut recursive = false;
+        let mut human = false;
+        let mut directory_only = false;
         let mut paths = Vec::new();
         for arg in args {
             match arg.as_str() {
                 "-l" => long = true,
+                "-h" => human = true,
+                "-d" => directory_only = true,
                 "-R" | "-r" => recursive = true,
                 "-a" | "-A" => {}
                 other if other.starts_with('-') && other.len() > 1 => {
@@ -49,9 +53,16 @@ impl Command for Ls {
                 Ok(metadata) => metadata,
                 Err(error) => return CommandOutput::path_error("ls", &resolved, &error),
             };
-            if metadata.kind == VfsKind::File {
+            if metadata.kind == VfsKind::File || directory_only {
                 out.extend_from_slice(
-                    render(long, metadata.kind, metadata.len, &ctx.display(&resolved)).as_bytes(),
+                    render(
+                        long,
+                        human,
+                        metadata.kind,
+                        metadata.len,
+                        &ctx.display(&resolved),
+                    )
+                    .as_bytes(),
                 );
                 continue;
             }
@@ -61,7 +72,14 @@ impl Command for Ls {
             };
             for entry in entries {
                 out.extend_from_slice(
-                    render(long, entry.kind, entry.len, &ctx.display(&entry.path)).as_bytes(),
+                    render(
+                        long,
+                        human,
+                        entry.kind,
+                        entry.len,
+                        &ctx.display(&entry.path),
+                    )
+                    .as_bytes(),
                 );
             }
             if recursive {
@@ -82,13 +100,36 @@ impl Command for Ls {
     }
 }
 
-fn render(long: bool, kind: VfsKind, len: u64, name: &str) -> String {
+fn render(long: bool, human: bool, kind: VfsKind, len: u64, name: &str) -> String {
     if long {
         let tag = if kind == VfsKind::Directory { 'd' } else { '-' };
-        format!("{tag} {len:>10} {name}\n")
+        let size = if human {
+            format!("{:>10}", human_size(len))
+        } else {
+            format!("{len:>10}")
+        };
+        format!("{tag} {size} {name}\n")
     } else {
         let suffix = if kind == VfsKind::Directory { "/" } else { "" };
         format!("{name}{suffix}\n")
+    }
+}
+
+/// `1536` → `1.5K`（`ls -h` 用）。
+fn human_size(len: u64) -> String {
+    let units = ["", "K", "M", "G", "T"];
+    let mut value = len as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < units.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{len}")
+    } else if value >= 10.0 {
+        format!("{value:.0}{}", units[unit])
+    } else {
+        format!("{value:.1}{}", units[unit])
     }
 }
 
@@ -215,17 +256,19 @@ impl Command for Rm {
     }
 
     fn usage(&self) -> &'static str {
-        "rm [-r] [-f] FILE..."
+        "rm [-r] [-f] [-d] FILE..."
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let mut recursive = false;
         let mut force = false;
+        let mut remove_empty_dirs = false;
         let mut targets = Vec::new();
         for arg in args {
             match arg.as_str() {
                 "-r" | "-R" => recursive = true,
                 "-f" => force = true,
+                "-d" => remove_empty_dirs = true,
                 other if other.starts_with('-') && other.len() > 1 => {
                     return CommandOutput::usage("rm", format!("invalid option -- '{other}'"));
                 }
@@ -255,12 +298,16 @@ impl Command for Rm {
                     return CommandOutput::path_error("rm", &path, &error);
                 }
             };
-            if metadata.is_some_and(|metadata| metadata.kind == VfsKind::Directory) && !recursive {
+            if metadata.is_some_and(|metadata| metadata.kind == VfsKind::Directory)
+                && !recursive
+                && !remove_empty_dirs
+            {
                 return CommandOutput::failure(
                     1,
                     format!("rm: {target}: Is a directory (use -r)\n"),
                 );
             }
+            // `-d` 只删空目录：非递归删除，非空时后端返回 `DirectoryNotEmpty`。
             if let Err(error) = ctx.workspace.remove(&path, recursive).await {
                 if force {
                     continue;
@@ -282,14 +329,15 @@ impl Command for Cp {
     }
 
     fn usage(&self) -> &'static str {
-        "cp [-r] SOURCE... DEST"
+        "cp [-r] [-n] SOURCE... DEST"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let recursive = args.iter().any(|arg| arg == "-r" || arg == "-R");
+        let no_clobber = args.iter().any(|arg| arg == "-n");
         let operands: Vec<&String> = args
             .iter()
-            .filter(|arg| *arg != "-r" && *arg != "-R")
+            .filter(|arg| !matches!(arg.as_str(), "-r" | "-R" | "-n"))
             .collect();
         if operands.len() < 2 {
             return CommandOutput::usage("cp", "missing destination operand");
@@ -331,6 +379,9 @@ impl Command for Cp {
                 Ok(metadata) => metadata,
                 Err(error) => return CommandOutput::path_error("cp", &from, &error),
             };
+            if no_clobber && ctx.workspace.stat(&to).await.is_ok() {
+                continue;
+            }
             let result = if metadata.kind == VfsKind::Directory {
                 if !recursive {
                     return CommandOutput::failure(
