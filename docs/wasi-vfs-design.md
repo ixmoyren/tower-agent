@@ -116,7 +116,8 @@ cargo test -p tower-agent-sandbox --features wasi --test wasi_coreutils   # 2 �
 - **组件构建链**：bash/python/js 需要各自的 wasm 构建产物（wasm32-wasip2 + 组件化）；这会是后续主要工作量。
 - **整文件写放大**：`StdFsBackend` 已有 `write_at`/`set_len` 直接实现；OpenDAL 后端仍走读-改-写。
 - **外部命令缺失**：bash 在 wasm 里没有 fork/exec；编码 agent 依赖的 `cargo`/`git` 只能在容器路线或宿主路线提供。
-- **WASI 能力面**：本地 `VfsStorage` 只有 read/write/stat/list/rename/set_times 等，symlink/chmod 尚未暴露给 guest（`Workspace` 层已支持，后续可扩展 trait）。
+- **WASI 能力面**：本地 `VfsStorage` 已覆盖 read/write/stat/list/rename/set_times/symlink/read_link；
+  chmod 与 hard link 不可用（前者 WASI 无对应调用，后者 `Workspace` 无此概念）。
 
 ## 9. 结论
 

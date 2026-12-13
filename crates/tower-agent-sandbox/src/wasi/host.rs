@@ -403,11 +403,12 @@ impl<S: VfsStorage + Clone + 'static> types::HostDescriptor for VfsState<'_, S> 
 
     async fn readlink_at(
         &mut self,
-        _fd: Resource<VfsDescriptor>,
-        _path: String,
+        fd: Resource<VfsDescriptor>,
+        path: String,
     ) -> VfsFsResult<String> {
-        // Symlinks not supported in VFS
-        Err(super::error::VfsError::PermissionDenied("symlinks not supported".to_string()).into())
+        let descriptor = self.table.get(&fd)?;
+        let full_path = descriptor.resolve_path(&path)?;
+        Ok(self.ctx.storage.read_link(&full_path).await?)
     }
 
     async fn remove_directory_at(
@@ -457,12 +458,27 @@ impl<S: VfsStorage + Clone + 'static> types::HostDescriptor for VfsState<'_, S> 
 
     async fn symlink_at(
         &mut self,
-        _fd: Resource<VfsDescriptor>,
-        _src_path: String,
-        _dest_path: String,
+        fd: Resource<VfsDescriptor>,
+        src_path: String,
+        dest_path: String,
     ) -> VfsFsResult<()> {
-        // Symlinks not supported in VFS
-        Err(super::error::VfsError::PermissionDenied("symlinks not supported".to_string()).into())
+        let descriptor = self.table.get(&fd)?;
+        if !descriptor.dir_perms.contains(DirPerms::MUTATE) {
+            return Err(super::error::VfsError::PermissionDenied("mutate".to_string()).into());
+        }
+        let link = descriptor.resolve_path(&dest_path)?;
+        // WASI 的 `symlink-at` 里源路径是**链接内容**（可以是相对路径），
+        // 相对时按 link 所在目录解析，再交给 VFS（它会存成相对形式并做包含性检查）。
+        let target = if src_path.starts_with('/') {
+            src_path
+        } else {
+            let parent = link
+                .rsplit_once('/')
+                .map_or("/", |(parent, _)| if parent.is_empty() { "/" } else { parent });
+            format!("{parent}/{src_path}")
+        };
+        self.ctx.storage.symlink(&target, &link).await?;
+        Ok(())
     }
 
     async fn unlink_file_at(

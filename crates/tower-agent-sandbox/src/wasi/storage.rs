@@ -115,6 +115,19 @@ pub trait VfsStorage: Send + Sync {
         Err(VfsError::Unsupported(format!("set_times: {path}")))
     }
 
+    /// Create a symbolic link at `link` pointing at `target`.
+    ///
+    /// Both paths are virtual absolute paths (`/a/b`). Backends that have no
+    /// symlink concept (object storage) should keep the default.
+    async fn symlink(&self, _target: &str, _link: &str) -> VfsResult<()> {
+        Err(VfsError::Unsupported(format!("symlink: {_link}")))
+    }
+
+    /// Read the target of a symbolic link.
+    async fn read_link(&self, _path: &str) -> VfsResult<String> {
+        Err(VfsError::Unsupported(format!("read_link: {_path}")))
+    }
+
     /// Synchronously create a directory.
     ///
     /// This is useful for setup code that runs before the async runtime

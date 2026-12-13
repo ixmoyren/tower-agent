@@ -444,7 +444,7 @@ LLM
 
 → 规则： **新增 util 先编一遍**；命中这类 API 的，二选一： **不收**，或给它那 **一个 crate** 加一行 attribute（改动面 1 行/1 crate，不 fork 整棵 coreutils 树）。`stat` 目前也不在离线缓存里，需要单独确认。
 
-**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`cargo xtask build-wasm coreutils` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物是 `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，**只作为 WASI VFS 的端到端测试夹具**；`exec` 的命令已改由宿主侧的 `tower-agent-command` 提供（见 §3.7）。
+**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`cargo xtask build-wasm coreutils` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物是 `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，**只作为 WASI VFS 的端到端测试夹具**；`exec` 的命令全部由宿主侧的 `tower-agent-command` 提供（见 §3.7），没有第二份命令实现。
 
 **[实测] profile 有效**：`opt-level="z" + lto=true + strip=true` 把裸构建的 11 MB 压到 **7.4 MB**（`wasm-opt` 处理不了组件，所以这是唯一的压缩手段）。冒烟全过：`argv[0]` 分发、`--version` 里 `util_name()` 正确、未知命令报错、无尾换行文件的尾巴不丢。直接用 `wasmtime run` 可看到退出码 127；经 `wasi:cli/run` 调用时该接口只区分成功与失败，宿主侧得到退出码 1。
 
@@ -461,20 +461,25 @@ LLM
 ```text
 tower-agent-vfs      资源抽象（挂载、只读、配额、审计、锁、包含性检查）
       │
-tower-agent-command  两套工具面（同一份 Workspace 语义）：
-                       · 沙箱命令集 cat/grep/sed/find/ls/cp/mv/…
-                       · agent 工具 read/edit/write/grep/find/ls + 静态插件声明
+tower-agent-command  **唯一实现**（VFS 之上）+ 两套适配面：
+                       · 命令面 cat/grep/sed/find/ls/cp/…（argv → stdout/退出码）
+                       · agent 工具 read/edit/write/grep/find/ls（JSON/截断/插件声明）
       │
-tower-agent-sandbox  tools::ToolHost —— 把命令注册成沙箱宿主能力（随 SandboxOptions 注入 Store）
+tower-agent-sandbox  tools::ToolHost —— 只做注册与分发，不含命令语义
       │
 plugin-monty / plugin-rquickjs   只做 WIT 协议 ↔ ToolHost 的翻译
 ```
 
 - **VFS 不实现工具，工具不实现沙箱，沙箱不实现解释器**：每层只依赖下一层的抽象。
-- guest 的 `exec(name, args, opts)` 是宿主 import，落地就是 `ToolHost::exec`；命令跑在宿主进程内，
-  不 spawn、不投影宿主路径、不依赖另一份 wasm。
+- guest 的 `exec(name, args, opts)` 是宿主 import，落地就是 `ToolHost::exec` →
+  `tower-agent-command` 在 `Workspace` 上直接执行；不 spawn 进程、不投影宿主路径，
+  也没有第二份命令实现。
 - 因此「脚本可见的命令」= `tower_agent_plugin_rquickjs::commands()` = `tower-agent-command` 的注册表，
   只有一处真源。
+- **不引入第二份 coreutils**：内嵌 uutils 组件当命令层会让 `cp`/`rm`/`sed` 出现两套语义。
+  `wasm/coreutils-wasm` 只保留为 WASI VFS 的端到端测试夹具。
+- **呈现层有意分化**：`commands/` 与 `agent/` 的同名操作不合并（argv→stdout vs JSON→结构化结果
+  + 截断 + 图片），要统一的是它们调用的 `Workspace` 语义，而不是把两个适配器合成一个。
 
 
 ## 4. JS guest 组件设计

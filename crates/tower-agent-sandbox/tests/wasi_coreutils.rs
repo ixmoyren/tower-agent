@@ -87,3 +87,31 @@ async fn coreutils_cannot_escape_the_workspace() {
     assert_ne!(out.code, 0, "guests must not see host /etc/passwd");
     assert!(!String::from_utf8_lossy(&out.stdout).contains("root:"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn coreutils_symlinks_go_through_the_workspace() {
+    // 本地（StdFs）工作区才有真正的符号链接；`Workspace::symlink` 负责包含性检查
+    // 并把链接内容存成相对形式。
+    let dir = tempfile::tempdir().expect("temp dir");
+    let workspace = Workspace::local(dir.path()).expect("workspace");
+    workspace
+        .write(&workspace.resolve("target.txt").unwrap(), b"hi\n")
+        .await
+        .unwrap();
+    let sandbox = sandbox();
+
+    let out = run(&sandbox, &workspace, &["ln", "-s", "/target.txt", "/link.txt"]).await;
+    assert_eq!(out.code, 0, "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let out = run(&sandbox, &workspace, &["readlink", "/link.txt"]).await;
+    assert_eq!(out.code, 0, "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "target.txt");
+
+    assert_eq!(
+        workspace
+            .read_link(&VfsPath::parse("/link.txt").unwrap())
+            .await
+            .unwrap(),
+        "target.txt"
+    );
+}

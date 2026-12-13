@@ -420,13 +420,12 @@ fn command_list_matches_the_tools_registry() {
     // JS 侧的函数是**宿主**按 `commands()` 生成的，分发出 host import 落到
     // `tower-agent-command` 的注册表上；两边漂移会让模型调到一个不存在的命令。
     let names = commands();
-    let registry = tower_agent_sandbox::tools::coreutils();
-    assert_eq!(
-        names,
-        registry.names().as_slice(),
-        "宿主命令表与工具注册表不一致"
-    );
-    assert!(!names.is_empty());
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted, names, "宿主命令表必须有序且去重");
+    let registry = tower_agent_command::coreutils();
+    assert_eq!(names, registry.names(), "命令表必须就是注册表本身");
     assert!(names.contains(&"cat"));
     assert!(names.contains(&"grep"));
 }

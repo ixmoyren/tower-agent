@@ -114,9 +114,12 @@ impl ExecService {
         notify_progress(name, args);
 
         let stdin = opts.stdin.clone().unwrap_or_default();
+        let timeout = opts
+            .timeout_ms
+            .map(|ms| Duration::from_millis(u64::from(ms)));
         let output = self
             .tools
-            .exec(name, args, &stdin, opts.cwd.as_deref())
+            .exec(name, args, &stdin, opts.cwd.as_deref(), timeout)
             .await
             .map_err(|error| format!("{name}: {error}"))?;
 

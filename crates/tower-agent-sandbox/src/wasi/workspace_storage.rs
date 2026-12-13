@@ -163,6 +163,20 @@ impl VfsStorage for WorkspaceStorage {
         self.workspace.rename(&from, &to).await.map_err(map_error)
     }
 
+    async fn symlink(&self, target: &str, link: &str) -> VfsResult<()> {
+        let target = Self::path(target)?;
+        let link = Self::path(link)?;
+        self.workspace
+            .symlink(&target, &link)
+            .await
+            .map_err(map_error)
+    }
+
+    async fn read_link(&self, path: &str) -> VfsResult<String> {
+        let path = Self::path(path)?;
+        self.workspace.read_link(&path).await.map_err(map_error)
+    }
+
     async fn set_times(
         &self,
         path: &str,

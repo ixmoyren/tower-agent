@@ -177,7 +177,8 @@ pub enum ExecutionRoot {
 - `stat`/`read_dir` → `Workspace::stat`/`list`；
 - `mkdir`/`rmdir`/`rename`/`set_times` → 对应 `Workspace` 操作；
 - `QuotaExceeded` → WASI `InsufficientSpace`（guest 看到 ENOSPC）；
-- symlink/chmod 在 `Workspace` 已有，但 `VfsStorage` trait 暂未暴露给 guest。
+- symlink / read_link 已通过 `VfsStorage` 暴露给 guest（`symlink_at` / `readlink_at`）；
+  chmod 在 `wasi:filesystem` 里没有对应能力，无法暴露。
 
 ### 4.3 覆盖方式
 
@@ -287,7 +288,8 @@ workspace.mount_host(
 
 ## 8. 已知限制
 
-- **WASI 能力面**：`VfsStorage` 暂无 symlink/chmod；guest 看不到这两个操作（`Workspace` 层已支持）。
+- **WASI 能力面**：`VfsStorage` 已有 symlink / read_link；chmod、hard link 仍不支持
+  （前者 `wasi:filesystem` 没有对应调用，后者 `Workspace` 本身没有硬链接概念）。
 - **配额**：进程内、不持久化；不统计工作区里既有的文件；多个进程共享同一目录时各自计数。
 - **一致性**：包含性检查是 canonicalize + 随后的 I/O，存在 TOCTOU 窗口；`flock` 是 advisory，不覆盖 shell/编辑器；弱 ETag 不是强一致性。
 - **非 UTF-8**：虚拟路径是 UTF-8，本地后端列目录时跳过非 UTF-8 名字。

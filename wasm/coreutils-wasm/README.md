@@ -6,7 +6,7 @@
 
 名字里没有 sandbox： **它不是一个沙箱，而是一个被宿主调用的 wasm 工具**（沙箱是跑脚本的那个
 `wasm/rquickjs-sandbox`）。产物是
-`crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，只作为 WASI VFS 的端到端测试夹具。
+`crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，只作为 WASI VFS 的端到端测试夹具（生产命令层是 `tower-agent-command`，不再内嵌本组件）。
 
 ## 接口与宿主契约
 
@@ -23,9 +23,9 @@
 `uucore::set_utility_is_second_arg()`），所以不用 `--argv0` 也能试：
 
 ```sh
-wasmtime run ../../crates/tower-agent-sandbox/tests/assets/coreutils.wasm sort /data/f.txt
+wasmtime run ../../crates/tower-agent-sandbox/assets/coreutils.wasm sort /data/f.txt
 wasmtime run --argv0 cat --dir=$PWD:: \
-  ../../crates/tower-agent-sandbox/tests/assets/coreutils.wasm /data/f.txt   # 宿主那种形式
+  ../../crates/tower-agent-sandbox/assets/coreutils.wasm /data/f.txt   # 宿主那种形式
 ```
 
 ## 重新生成

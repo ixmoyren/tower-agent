@@ -87,13 +87,13 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 30_000;
 /// 单条命令的默认超时（见 §7.1）。命令超时由 wasmtime 的 epoch 中断实现。
 pub const DEFAULT_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// 命令层可用的命令名（来自 `tower-agent-command` 的注册表）。
+/// 命令层可用的命令名（= 宿主 `ToolHost` 的实际分发能力）。
 ///
 /// 这份列表会随 `run-opts` 传给 guest，由它生成 JS 侧的 `cat()` / `Cmd.prototype.cat`；
-/// guest **不再内嵌命令组件**，`exec` 回到宿主后由 `tower-agent-command` 在 `Workspace`
-/// 上直接执行。两端一致性由 `tower-agent-command` 自己的注册表测试守着。
+/// `exec` 回到宿主后由 [`tower_agent_sandbox::tools::ToolHost`] 分发，最终落到
+/// `tower-agent-command` 的注册表——**只有一份实现**，没有第二张命令表。
 #[must_use]
-pub fn commands() -> &'static [&'static str] {
+pub fn commands() -> Vec<&'static str> {
     tower_agent_sandbox::tools::builtin_names()
 }
 
@@ -516,7 +516,7 @@ impl CodemodeHost {
                 cwd: None,
                 timeout_ms: Some(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)),
                 fs: self.backend.permissions.fs,
-                utils: commands().iter().map(|name| (*name).to_owned()).collect(),
+                utils: commands().into_iter().map(str::to_owned).collect(),
             };
             // 三层：超时 → wasm 级失败（trap 之类）→ 脚本自己返回的 `Err(message)`。
             let budget = std::time::Duration::from_millis(u64::from(

@@ -30,7 +30,7 @@ pub enum WasmTarget {
     // 产物：tower-agent-plugin-rquickjs/assets/rquickjs.wasm
     #[value(help = "rquickjs-sandbox -> tower-agent-plugin-rquickjs/assets/rquickjs.wasm")]
     Rquickjs,
-    // 产物（仅 WASI VFS 端到端测试用）：tower-agent-sandbox/tests/assets/coreutils.wasm
+    // 产物（仅 WASI VFS 端到端测试夹具）：tower-agent-sandbox/tests/assets/coreutils.wasm
     #[value(help = "coreutils-wasm -> tower-agent-sandbox/tests/assets/coreutils.wasm")]
     Coreutils,
 }

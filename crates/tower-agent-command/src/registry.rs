@@ -293,6 +293,24 @@ impl Toolbox {
         &self.registry
     }
 
+    /// 默认工作目录。
+    #[must_use]
+    pub fn cwd(&self) -> &VfsPath {
+        &self.cwd
+    }
+
+    /// 输出上限。
+    #[must_use]
+    pub fn max_output(&self) -> usize {
+        self.max_output
+    }
+
+    /// 单次调用超时。
+    #[must_use]
+    pub fn timeout(&self) -> Option<Duration> {
+        self.timeout
+    }
+
     /// 可用命令名。
     #[must_use]
     pub fn names(&self) -> Vec<&'static str> {
@@ -315,6 +333,22 @@ impl Toolbox {
         stdin: &[u8],
         cwd: Option<&str>,
     ) -> Result<CommandOutput, ToolError> {
+        self.exec_with_timeout(name, args, stdin, cwd, None).await
+    }
+
+    /// 跑一条命令，`timeout` 覆盖默认超时（`None` 表示用工具箱的默认值）。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Toolbox::exec`]。
+    pub async fn exec_with_timeout(
+        &self,
+        name: &str,
+        args: &[String],
+        stdin: &[u8],
+        cwd: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<CommandOutput, ToolError> {
         if name.trim().is_empty() {
             return Err(ToolError::EmptyCommand);
         }
@@ -329,7 +363,7 @@ impl Toolbox {
             max_output: self.max_output,
         };
         let run = self.registry.run(&context, name, args);
-        let output = match self.timeout {
+        let output = match timeout.or(self.timeout) {
             Some(limit) => tokio::time::timeout(limit, run)
                 .await
                 .map_err(|_| ToolError::Timeout)?,
