@@ -61,7 +61,7 @@ WASI_SDK=~/.cache/wasi-sdk-34.0-x86_64-linux cargo xtask build-wasm rquickjs
 **不需要 quickjs-ng 子模块，也不需要 vendor**：crates.io 上的 `rquickjs-sys` 0.14 **自带**那 4 个
 C 文件（`quickjs.c` / `libregexp.c` / `libunicode.c` / `dtoa.c`），实测直接编得过、跑得起来。
 
-产物：`crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`（约 860 KB）；
+产物：`crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm`（约 860 KB）；
 `src/bindings.rs` 与 `target/` 不入库。
 
 ## 宿主实现

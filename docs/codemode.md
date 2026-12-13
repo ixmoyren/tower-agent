@@ -462,9 +462,9 @@ LLM
     - `wasm/rquickjs-sandbox`：rquickjs + 我们的 API 层 → JS guest 组件；
     - `wasm/coreutils-wasm`：uutils wrapper crate（§3.5）→ multicall 命令组件，产物 `dist/coreutils.wasm`。
 
-  两者都是普通 wasm 组件，由宿主 `crates/tower-agent-plugin-rquickjs` 用 `tower-agent-plugin-sdk/wasmtime` 驱动。`rquickjs-sandbox` 的导出面（已核对）：import `tower-agent:codemode/host` + `wasi:*@0.2.12`，export `tower-agent:codemode/sandbox`，产物 `dist/codemode.wasm`（ **796 KB**）。
+  两者都是普通 wasm 组件，由宿主 `crates/tower-agent-plugin-rquickjs` 用 `tower-agent-plugin-sdk/wasmtime` 驱动。`rquickjs-sandbox` 的导出面（已核对）：import `tower-agent:codemode/host` + `wasi:*@0.2.12`，export `tower-agent:codemode/sandbox`，产物 `dist/rquickjs.wasm`（ **796 KB**）。
 
-  **两个产物都入库并内嵌**（决定：内嵌）：`cargo xtask build-wasm` 直接写到 `crates/tower-agent-plugin-rquickjs/assets/{coreutils.wasm,codemode.wasm}`，宿主用 `include_bytes!`（`EMBEDDED_COREUTILS` / `EMBEDDED_SANDBOX`）。形状与 monty-sandbox 一致，代价是仓库 +8.2 MB、二进制 +8.2 MB。
+  **两个产物都入库并内嵌**（决定：内嵌）：`cargo xtask build-wasm` 直接写到 `crates/tower-agent-plugin-rquickjs/assets/{coreutils.wasm,rquickjs.wasm}`，宿主用 `include_bytes!`（`EMBEDDED_COREUTILS` / `EMBEDDED_SANDBOX`）。形状与 monty-sandbox 一致，代价是仓库 +8.2 MB、二进制 +8.2 MB。
 
   **工具（M2，已落地）**：`CodemodeTool` 实现 `AgentTool`——`into_agent_tool()` 给出 `codemode` 工具，schema = `{code, timeout_ms?}`；结果 `content` 是 stdout（+ `return:` 值），`structured_content` = `{ok, value, stdout, commands[], truncated, duration_ms}`； **命令级进度**（`command-start` + name/args）作为 `ToolResultStream` 的中间项推给 UI，终态结果在最后一项。沙箱跑在工具自带的 32 MiB worker 线程上（wasmtime 同步执行用调用方线程栈）。
 - 目标 `wasm32-wasip2`：rustc **直出组件**（不需要 `wasm-tools component new`）。代价是 **`wasm-opt` 处理不了组件**（Binaryen 不支持），体积只能靠 profile（`opt-level="z"` + `lto` + `strip`）压。

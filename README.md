@@ -236,7 +236,7 @@ cargo xtask build-wasm monty           # 只编一个（monty / rquickjs / coreu
 |-------------------------------------------------------------|-------------------------------|--------------------------------------------|
 | `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`             |
 | `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `cargo xtask build-wasm coreutils`         |
-| `crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
+| `crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
 
 `cargo xtask build-wasm`（不带参数）会按 monty → rquickjs → coreutils 依次构建。命令实现在
 `xtask/`，`--` 之后的参数原样透传给 cargo（例如 `cargo xtask build-wasm coreutils -- --offline`）。

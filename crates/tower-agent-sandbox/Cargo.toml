@@ -23,7 +23,7 @@ tracing = "0.1"
 tower-agent-vfs = { workspace = true }
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
-wasmtime-wasi-io = { version = "50", optional = true }
+wasmtime-wasi-io = { version = "51", optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

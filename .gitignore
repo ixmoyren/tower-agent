@@ -7,8 +7,6 @@
 *.iml
 
 # wasm
-crates/tower-agent-codemode/assets/codemode.wasm
-crates/tower-agent-codemode/assets/coreutils.wasm
-crates/tower-agent-monty/assets/monty-sandbox.wasm
-
-wasm/monty-sandbox/adapters/wasi_snapshot_preview1.reactor.wasm
+# 内嵌的 wasm 产物（`crates/*/assets/*.wasm`）是**入库**的，不要在这里忽略：
+# 全新克隆后第一次 `cargo build` 就靠 `include_bytes!` 读到它们（见 README 的「构建 wasm 组件」）。
+# 各 wasm workspace 的 `src/bindings.rs` 与 `target/` 由 `wasm/<crate>/.gitignore` 负责。

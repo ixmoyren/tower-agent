@@ -252,7 +252,7 @@ them** — otherwise `include_bytes!` fails with `couldn't read …/assets/*.was
 |-------------------------------------------------------------|-------------------------------|--------------------------------------------------|
 | `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`                   |
 | `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `cargo xtask build-wasm coreutils`               |
-| `crates/tower-agent-plugin-rquickjs/assets/codemode.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
+| `crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
 
 `cargo xtask build-wasm` without a target builds monty → rquickjs → coreutils in order. The
 commands live in `xtask/`; anything after `--` is forwarded to cargo (e.g.
