@@ -10,7 +10,9 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1"
+base64 = "0.23"
 regex = "1"
+sha2 = "0.10"
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 tower-agent-vfs = { workspace = true }

@@ -327,3 +327,185 @@ async fn posix_error_text_is_shared_with_the_vfs_enum() {
         "cat: /missing.txt: No such file or directory\n"
     );
 }
+
+#[tokio::test]
+async fn new_text_commands() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/lines.txt", "a\nb\nc\n").await;
+
+    assert_eq!(
+        stdout(&run(&toolbox, "tac", &["lines.txt"]).await),
+        "c\nb\na\n"
+    );
+    let numbered = stdout(&run(&toolbox, "nl", &["lines.txt"]).await);
+    assert!(numbered.contains("     1\ta"), "{numbered}");
+
+    write(&toolbox, "/wide.txt", "abcdefgh\n").await;
+    assert_eq!(
+        stdout(&run(&toolbox, "fold", &["-w", "3", "wide.txt"]).await),
+        "abc\ndef\ngh\n"
+    );
+
+    write(&toolbox, "/tabs.txt", "a\tb\n").await;
+    let expanded = stdout(&run(&toolbox, "expand", &["tabs.txt"]).await);
+    assert_eq!(expanded, "a       b\n");
+    let unexpanded = stdout(&run(&toolbox, "unexpand", &["tabs.txt"]).await);
+    assert_eq!(unexpanded, "a\tb\n");
+
+    write(&toolbox, "/l.txt", "1\n2\n").await;
+    write(&toolbox, "/r.txt", "1\n3\n").await;
+    // GNU comm：共同行属于第 3 列，前缀两个 tab。
+    assert_eq!(
+        stdout(&run(&toolbox, "comm", &["l.txt", "r.txt"]).await),
+        "\t\t1\n2\n\t3\n"
+    );
+    // `-12` 只留第 3 列（共同行）。
+    assert_eq!(
+        stdout(&run(&toolbox, "comm", &["-12", "l.txt", "r.txt"]).await),
+        "1\n"
+    );
+
+    let pasted = stdout(&run(&toolbox, "paste", &["l.txt", "r.txt"]).await);
+    assert_eq!(pasted, "1\t1\n2\t3\n");
+
+    assert_eq!(
+        stdout(&run(&toolbox, "factor", &["12"]).await),
+        "12: 2 2 3\n"
+    );
+    assert!(stdout(&run(&toolbox, "shuf", &["-n", "1", "lines.txt"]).await).ends_with('\n'));
+}
+
+#[tokio::test]
+async fn base64_and_checksums_round_trip() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/hello.txt", "hi\n").await;
+
+    let encoded = stdout(&run(&toolbox, "base64", &["hello.txt"]).await);
+    assert_eq!(encoded, "aGkK\n");
+    let decoded = toolbox
+        .exec("base64", &["-d".to_owned()], encoded.as_bytes(), None)
+        .await
+        .expect("exec");
+    assert_eq!(decoded.stdout, b"hi\n");
+
+    let digest = stdout(&run(&toolbox, "sha256sum", &["hello.txt"]).await);
+    assert!(digest.starts_with("98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4"));
+}
+
+#[tokio::test]
+async fn split_and_mktemp_write_into_the_workspace() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/big.txt", "a\nb\nc\n").await;
+
+    assert_eq!(
+        run(&toolbox, "split", &["-l", "2", "big.txt", "part"])
+            .await
+            .code,
+        0
+    );
+    assert_eq!(read(&toolbox, "/partaa").await, "a\nb\n");
+    assert_eq!(read(&toolbox, "/partab").await, "c\n");
+
+    let created = stdout(&run(&toolbox, "mktemp", &[]).await)
+        .trim()
+        .to_owned();
+    assert!(created.starts_with("tmp."), "{created}");
+    let listed = stdout(&run(&toolbox, "ls", &["."]).await);
+    assert!(listed.contains(created.trim_start_matches('/')), "{listed}");
+
+    let dir = stdout(&run(&toolbox, "mktemp", &["-d", "dXXXXXX"]).await)
+        .trim()
+        .to_owned();
+    assert!(run(&toolbox, "test", &["-d", &dir]).await.is_success());
+}
+
+#[tokio::test]
+async fn realpath_readlink_and_unlink() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/a.txt", "x").await;
+
+    assert_eq!(
+        stdout(&run(&toolbox, "realpath", &["a.txt"]).await),
+        "/a.txt\n"
+    );
+    let missing = run(&toolbox, "realpath", &["nope.txt"]).await;
+    assert_eq!(missing.code, 1);
+
+    assert_eq!(
+        run(&toolbox, "ln", &["-s", "/a.txt", "/link.txt"])
+            .await
+            .code,
+        0
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "readlink", &["link.txt"]).await),
+        "a.txt\n"
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "realpath", &["link.txt"]).await),
+        "/a.txt\n"
+    );
+
+    assert_eq!(run(&toolbox, "unlink", &["link.txt"]).await.code, 0);
+    assert!(!run(&toolbox, "ls", &["link.txt"]).await.is_success());
+    let on_dir = run(&toolbox, "unlink", &["."]).await;
+    assert_ne!(on_dir.code, 0);
+}
+
+#[tokio::test]
+async fn expr_evaluates_arithmetic_and_comparisons() {
+    let (_dir, toolbox) = workspace();
+    assert_eq!(
+        stdout(&run(&toolbox, "expr", &["1", "+", "2", "*", "3"]).await),
+        "7\n"
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "expr", &["(", "1", "+", "2", ")", "*", "3"]).await),
+        "9\n"
+    );
+    assert_eq!(run(&toolbox, "expr", &["1", "=", "2"]).await.code, 1);
+    assert_eq!(
+        stdout(&run(&toolbox, "expr", &["2", ">", "1"]).await),
+        "1\n"
+    );
+    let div0 = run(&toolbox, "expr", &["1", "/", "0"]).await;
+    assert_ne!(div0.code, 0);
+    assert!(String::from_utf8_lossy(&div0.stderr).contains("division by zero"));
+}
+
+#[tokio::test]
+async fn added_options_work() {
+    let (_dir, toolbox) = workspace();
+    write(&toolbox, "/f.txt", "alpha\nbeta\n").await;
+
+    // head/tail -c
+    assert_eq!(
+        stdout(&run(&toolbox, "head", &["-c", "3", "f.txt"]).await),
+        "alp"
+    );
+    assert_eq!(
+        stdout(&run(&toolbox, "tail", &["-c", "4", "f.txt"]).await),
+        "eta\n"
+    );
+    // wc -m
+    assert_eq!(
+        stdout(&run(&toolbox, "wc", &["-m", "f.txt"]).await).trim(),
+        "11 f.txt"
+    );
+    // cut -c
+    assert_eq!(
+        stdout(&run(&toolbox, "cut", &["-c", "1-3", "f.txt"]).await),
+        "alp\nbet\n"
+    );
+    // grep -o：alpha 里有两个 a，beta 里一个。
+    let matched = stdout(&run(&toolbox, "grep", &["-o", "a", "f.txt"]).await);
+    assert_eq!(matched, "a\na\na\n");
+    // sed -i
+    assert_eq!(
+        run(&toolbox, "sed", &["-i", "s/alpha/ALPHA/", "f.txt"])
+            .await
+            .code,
+        0
+    );
+    assert_eq!(read(&toolbox, "/f.txt").await, "ALPHA\nbeta\n");
+}

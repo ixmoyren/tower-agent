@@ -748,3 +748,237 @@ impl Command for False {
         CommandOutput::failure(1, "")
     }
 }
+
+/// `realpath PATH...` —— 归一化并解析符号链接后的虚拟绝对路径。
+pub struct Realpath;
+
+#[async_trait]
+impl Command for Realpath {
+    fn name(&self) -> &'static str {
+        "realpath"
+    }
+
+    fn usage(&self) -> &'static str {
+        "realpath PATH..."
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        if args.is_empty() {
+            return CommandOutput::usage("realpath", "missing operand");
+        }
+        let mut out = String::new();
+        for target in args {
+            let path = match ctx.resolve(target) {
+                Ok(path) => path,
+                Err(error) => {
+                    return CommandOutput::failure(1, format!("realpath: {target}: {error}\n"));
+                }
+            };
+            if let Err(error) = ctx.workspace.stat(&path).await {
+                return CommandOutput::path_error("realpath", &path, &error);
+            }
+            let resolved = match follow_links(ctx, path).await {
+                Ok(path) => path,
+                Err(output) => return output,
+            };
+            out.push_str(resolved.as_str());
+            out.push('\n');
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// 逐级解析符号链接（最多 40 跳，和 Linux 的 `MAXSYMLINKS` 一致）。
+async fn follow_links(ctx: &CommandContext, path: VfsPath) -> Result<VfsPath, CommandOutput> {
+    let mut current = path;
+    for _ in 0..40 {
+        match ctx.workspace.read_link(&current).await {
+            Ok(target) => {
+                let next = if target.starts_with('/') {
+                    VfsPath::parse(&target)
+                } else {
+                    current.parent().unwrap_or_else(VfsPath::root).join(&target)
+                };
+                current = match next {
+                    Ok(path) => path,
+                    Err(error) => {
+                        return Err(CommandOutput::failure(
+                            1,
+                            format!("realpath: {target}: {error}\n"),
+                        ));
+                    }
+                };
+            }
+            Err(_) => return Ok(current),
+        }
+    }
+    Err(CommandOutput::failure(
+        1,
+        "realpath: too many levels of symbolic links\n",
+    ))
+}
+
+/// `readlink PATH`
+pub struct Readlink;
+
+#[async_trait]
+impl Command for Readlink {
+    fn name(&self) -> &'static str {
+        "readlink"
+    }
+
+    fn usage(&self) -> &'static str {
+        "readlink PATH"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        if args.is_empty() {
+            return CommandOutput::usage("readlink", "missing operand");
+        }
+        let mut out = String::new();
+        for target in args {
+            let path = match ctx.resolve(target) {
+                Ok(path) => path,
+                Err(error) => {
+                    return CommandOutput::failure(1, format!("readlink: {target}: {error}\n"));
+                }
+            };
+            match ctx.workspace.read_link(&path).await {
+                Ok(link) => {
+                    out.push_str(&link);
+                    out.push('\n');
+                }
+                Err(_) => {
+                    return CommandOutput::failure(
+                        1,
+                        format!("readlink: {target}: Invalid argument\n"),
+                    );
+                }
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `unlink PATH` —— 只删单个文件（不递归、不删目录）。
+pub struct Unlink;
+
+#[async_trait]
+impl Command for Unlink {
+    fn name(&self) -> &'static str {
+        "unlink"
+    }
+
+    fn usage(&self) -> &'static str {
+        "unlink PATH"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let Some(target) = args.first() else {
+            return CommandOutput::usage("unlink", "missing operand");
+        };
+        if args.len() > 1 {
+            return CommandOutput::usage("unlink", "too many operands");
+        }
+        let path = match ctx.resolve(target) {
+            Ok(path) => path,
+            Err(error) => return CommandOutput::failure(1, format!("unlink: {target}: {error}\n")),
+        };
+        if ctx
+            .workspace
+            .stat(&path)
+            .await
+            .is_ok_and(|metadata| metadata.kind == VfsKind::Directory)
+        {
+            return CommandOutput::failure(1, format!("unlink: {target}: Is a directory\n"));
+        }
+        match ctx.workspace.remove(&path, false).await {
+            Ok(()) => CommandOutput::empty(),
+            Err(error) => CommandOutput::path_error("unlink", &path, &error),
+        }
+    }
+}
+
+/// `mktemp [-d] [template]`
+pub struct Mktemp;
+
+#[async_trait]
+impl Command for Mktemp {
+    fn name(&self) -> &'static str {
+        "mktemp"
+    }
+
+    fn usage(&self) -> &'static str {
+        "mktemp [-d] [template]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let mut directory = false;
+        let mut operands = Vec::new();
+        for arg in args {
+            match arg.as_str() {
+                "-d" => directory = true,
+                "-p" => return CommandOutput::usage("mktemp", "`-p` is not supported; use a path"),
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return CommandOutput::usage("mktemp", format!("invalid option -- '{other}'"));
+                }
+                other => operands.push(other.to_owned()),
+            }
+        }
+        let template = operands
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "tmp.XXXXXXXXXX".to_owned());
+        // 只支持 GNU 的 `X` 占位（模板末尾的连续 X 被替换）。
+        let (prefix, placeholders) = match template.rfind(|ch: char| ch != 'X') {
+            Some(index) => (&template[..=index], template[index + 1..].len()),
+            None => ("", template.len()),
+        };
+        let width = placeholders.max(6);
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15)
+            | 1;
+        for _ in 0..64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
+            let mut name = String::from(prefix);
+            let mut value = seed;
+            for _ in 0..width {
+                name.push(char::from(
+                    alphabet[(value % alphabet.len() as u64) as usize],
+                ));
+                value /= alphabet.len() as u64;
+            }
+            let path = match ctx.resolve(&name) {
+                Ok(path) => path,
+                Err(error) => {
+                    return CommandOutput::failure(1, format!("mktemp: {name}: {error}\n"));
+                }
+            };
+            let result = if directory {
+                ctx.workspace.create_dir(&path).await
+            } else {
+                ctx.workspace
+                    .write_with(
+                        &path,
+                        &[],
+                        tower_agent_vfs::WriteOptions {
+                            overwrite: false,
+                            ..tower_agent_vfs::WriteOptions::default()
+                        },
+                    )
+                    .await
+            };
+            match result {
+                Ok(()) => return CommandOutput::success(format!("{}\n", ctx.display(&path))),
+                Err(tower_agent_vfs::VfsError::ConditionNotMatch(_)) => continue,
+                Err(error) => return CommandOutput::path_error("mktemp", &path, &error),
+            }
+        }
+        CommandOutput::failure(1, "mktemp: failed to create a unique name\n")
+    }
+}

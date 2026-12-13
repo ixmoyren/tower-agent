@@ -8,6 +8,38 @@ use crate::{
     util::{expand_set, parse_int, parse_uint, split_lines, unescape},
 };
 
+/// `-c N`（字节）解析，供 `head` / `tail` 使用。
+fn parse_bytes(args: &[String]) -> Result<Option<(usize, Vec<String>)>, CommandOutput> {
+    let mut bytes = None;
+    let mut rest = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let value = if let Some(value) = arg.strip_prefix("-c") {
+            if value.is_empty() {
+                index += 1;
+                match args.get(index) {
+                    Some(value) => Some(value.as_str()),
+                    None => return Err(CommandOutput::failure(2, "option requires an argument\n")),
+                }
+            } else {
+                Some(value)
+            }
+        } else {
+            None
+        };
+        match value {
+            Some(value) => match parse_count_value(value) {
+                Ok(count) => bytes = Some(count),
+                Err(output) => return Err(output),
+            },
+            None => rest.push(arg.clone()),
+        }
+        index += 1;
+    }
+    Ok(bytes.map(|bytes| (bytes, rest)))
+}
+
 fn parse_count(args: &[String], default: usize) -> Result<(usize, Vec<String>), CommandOutput> {
     let mut count = default;
     let mut rest = Vec::new();
@@ -101,7 +133,22 @@ impl Command for Cat {
     }
 }
 
-/// `head [-n N] [file...]`
+/// `-c` 与 `-n` 共存时的解析：返回 `(bytes, lines, files)`。
+fn split_byte_and_line_args(
+    args: &[String],
+    command: &str,
+    default_lines: usize,
+) -> Result<(Option<usize>, usize, Vec<String>), CommandOutput> {
+    let Some((bytes, rest)) = parse_bytes(args)? else {
+        let (count, files) = parse_count(args, default_lines)?;
+        return Ok((None, count, files));
+    };
+    let _ = command;
+    let (count, files) = parse_count(&rest, default_lines)?;
+    Ok((Some(bytes), count, files))
+}
+
+/// `head [-n N] [-c N] [file...]`
 pub struct Head;
 
 #[async_trait]
@@ -111,11 +158,11 @@ impl Command for Head {
     }
 
     fn usage(&self) -> &'static str {
-        "head [-n N] [file...]"
+        "head [-n N] [-c N] [file...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
-        let (count, files) = match parse_count(args, 10) {
+        let (bytes, count, files) = match split_byte_and_line_args(args, "head", 10) {
             Ok(parsed) => parsed,
             Err(output) => return output,
         };
@@ -126,14 +173,18 @@ impl Command for Head {
         };
         let mut out = Vec::new();
         for file in files {
-            match ctx.read_arg("head", file.as_deref()).await {
-                Ok(data) => {
-                    for line in split_lines(&data).into_iter().take(count) {
-                        out.extend_from_slice(line);
-                        out.push(b'\n');
-                    }
-                }
+            let data = match ctx.read_arg("head", file.as_deref()).await {
+                Ok(data) => data,
                 Err(output) => return output,
+            };
+            if let Some(bytes) = bytes {
+                let end = bytes.min(data.len());
+                out.extend_from_slice(&data[..end]);
+                continue;
+            }
+            for line in split_lines(&data).into_iter().take(count) {
+                out.extend_from_slice(line);
+                out.push(b'\n');
             }
         }
         CommandOutput::success(out)
@@ -150,11 +201,11 @@ impl Command for Tail {
     }
 
     fn usage(&self) -> &'static str {
-        "tail [-n N] [file...]"
+        "tail [-n N] [-c N] [file...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
-        let (count, files) = match parse_count(args, 10) {
+        let (bytes, count, files) = match split_byte_and_line_args(args, "tail", 10) {
             Ok(parsed) => parsed,
             Err(output) => return output,
         };
@@ -165,16 +216,20 @@ impl Command for Tail {
         };
         let mut out = Vec::new();
         for file in files {
-            match ctx.read_arg("tail", file.as_deref()).await {
-                Ok(data) => {
-                    let lines = split_lines(&data);
-                    let skip = lines.len().saturating_sub(count);
-                    for line in lines.into_iter().skip(skip) {
-                        out.extend_from_slice(line);
-                        out.push(b'\n');
-                    }
-                }
+            let data = match ctx.read_arg("tail", file.as_deref()).await {
+                Ok(data) => data,
                 Err(output) => return output,
+            };
+            if let Some(bytes) = bytes {
+                let start = data.len().saturating_sub(bytes);
+                out.extend_from_slice(&data[start..]);
+                continue;
+            }
+            let lines = split_lines(&data);
+            let skip = lines.len().saturating_sub(count);
+            for line in lines.into_iter().skip(skip) {
+                out.extend_from_slice(line);
+                out.push(b'\n');
             }
         }
         CommandOutput::success(out)
@@ -191,26 +246,28 @@ impl Command for Wc {
     }
 
     fn usage(&self) -> &'static str {
-        "wc [-l] [-w] [-c] [file...]"
+        "wc [-l] [-w] [-c] [-m] [file...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let mut show_lines = false;
         let mut show_words = false;
         let mut show_bytes = false;
+        let mut show_chars = false;
         let mut files = Vec::new();
         for arg in args {
             match arg.as_str() {
                 "-l" => show_lines = true,
                 "-w" => show_words = true,
                 "-c" => show_bytes = true,
+                "-m" => show_chars = true,
                 other if other.starts_with('-') => {
                     return CommandOutput::usage("wc", format!("invalid option -- '{other}'"));
                 }
                 other => files.push(other.to_owned()),
             }
         }
-        if !show_lines && !show_words && !show_bytes {
+        if !show_lines && !show_words && !show_bytes && !show_chars {
             show_lines = true;
             show_words = true;
             show_bytes = true;
@@ -237,6 +294,10 @@ impl Command for Wc {
             }
             if show_bytes {
                 columns.push(format!("{:>7}", data.len()));
+            }
+            if show_chars {
+                let chars = String::from_utf8_lossy(&data).chars().count();
+                columns.push(format!("{chars:>7}"));
             }
             match &target {
                 Some(name) => out.push_str(&format!("{} {name}\n", columns.join(" "))),
@@ -444,12 +505,13 @@ impl Command for Cut {
     }
 
     fn usage(&self) -> &'static str {
-        "cut -d DELIM -f LIST [file...]"
+        "cut [-d DELIM] -f LIST | -c LIST [file...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let mut delimiter: Option<char> = None;
         let mut fields: Option<Vec<(usize, usize)>> = None;
+        let mut characters: Option<Vec<(usize, usize)>> = None;
         let mut files = Vec::new();
         let mut index = 0;
         while index < args.len() {
@@ -483,13 +545,34 @@ impl Command for Cut {
                         }
                     }
                 }
+                "-c" => {
+                    index += 1;
+                    match args.get(index) {
+                        Some(value) => match parse_field_list(value) {
+                            Some(parsed) => characters = Some(parsed),
+                            None => return CommandOutput::usage("cut", "invalid character list"),
+                        },
+                        None => {
+                            return CommandOutput::usage(
+                                "cut",
+                                "option requires an argument -- 'c'",
+                            );
+                        }
+                    }
+                }
                 other => files.push(other.to_owned()),
             }
             index += 1;
         }
-        let (Some(delimiter), Some(fields)) = (delimiter, fields) else {
-            return CommandOutput::usage("cut", "both -d and -f are required");
-        };
+        if fields.is_none() && characters.is_none() {
+            return CommandOutput::usage(
+                "cut",
+                "you must specify a list of bytes, characters, or fields",
+            );
+        }
+        if characters.is_none() && delimiter.is_none() {
+            return CommandOutput::usage("cut", "`-f` requires `-d`");
+        }
         let targets: Vec<Option<String>> = if files.is_empty() {
             vec![None]
         } else {
@@ -503,9 +586,30 @@ impl Command for Cut {
             };
             for line in split_lines(&data) {
                 let text = String::from_utf8_lossy(line);
+                if let Some(characters) = &characters {
+                    let chars: Vec<char> = text.chars().collect();
+                    let mut selected = String::new();
+                    for (start, end) in characters {
+                        for column in *start..=*end {
+                            if column == 0 {
+                                continue;
+                            }
+                            if let Some(value) = chars.get(column - 1) {
+                                selected.push(*value);
+                            }
+                        }
+                    }
+                    out.extend_from_slice(selected.as_bytes());
+                    out.push(b'\n');
+                    continue;
+                }
+                let Some(delimiter) = delimiter else {
+                    continue;
+                };
                 let parts: Vec<&str> = text.split(delimiter).collect();
+                let fields = fields.as_ref().expect("checked above");
                 let mut selected: Vec<&str> = Vec::new();
-                for (start, end) in &fields {
+                for (start, end) in fields {
                     for field in *start..=*end {
                         if field == 0 {
                             continue;
@@ -720,6 +824,800 @@ impl Command for Seq {
                 out.push_str(&value.to_string());
                 out.push('\n');
                 value += step;
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `tac [file...]` —— 按行反转。
+pub struct Tac;
+
+#[async_trait]
+impl Command for Tac {
+    fn name(&self) -> &'static str {
+        "tac"
+    }
+
+    fn usage(&self) -> &'static str {
+        "tac [file...]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let files = if args.is_empty() {
+            vec![None]
+        } else {
+            args.iter().map(|arg| Some(arg.as_str())).collect()
+        };
+        let mut out = Vec::new();
+        for file in files {
+            let data = match ctx.read_arg("tac", file).await {
+                Ok(data) => data,
+                Err(output) => return output,
+            };
+            for line in split_lines(&data).into_iter().rev() {
+                out.extend_from_slice(line);
+                out.push(b'\n');
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `nl [-b a|t] [-w N] [-s SEP] [file]`
+pub struct Nl;
+
+#[async_trait]
+impl Command for Nl {
+    fn name(&self) -> &'static str {
+        "nl"
+    }
+
+    fn usage(&self) -> &'static str {
+        "nl [-b a|t] [-w N] [-s SEP] [file]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let mut number_empty = false;
+        let mut width = 6usize;
+        let mut separator = "\t".to_owned();
+        let mut files = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "-b" => {
+                    index += 1;
+                    match args.get(index).map(String::as_str) {
+                        Some("a") => number_empty = true,
+                        Some("t") => number_empty = false,
+                        _ => return CommandOutput::usage("nl", "invalid `-b` style"),
+                    }
+                }
+                "-w" => {
+                    index += 1;
+                    match args.get(index).and_then(|value| value.parse().ok()) {
+                        Some(value) => width = value,
+                        None => return CommandOutput::usage("nl", "invalid `-w`"),
+                    }
+                }
+                "-s" => {
+                    index += 1;
+                    match args.get(index) {
+                        Some(value) => separator = value.clone(),
+                        None => return CommandOutput::usage("nl", "option requires an argument"),
+                    }
+                }
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return CommandOutput::usage("nl", format!("invalid option -- '{other}'"));
+                }
+                other => files.push(other.to_owned()),
+            }
+            index += 1;
+        }
+        let target = files.first().map(String::as_str);
+        let data = match ctx.read_arg("nl", target).await {
+            Ok(data) => data,
+            Err(output) => return output,
+        };
+        let mut out = Vec::new();
+        let mut line_no = 0usize;
+        for line in split_lines(&data) {
+            if number_empty || !line.is_empty() {
+                line_no += 1;
+                out.extend_from_slice(format!("{line_no:>width$}{separator}").as_bytes());
+            } else {
+                out.extend_from_slice(" ".repeat(width + separator.len()).as_bytes());
+            }
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `fold [-w N] [file]`
+pub struct Fold;
+
+#[async_trait]
+impl Command for Fold {
+    fn name(&self) -> &'static str {
+        "fold"
+    }
+
+    fn usage(&self) -> &'static str {
+        "fold [-w N] [file]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let mut width = 80usize;
+        let mut files = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "-w" => {
+                    index += 1;
+                    match args.get(index).and_then(|value| value.parse().ok()) {
+                        Some(value) if value > 0 => width = value,
+                        _ => return CommandOutput::usage("fold", "invalid width"),
+                    }
+                }
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return CommandOutput::usage("fold", format!("invalid option -- '{other}'"));
+                }
+                other => files.push(other.to_owned()),
+            }
+            index += 1;
+        }
+        let data = match ctx
+            .read_arg("fold", files.first().map(String::as_str))
+            .await
+        {
+            Ok(data) => data,
+            Err(output) => return output,
+        };
+        let mut out = Vec::new();
+        for line in split_lines(&data) {
+            let chars: Vec<char> = String::from_utf8_lossy(line).chars().collect();
+            if chars.is_empty() {
+                out.push(b'\n');
+                continue;
+            }
+            for chunk in chars.chunks(width) {
+                let text: String = chunk.iter().collect();
+                out.extend_from_slice(text.as_bytes());
+                out.push(b'\n');
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `expand [-t N] [file]`
+pub struct Expand;
+
+#[async_trait]
+impl Command for Expand {
+    fn name(&self) -> &'static str {
+        "expand"
+    }
+
+    fn usage(&self) -> &'static str {
+        "expand [-t N] [file]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let (tabs, files) = match parse_tab_stop(args, "expand") {
+            Ok(parsed) => parsed,
+            Err(output) => return output,
+        };
+        let data = match ctx
+            .read_arg("expand", files.first().map(String::as_str))
+            .await
+        {
+            Ok(data) => data,
+            Err(output) => return output,
+        };
+        let mut out = String::new();
+        let mut column = 0usize;
+        for ch in String::from_utf8_lossy(&data).chars() {
+            match ch {
+                '\t' => {
+                    let stop = next_tab_stop(column, tabs);
+                    out.extend(std::iter::repeat_n(' ', stop - column));
+                    column = stop;
+                }
+                '\n' => {
+                    out.push('\n');
+                    column = 0;
+                }
+                other => {
+                    out.push(other);
+                    column += 1;
+                }
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `unexpand [-t N] [file]` —— 只转换行首的连续空格（与 GNU 默认一致）。
+pub struct Unexpand;
+
+#[async_trait]
+impl Command for Unexpand {
+    fn name(&self) -> &'static str {
+        "unexpand"
+    }
+
+    fn usage(&self) -> &'static str {
+        "unexpand [-t N] [file]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let (tabs, files) = match parse_tab_stop(args, "unexpand") {
+            Ok(parsed) => parsed,
+            Err(output) => return output,
+        };
+        let data = match ctx
+            .read_arg("unexpand", files.first().map(String::as_str))
+            .await
+        {
+            Ok(data) => data,
+            Err(output) => return output,
+        };
+        let mut out = String::new();
+        for line in String::from_utf8_lossy(&data).split_inclusive('\n') {
+            let (body, newline) = match line.strip_suffix('\n') {
+                Some(body) => (body, true),
+                None => (line, false),
+            };
+            let leading = body.len() - body.trim_start_matches(' ').len();
+            let mut column = 0usize;
+            let mut spaces = leading;
+            while spaces > 0 {
+                let stop = next_tab_stop(column, tabs);
+                if stop - column <= spaces {
+                    out.push('\t');
+                    spaces -= stop - column;
+                    column = stop;
+                } else {
+                    out.push(' ');
+                    spaces -= 1;
+                    column += 1;
+                }
+            }
+            out.push_str(&body[leading..]);
+            if newline {
+                out.push('\n');
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+fn parse_tab_stop(args: &[String], command: &str) -> Result<(usize, Vec<String>), CommandOutput> {
+    let mut tabs = 8usize;
+    let mut files = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-t" => {
+                index += 1;
+                match args.get(index).and_then(|value| value.parse().ok()) {
+                    Some(value) if value > 0 => tabs = value,
+                    _ => {
+                        return Err(CommandOutput::usage(command, "invalid tab stop"));
+                    }
+                }
+            }
+            other if other.starts_with('-') && other.len() > 1 => {
+                return Err(CommandOutput::usage(
+                    command,
+                    format!("invalid option -- '{other}'"),
+                ));
+            }
+            other => files.push(other.to_owned()),
+        }
+        index += 1;
+    }
+    Ok((tabs, files))
+}
+
+fn next_tab_stop(column: usize, tabs: usize) -> usize {
+    (column / tabs + 1) * tabs
+}
+
+/// `paste [-d LIST] [file...]`
+pub struct Paste;
+
+#[async_trait]
+impl Command for Paste {
+    fn name(&self) -> &'static str {
+        "paste"
+    }
+
+    fn usage(&self) -> &'static str {
+        "paste [-d CHAR] [file...]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let mut delimiter = '\t';
+        let mut files = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "-d" => {
+                    index += 1;
+                    match args.get(index) {
+                        Some(value) => {
+                            delimiter = unescape(value).chars().next().unwrap_or('\t');
+                        }
+                        None => {
+                            return CommandOutput::usage("paste", "option requires an argument");
+                        }
+                    }
+                }
+                other if other.starts_with('-') && other.len() > 1 && other != "-" => {
+                    return CommandOutput::usage("paste", format!("invalid option -- '{other}'"));
+                }
+                other => files.push(other.to_owned()),
+            }
+            index += 1;
+        }
+        if files.is_empty() {
+            files.push("-".to_owned());
+        }
+        let mut columns: Vec<Vec<String>> = Vec::new();
+        for file in &files {
+            let data = match ctx
+                .read_arg("paste", if file == "-" { None } else { Some(file) })
+                .await
+            {
+                Ok(data) => data,
+                Err(output) => return output,
+            };
+            columns.push(
+                split_lines(&data)
+                    .into_iter()
+                    .map(|line| String::from_utf8_lossy(line).into_owned())
+                    .collect(),
+            );
+        }
+        let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+        let mut out = String::new();
+        for row in 0..rows {
+            let cells: Vec<&str> = columns
+                .iter()
+                .map(|column| column.get(row).map_or("", String::as_str))
+                .collect();
+            out.push_str(&cells.join(&delimiter.to_string()));
+            out.push('\n');
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `comm [-1] [-2] [-3] FILE1 FILE2`
+pub struct Comm;
+
+#[async_trait]
+impl Command for Comm {
+    fn name(&self) -> &'static str {
+        "comm"
+    }
+
+    fn usage(&self) -> &'static str {
+        "comm [-1] [-2] [-3] FILE1 FILE2"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let mut hide = [false; 3];
+        let mut files = Vec::new();
+        for arg in args {
+            if let Some(flags) = arg.strip_prefix('-') {
+                if !flags.is_empty() && flags.chars().all(|ch| matches!(ch, '1' | '2' | '3')) {
+                    for ch in flags.chars() {
+                        hide[usize::from(ch as u8 - b'1')] = true;
+                    }
+                    continue;
+                }
+                if !flags.is_empty() {
+                    return CommandOutput::usage("comm", format!("invalid option -- '{arg}'"));
+                }
+            }
+            files.push(arg.to_owned());
+        }
+        if files.len() != 2 {
+            return CommandOutput::usage("comm", "expected two file operands");
+        }
+        let mut inputs = Vec::new();
+        for file in &files {
+            let data = match ctx.read_arg("comm", Some(file)).await {
+                Ok(data) => data,
+                Err(output) => return output,
+            };
+            inputs.push(
+                split_lines(&data)
+                    .into_iter()
+                    .map(|line| String::from_utf8_lossy(line).into_owned())
+                    .collect::<Vec<String>>(),
+            );
+        }
+        let (left, right) = (&inputs[0], &inputs[1]);
+        let (mut i, mut j) = (0usize, 0usize);
+        let mut out = String::new();
+        while i < left.len() || j < right.len() {
+            let ordering = match (left.get(i), right.get(j)) {
+                (Some(a), Some(b)) => a.cmp(b),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => break,
+            };
+            match ordering {
+                std::cmp::Ordering::Less => {
+                    if !hide[0] {
+                        out.push_str(left[i].as_str());
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    if !hide[1] {
+                        if !hide[0] {
+                            out.push('\t');
+                        }
+                        out.push_str(right[j].as_str());
+                        out.push('\n');
+                    }
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    if !hide[2] {
+                        if !hide[0] {
+                            out.push('\t');
+                        }
+                        if !hide[1] {
+                            out.push('\t');
+                        }
+                        out.push_str(left[i].as_str());
+                        out.push('\n');
+                    }
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `split [-l N | -b N] [file] [prefix]`
+pub struct Split;
+
+#[async_trait]
+impl Command for Split {
+    fn name(&self) -> &'static str {
+        "split"
+    }
+
+    fn usage(&self) -> &'static str {
+        "split [-l N | -b N] [file] [prefix]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let mut lines_per_file: Option<usize> = Some(1000);
+        let mut bytes_per_file: Option<usize> = None;
+        let mut operands = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "-l" => {
+                    index += 1;
+                    match args.get(index).and_then(|value| value.parse().ok()) {
+                        Some(value) if value > 0 => {
+                            lines_per_file = Some(value);
+                            bytes_per_file = None;
+                        }
+                        _ => return CommandOutput::usage("split", "invalid `-l`"),
+                    }
+                }
+                "-b" => {
+                    index += 1;
+                    match args.get(index).map(|value| parse_uint(value)).flatten() {
+                        Some(value) if value > 0 => {
+                            bytes_per_file = Some(value as usize);
+                            lines_per_file = None;
+                        }
+                        _ => return CommandOutput::usage("split", "invalid `-b`"),
+                    }
+                }
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return CommandOutput::usage("split", format!("invalid option -- '{other}'"));
+                }
+                other => operands.push(other.to_owned()),
+            }
+            index += 1;
+        }
+        let data = match ctx
+            .read_arg("split", operands.first().map(String::as_str))
+            .await
+        {
+            Ok(data) => data,
+            Err(output) => return output,
+        };
+        let prefix = operands.get(1).cloned().unwrap_or_else(|| "x".to_owned());
+        let mut chunks: Vec<Vec<u8>> = match (bytes_per_file, lines_per_file) {
+            (Some(size), _) => data.chunks(size).map(<[u8]>::to_vec).collect(),
+            (None, Some(count)) => {
+                let lines = split_lines(&data);
+                let mut chunks = Vec::new();
+                let mut start = 0usize;
+                while start < lines.len() {
+                    let end = (start + count).min(lines.len());
+                    let mut chunk = Vec::new();
+                    for line in &lines[start..end] {
+                        chunk.extend_from_slice(line);
+                        chunk.push(b'\n');
+                    }
+                    chunks.push(chunk);
+                    start = end;
+                }
+                chunks
+            }
+            (None, None) => vec![data.clone()],
+        };
+        if chunks.is_empty() {
+            // 空输入也要产出一个空分片，与 GNU split 一致。
+            chunks.push(Vec::new());
+        }
+        let mut index = 0usize;
+        for chunk in &chunks {
+            let suffix = split_suffix(index);
+            let target = match ctx.resolve(&format!("{prefix}{suffix}")) {
+                Ok(path) => path,
+                Err(error) => {
+                    return CommandOutput::failure(1, format!("split: {prefix}: {error}\n"));
+                }
+            };
+            if let Err(error) = ctx.workspace.write(&target, chunk).await {
+                return CommandOutput::path_error("split", &target, &error);
+            }
+            index += 1;
+        }
+        CommandOutput::empty()
+    }
+}
+
+fn split_suffix(mut index: usize) -> String {
+    let mut suffix = String::with_capacity(2);
+    for _ in 0..2 {
+        suffix.push(char::from(b'a' + (index % 26) as u8));
+        index /= 26;
+    }
+    suffix.chars().rev().collect()
+}
+
+/// `shuf [-n N] [file]`
+pub struct Shuf;
+
+#[async_trait]
+impl Command for Shuf {
+    fn name(&self) -> &'static str {
+        "shuf"
+    }
+
+    fn usage(&self) -> &'static str {
+        "shuf [-n N] [file]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        let mut count: Option<usize> = None;
+        let mut files = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "-n" => {
+                    index += 1;
+                    match args.get(index).and_then(|value| value.parse().ok()) {
+                        Some(value) => count = Some(value),
+                        None => return CommandOutput::usage("shuf", "invalid `-n`"),
+                    }
+                }
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return CommandOutput::usage("shuf", format!("invalid option -- '{other}'"));
+                }
+                other => files.push(other.to_owned()),
+            }
+            index += 1;
+        }
+        let data = match ctx
+            .read_arg("shuf", files.first().map(String::as_str))
+            .await
+        {
+            Ok(data) => data,
+            Err(output) => return output,
+        };
+        let mut lines: Vec<String> = split_lines(&data)
+            .into_iter()
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        // 无 rand 依赖：用时间做种子的 xorshift，够用且可复现性不重要。
+        let mut state = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15)
+            | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for i in (1..lines.len()).rev() {
+            let j = (next() % (i as u64 + 1)) as usize;
+            lines.swap(i, j);
+        }
+        if let Some(count) = count {
+            lines.truncate(count);
+        }
+        let mut out = String::new();
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `factor N...`
+pub struct Factor;
+
+#[async_trait]
+impl Command for Factor {
+    fn name(&self) -> &'static str {
+        "factor"
+    }
+
+    fn usage(&self) -> &'static str {
+        "factor N..."
+    }
+
+    async fn run(&self, _ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        if args.is_empty() {
+            return CommandOutput::usage("factor", "missing operand");
+        }
+        let mut out = String::new();
+        for arg in args {
+            let Some(value) = parse_uint(arg) else {
+                return CommandOutput::failure(
+                    1,
+                    format!("factor: '{arg}' is not a valid number\n"),
+                );
+            };
+            out.push_str(&format!("{value}:"));
+            let mut rest = value;
+            let mut divisor = 2u64;
+            while divisor.saturating_mul(divisor) <= rest {
+                while rest % divisor == 0 {
+                    out.push_str(&format!(" {divisor}"));
+                    rest /= divisor;
+                }
+                divisor += if divisor == 2 { 1 } else { 2 };
+            }
+            if rest > 1 {
+                out.push_str(&format!(" {rest}"));
+            }
+            out.push('\n');
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `base64 [-d] [-w N] [file]`
+pub struct Base64;
+
+#[async_trait]
+impl Command for Base64 {
+    fn name(&self) -> &'static str {
+        "base64"
+    }
+
+    fn usage(&self) -> &'static str {
+        "base64 [-d] [-w N] [file]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        use base64::Engine as _;
+
+        let mut decode = false;
+        let mut wrap = 76usize;
+        let mut files = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "-d" | "-D" => decode = true,
+                "-w" => {
+                    index += 1;
+                    match args.get(index).and_then(|value| value.parse().ok()) {
+                        Some(value) => wrap = value,
+                        None => return CommandOutput::usage("base64", "invalid `-w`"),
+                    }
+                }
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return CommandOutput::usage("base64", format!("invalid option -- '{other}'"));
+                }
+                other => files.push(other.to_owned()),
+            }
+            index += 1;
+        }
+        let data = match ctx
+            .read_arg("base64", files.first().map(String::as_str))
+            .await
+        {
+            Ok(data) => data,
+            Err(output) => return output,
+        };
+        let engine = base64::engine::general_purpose::STANDARD;
+        if decode {
+            let text: String = String::from_utf8_lossy(&data)
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect();
+            return match engine.decode(text.as_bytes()) {
+                Ok(decoded) => CommandOutput::success(decoded),
+                Err(error) => {
+                    CommandOutput::failure(1, format!("base64: invalid input: {error}\n"))
+                }
+            };
+        }
+        let encoded = engine.encode(&data);
+        let mut out = String::new();
+        if wrap == 0 {
+            out.push_str(&encoded);
+            out.push('\n');
+        } else {
+            let chars: Vec<char> = encoded.chars().collect();
+            for chunk in chars.chunks(wrap) {
+                out.extend(chunk.iter());
+                out.push('\n');
+            }
+        }
+        CommandOutput::success(out)
+    }
+}
+
+/// `sha256sum [file...]`
+pub struct Sha256Sum;
+
+#[async_trait]
+impl Command for Sha256Sum {
+    fn name(&self) -> &'static str {
+        "sha256sum"
+    }
+
+    fn usage(&self) -> &'static str {
+        "sha256sum [file...]"
+    }
+
+    async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
+        use sha2::{Digest, Sha256};
+
+        let files = if args.is_empty() {
+            vec![None]
+        } else {
+            args.iter().map(|arg| Some(arg.as_str())).collect()
+        };
+        let mut out = String::new();
+        for file in files {
+            let data = match ctx.read_arg("sha256sum", file).await {
+                Ok(data) => data,
+                Err(output) => return output,
+            };
+            let digest = Sha256::digest(&data);
+            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            match file {
+                Some(name) => out.push_str(&format!("{hex}  {name}\n")),
+                None => out.push_str(&format!("{hex}  -\n")),
             }
         }
         CommandOutput::success(out)

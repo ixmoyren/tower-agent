@@ -11,9 +11,12 @@
 //! 1. **只有一份命令实现**：本 crate 是沙箱可见命令的唯一来源。不要再引入第二份
 //!    coreutils（例如内嵌 uutils 组件当命令层）——那会立刻产生两套 `cp`/`rm`/`sed`
 //!    语义。`wasm/coreutils-wasm` 只保留为 WASI VFS 的端到端测试夹具，不参与分发。
-//! 2. **只依赖 `tower-agent-vfs`**：本 crate 不认识 agent 栈（runtime / plugin / provider），
+//! 2. **命令集是可增补的子集**：目前 48 个，覆盖 agent 脚本里真正用到的部分（文本、检索、
+//!    路径、校验和、编码、算术）。缺命令就按「一个 `impl Command` + `commands/mod.rs` 一行
+//!    注册」补，不要为了某个边界语义去引入第二套实现。
+//! 3. **只依赖 `tower-agent-vfs`**：本 crate 不认识 agent 栈（runtime / plugin / provider），
 //!    所以 `tower-agent-sandbox`（它依赖本 crate 分发 `exec`）不会被迫拖进 agent 依赖。
-//! 3. **呈现层分化是有意的**：`grep` / `find` / `ls` / 读文件在命令面和工具面各有一份适配器，
+//! 4. **呈现层分化是有意的**：`grep` / `find` / `ls` / 读文件在命令面和工具面各有一份适配器，
 //!    因为两个输出契约不同（argv→stdout vs JSON→结构化结果 + 截断）。要统一的是它们
 //!    调用的 `Workspace` 语义，不是把两个适配器塞进一个函数。
 

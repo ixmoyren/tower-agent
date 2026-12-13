@@ -86,6 +86,7 @@ struct GrepOptions {
     files_with_matches: bool,
     recursive: bool,
     no_ignore: bool,
+    only_matching: bool,
 }
 
 /// `grep [-i] [-n] [-v] [-c] [-l] [-r] PATTERN [PATH...]`
@@ -98,7 +99,7 @@ impl Command for Grep {
     }
 
     fn usage(&self) -> &'static str {
-        "grep [-i] [-n] [-v] [-c] [-l] [-r] [--no-ignore] PATTERN [PATH...]"
+        "grep [-i] [-n] [-v] [-c] [-l] [-o] [-r] [--no-ignore] PATTERN [PATH...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
@@ -114,6 +115,7 @@ impl Command for Grep {
                 "-l" => options.files_with_matches = true,
                 "-r" | "-R" => options.recursive = true,
                 "--no-ignore" => options.no_ignore = true,
+                "-o" => options.only_matching = true,
                 "-E" | "-F" => {}
                 other if other.starts_with('-') && other.len() > 1 => {
                     return CommandOutput::usage("grep", format!("invalid option -- '{other}'"));
@@ -151,6 +153,19 @@ impl Command for Grep {
                 hits += 1;
                 matched_any = true;
                 if options.count || options.files_with_matches {
+                    continue;
+                }
+                if options.only_matching {
+                    for matched in regex.find_iter(&text) {
+                        if multiple {
+                            file_out.extend_from_slice(format!("{name}:").as_bytes());
+                        }
+                        if options.line_number {
+                            file_out.extend_from_slice(format!("{}:", index + 1).as_bytes());
+                        }
+                        file_out.extend_from_slice(matched.as_str().as_bytes());
+                        file_out.push(b'\n');
+                    }
                     continue;
                 }
                 if multiple {
@@ -336,17 +351,19 @@ impl Command for Sed {
     }
 
     fn usage(&self) -> &'static str {
-        "sed [-n] 's/REGEX/REPLACEMENT/[g]' [file...]"
+        "sed [-n] [-i] 's/REGEX/REPLACEMENT/[g]' [file...]"
     }
 
     async fn run(&self, ctx: &CommandContext, args: &[String]) -> CommandOutput {
         let mut quiet = false;
+        let mut in_place = false;
         let mut script: Option<String> = None;
         let mut files = Vec::new();
         let mut index = 0;
         while index < args.len() {
             match args[index].as_str() {
                 "-n" => quiet = true,
+                "-i" => in_place = true,
                 "-e" => {
                     index += 1;
                     match args.get(index) {
@@ -371,6 +388,32 @@ impl Command for Sed {
             Ok(substitution) => substitution,
             Err(message) => return CommandOutput::failure(2, format!("sed: {message}\n")),
         };
+        if in_place {
+            if files.is_empty() {
+                return CommandOutput::usage("sed", "`-i` requires file operands");
+            }
+            for file in &files {
+                let path = match ctx.resolve(file) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        return CommandOutput::failure(1, format!("sed: {file}: {error}\n"));
+                    }
+                };
+                let data = match ctx.workspace.read(&path).await {
+                    Ok(data) => data,
+                    Err(error) => return CommandOutput::path_error("sed", &path, &error),
+                };
+                let mut updated = String::new();
+                for line in split_lines(&data) {
+                    updated.push_str(&substitution.apply(&String::from_utf8_lossy(line)));
+                    updated.push('\n');
+                }
+                if let Err(error) = ctx.workspace.write(&path, updated.as_bytes()).await {
+                    return CommandOutput::path_error("sed", &path, &error);
+                }
+            }
+            return CommandOutput::empty();
+        }
         let inputs = match collect_inputs(ctx, "sed", &files, false, false).await {
             Ok(inputs) => inputs,
             Err(output) => return output,
