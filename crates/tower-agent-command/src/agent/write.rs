@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::vfs::{Workspace, WriteOptions};
+use tower_agent_vfs::{Workspace, WriteOptions};
 
 use super::{
     layer::ToolNotFound,
@@ -173,14 +173,9 @@ pub fn create_write_tool_with_workspace(workspace: Workspace) -> tower_agent_run
 /// 让 `edit` 与 `write` 串行化到同一文件上，避免 read-modify-write 丢更新。
 pub fn create_write_tool_with_queue(
     workspace: Workspace,
-    queue: crate::FileMutationQueue,
+    queue: crate::agent::FileMutationQueue,
 ) -> tower_agent_runtime::AgentTool {
-    let tool = WriteTool::with_options(
-        workspace,
-        WriteToolOptions {
-            queue: Some(queue),
-        },
-    );
+    let tool = WriteTool::with_options(workspace, WriteToolOptions { queue: Some(queue) });
     tower_agent_runtime::AgentTool::new(WriteTool::NAME, tool.layer(ToolNotFound))
         .label(WriteTool::NAME)
         .description(WriteTool::DESCRIPTION)

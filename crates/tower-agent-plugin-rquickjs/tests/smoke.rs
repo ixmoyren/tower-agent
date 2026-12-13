@@ -11,7 +11,7 @@ use tower::ServiceExt;
 use tower_agent_core::{AgentToolResult, ToolCallRequest, UiState};
 use tower_agent_plugin_host::Host;
 use tower_agent_plugin_rquickjs::{
-    COMMANDS, CodemodeError, CodemodeHost, CodemodeOptions, CodemodeTool, Mount, TOOL_NAME,
+    CodemodeError, CodemodeHost, CodemodeOptions, CodemodeTool, Mount, TOOL_NAME, commands,
     tool_parameters,
 };
 use tower_agent_plugin_sdk::PluginRegistry;
@@ -136,9 +136,9 @@ fn unknown_command_reports_failure() {
             )
             .expect("run");
         let value = out.value.unwrap_or_default();
-        // wasi:cli/run 只区分成功与失败，未知命令因此表现为退出码 1。
-        assert!(value.contains(r#""code":1"#), "got {value}");
-        assert!(value.contains("unknown utility"), "got {value}");
+        // 命令在宿主侧分发（`tower-agent-command`），未知命令按 shell 约定是 127。
+        assert!(value.contains(r#""code":127"#), "got {value}");
+        assert!(value.contains("command not found"), "got {value}");
     });
 }
 
@@ -416,35 +416,19 @@ fn fs_facade_covers_mkdir_exists_and_rm() {
 }
 
 #[test]
-fn command_list_matches_the_wrapper() {
-    // JS 侧的函数是**宿主**按 `COMMANDS` 生成的，而真正的分发在 `wasm/coreutils-wasm`；
-    // 两边漂移会让模型调到一个不存在的命令，所以这里直接对着源码比一次。
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../wasm/coreutils-wasm/src/main.rs"
-    ))
-    .expect("wrapper source");
-    let mut from_wrapper = Vec::new();
-    for line in source.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix('"') else {
-            continue;
-        };
-        let Some((name, tail)) = rest.split_once("\" => ") else {
-            continue;
-        };
-        if tail.starts_with("uu_") {
-            from_wrapper.push(name.to_owned());
-        }
-    }
+fn command_list_matches_the_tools_registry() {
+    // JS 侧的函数是**宿主**按 `commands()` 生成的，分发出 host import 落到
+    // `tower-agent-command` 的注册表上；两边漂移会让模型调到一个不存在的命令。
+    let names = commands();
+    let registry = tower_agent_sandbox::tools::coreutils();
     assert_eq!(
-        from_wrapper.len(),
-        COMMANDS.len(),
-        "宿主 COMMANDS 与 wrapper 登记表条数不一致"
+        names,
+        registry.names().as_slice(),
+        "宿主命令表与工具注册表不一致"
     );
-    for name in &from_wrapper {
-        assert!(COMMANDS.contains(&name.as_str()), "宿主 COMMANDS 缺 {name}");
-    }
+    assert!(!names.is_empty());
+    assert!(names.contains(&"cat"));
+    assert!(names.contains(&"grep"));
 }
 
 #[test]

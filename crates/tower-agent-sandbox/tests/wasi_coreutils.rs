@@ -8,7 +8,7 @@ use tower_agent_vfs::{VfsPath, Workspace};
 use tower_agent_sandbox::wasi::{CommandResult, VfsCommandSandbox, VfsSandboxOptions};
 
 const COREUTILS: &[u8] =
-    include_bytes!("../../tower-agent-plugin-rquickjs/assets/coreutils.wasm");
+    include_bytes!("assets/coreutils.wasm");
 
 fn sandbox() -> VfsCommandSandbox {
     VfsCommandSandbox::new(

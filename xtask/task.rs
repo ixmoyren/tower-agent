@@ -30,8 +30,8 @@ pub enum WasmTarget {
     // 产物：tower-agent-plugin-rquickjs/assets/rquickjs.wasm
     #[value(help = "rquickjs-sandbox -> tower-agent-plugin-rquickjs/assets/rquickjs.wasm")]
     Rquickjs,
-    // 产物：tower-agent-plugin-rquickjs/assets/coreutils.wasm
-    #[value(help = "coreutils-wasm -> tower-agent-plugin-rquickjs/assets/coreutils.wasm")]
+    // 产物（仅 WASI VFS 端到端测试用）：tower-agent-sandbox/tests/assets/coreutils.wasm
+    #[value(help = "coreutils-wasm -> tower-agent-sandbox/tests/assets/coreutils.wasm")]
     Coreutils,
 }
 
@@ -72,7 +72,7 @@ impl WasmTarget {
         match self {
             WasmTarget::Monty => "crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm",
             WasmTarget::Rquickjs => "crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm",
-            WasmTarget::Coreutils => "crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm",
+            WasmTarget::Coreutils => "crates/tower-agent-sandbox/tests/assets/coreutils.wasm",
             WasmTarget::All => {
                 unreachable!("`all` is only a CLI value and never builds a single target")
             }

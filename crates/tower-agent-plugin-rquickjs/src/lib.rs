@@ -1,12 +1,13 @@
 //! `tower-agent-plugin-rquickjs` — SDK `codemode` 与 `jit` 的 JavaScript 解释器实现。
 //!
 //! 驱动 `wasm/rquickjs-sandbox` 那份 JS 沙箱组件，并实现它的命令层
-//! （`tower-agent:codemode/host.exec` → 起 `wasm/coreutils-wasm` 那份 multicall 组件）。
+//! （`tower-agent:codemode/host.exec` → `tower-agent-command` 在宿主侧、`Workspace` 之上执行）。
 //!
 //! 分工：
 //! - **JS 在 guest**（rquickjs 编到 `wasm32-wasip2`），脚本的内存/栈/时间上限在组件内强制；
-//! - **命令在宿主**：本 crate 实现 `exec`，把每个命令跑成一份新的 coreutils 组件实例
-//!   （内存 stdio，会话根映射成 guest 的 `/`）；
+//! - **命令在宿主**：本 crate 实现 `exec`，把每个命令交给
+//!   [`tower_agent_sandbox::tools::ToolHost`]（`tower-agent-command` 的 `Workspace` 实现）；
+//!   没有 guest 侧命令组件，所以也没有「编译 7.4 MB + 每次新建 Store」；
 //! - 引擎、WASI、内存上限、JIT 缓存复用
 //!   [`tower_agent_sandbox::wasm`].
 //!
@@ -55,10 +56,10 @@ use self::component::tower_agent::codemode::host::{
     ExecOpts, ExecResult, HookRegistration, ToolDescriptor as WireToolDescriptor,
     ToolRegistration as WireToolRegistration,
 };
-/// 把 coreutils 命令层包装成两个引擎共用的 `CapabilitySurface`。
+/// 把工具宿主包装成两个引擎共用的 `CapabilitySurface`。
 pub use capability::ExecCapabilitySurface;
 /// 命令层后端（宿主实现的那一半）。
-pub use exec::ExecService;
+pub use exec::{ExecService, workspace_with_mounts};
 /// codemode 的静态插件形态（名字与能力受保护）。
 pub use plugin::{CodemodePlugin, PLUGIN_NAME};
 pub use runtime::RquickjsRuntime;
@@ -68,12 +69,6 @@ pub use tool::{CodemodeTool, TOOL_NAME, tool, tool_description, tool_parameters}
 /// 内嵌的 JS 沙箱组件（`wasm/rquickjs-sandbox`，由 `cargo xtask build-wasm rquickjs` 生成）。
 pub const EMBEDDED_SANDBOX: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/rquickjs.wasm"));
-
-/// 内嵌的命令层组件（`wasm/coreutils-wasm`，由 `cargo xtask build-wasm coreutils` 生成）。
-pub const EMBEDDED_COREUTILS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/coreutils.wasm"
-));
 
 /// `bindgen!` 生成的组件绑定（生成的项没有 doc，这里统一放行）。
 #[allow(missing_docs)]
@@ -92,76 +87,15 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 30_000;
 /// 单条命令的默认超时（见 §7.1）。命令超时由 wasmtime 的 epoch 中断实现。
 pub const DEFAULT_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// 命令层可用的命令名，按 `wasm/coreutils-wasm` 里的 multicall 登记表排列。
+/// 命令层可用的命令名（来自 `tower-agent-command` 的注册表）。
 ///
-/// 这份列表会随 `run-opts` 传给 guest，由它生成 JS 侧的 `cat()` / `Cmd.prototype.cat`——
-/// 所以**两端必须对齐**；`tests/smoke.rs` 里有一个「拿 wrapper 源码比对」的漂移测试守着。
-pub const COMMANDS: &[&str] = &[
-    // 文本
-    "cat",
-    "head",
-    "tail",
-    "tac",
-    "nl",
-    "fold",
-    "expand",
-    "unexpand",
-    "od",
-    "cut",
-    "tr",
-    "uniq",
-    "comm",
-    "join",
-    "paste",
-    "split",
-    "shuf",
-    "tsort",
-    "sort",
-    "wc",
-    "seq",
-    // 文件 / 路径
-    "ls",
-    "cp",
-    "mv",
-    "rm",
-    "mkdir",
-    "touch",
-    "mktemp",
-    "dirname",
-    "basename",
-    "realpath",
-    "readlink",
-    "ln",
-    "link",
-    "unlink",
-    "truncate",
-    // 杂项
-    "true",
-    "false",
-    "echo",
-    "printf",
-    "test",
-    "expr",
-    "date",
-    "sleep",
-    "tee",
-    "yes",
-    "pwd",
-    "numfmt",
-    "factor",
-    "printenv",
-    // 校验 / 编码
-    "md5sum",
-    "sha1sum",
-    "sha256sum",
-    "sha512sum",
-    "b2sum",
-    "cksum",
-    "sum",
-    "base64",
-    "base32",
-    "basenc",
-];
+/// 这份列表会随 `run-opts` 传给 guest，由它生成 JS 侧的 `cat()` / `Cmd.prototype.cat`；
+/// guest **不再内嵌命令组件**，`exec` 回到宿主后由 `tower-agent-command` 在 `Workspace`
+/// 上直接执行。两端一致性由 `tower-agent-command` 自己的注册表测试守着。
+#[must_use]
+pub fn commands() -> &'static [&'static str] {
+    tower_agent_sandbox::tools::builtin_names()
+}
 
 /// codemode 的构造选项。
 #[derive(Debug, Clone)]
@@ -172,8 +106,6 @@ pub struct CodemodeOptions {
     pub mounts: Vec<Mount>,
     /// JS 沙箱组件字节（默认取内嵌的 [`EMBEDDED_SANDBOX`]）。
     pub sandbox_wasm: Cow<'static, [u8]>,
-    /// 命令层组件字节（默认取内嵌的 [`EMBEDDED_COREUTILS`]）。
-    pub coreutils_wasm: Cow<'static, [u8]>,
     /// wasmtime 侧选项（内存上限、JIT 缓存目录）。
     pub sandbox: SandboxOptions,
     /// 单条命令的默认墙钟上限（`exec` 的 `timeoutMs` 可按次覆盖）。
@@ -181,14 +113,10 @@ pub struct CodemodeOptions {
 }
 
 impl CodemodeOptions {
-    /// 用内嵌的两个组件构造（正式路径）。
+    /// 用内嵌的 JS 沙箱组件构造（正式路径）。
     #[must_use]
     pub fn embedded(session_root: impl Into<PathBuf>) -> Self {
-        Self::with_artifacts(
-            session_root,
-            Cow::Borrowed(EMBEDDED_SANDBOX),
-            Cow::Borrowed(EMBEDDED_COREUTILS),
-        )
+        Self::with_artifacts(session_root, Cow::Borrowed(EMBEDDED_SANDBOX))
     }
 
     /// 用指定的组件字节构造（测试造特殊产物、或将来想换成外部文件时用）。
@@ -196,13 +124,11 @@ impl CodemodeOptions {
     pub fn with_artifacts(
         session_root: impl Into<PathBuf>,
         sandbox_wasm: Cow<'static, [u8]>,
-        coreutils_wasm: Cow<'static, [u8]>,
     ) -> Self {
         Self {
             session_root: session_root.into(),
             mounts: Vec::new(),
             sandbox_wasm,
-            coreutils_wasm,
             sandbox: guest_sandbox_options(),
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
         }
@@ -217,7 +143,7 @@ impl CodemodeOptions {
 
     /// 指定 wasmtime 的 JIT 缓存目录（默认 `~/.cache/tower-agent/wasmtime`）。
     ///
-    /// **缓存不可写时会静默退回「每次重新编译」**（coreutils 7.4 MB，实测冷启动 ~10 s），
+    /// **缓存不可写时会静默退回「每次重新编译」**（JS 沙箱组件体积不小，冷启动可达数秒），
     /// 所以沙箱 / CI 里要么在这里指一个可写目录，要么设 `XDG_CACHE_HOME`（见 docs §9.2）。
     #[must_use]
     pub fn with_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
@@ -275,11 +201,9 @@ impl CodemodeHost {
         permissions: ScriptPermissions,
     ) -> Result<Arc<Self>, CodemodeError> {
         let exec = Arc::new(ExecService::new(
-            &options.coreutils_wasm,
             &options.session_root,
             &options.mounts,
             options.command_timeout,
-            &options.sandbox,
         )?);
         // JS guest 自己的 std::fs 也走同一套工作区 VFS，而不是宿主 preopen。
         let mut sandbox_options = options.sandbox.clone();
@@ -592,7 +516,7 @@ impl CodemodeHost {
                 cwd: None,
                 timeout_ms: Some(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)),
                 fs: self.backend.permissions.fs,
-                utils: COMMANDS.iter().map(|name| (*name).to_owned()).collect(),
+                utils: commands().iter().map(|name| (*name).to_owned()).collect(),
             };
             // 三层：超时 → wasm 级失败（trap 之类）→ 脚本自己返回的 `Err(message)`。
             let budget = std::time::Duration::from_millis(u64::from(

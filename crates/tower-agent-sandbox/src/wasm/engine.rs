@@ -48,6 +48,8 @@ pub struct SandboxOptions {
     /// 可选的工作区 VFS；`Some` 时 `wasi:filesystem` 由 [`crate::wasi`] 提供。
     #[cfg(feature = "wasi")]
     pub vfs: Option<tower_agent_vfs::Workspace>,
+    /// 可选的工具宿主；解释器插件的 `exec` 宿主函数从这里分发命令。
+    pub tools: Option<crate::tools::ToolHost>,
 }
 
 impl Default for SandboxOptions {
@@ -60,6 +62,7 @@ impl Default for SandboxOptions {
             cache_dir: None,
             #[cfg(feature = "wasi")]
             vfs: None,
+            tools: None,
         }
     }
 }
@@ -100,6 +103,8 @@ pub struct SandboxEngine {
     /// 需要注入每个实例的工作区 VFS。
     #[cfg(feature = "wasi")]
     vfs: Option<tower_agent_vfs::Workspace>,
+    /// 需要注入每个实例的工具宿主。
+    tools: Option<crate::tools::ToolHost>,
 }
 
 impl SandboxEngine {
@@ -157,6 +162,7 @@ impl SandboxEngine {
             epoch_ticker,
             #[cfg(feature = "wasi")]
             vfs,
+            tools: options.tools,
         })
     }
 
@@ -212,6 +218,7 @@ impl SandboxEngine {
         let state = HostState::with_ctx(self.memory_limit, ctx);
 
         let mut store = Store::new(&self.engine, state);
+        store.data_mut().tools = self.tools.clone();
         store.limiter(|state| &mut state.limits);
         self.arm_deadline(&mut store, None);
         store

@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::vfs::{VfsKind, Workspace};
+use tower_agent_vfs::{VfsKind, Workspace};
 
 use super::{
     layer::ToolNotFound,
@@ -150,7 +150,8 @@ impl FindTool {
                 Ok(entries) => entries,
                 Err(error) => return error_result(format!("Cannot search directory: {error}")),
             };
-            let ignores = crate::gitignore::VfsIgnores::load(&self.workspace, &search_path).await;
+            let ignores =
+                crate::agent::gitignore::VfsIgnores::load(&self.workspace, &search_path).await;
             for entry in entries {
                 if cancelled(signal) {
                     return error_result("Operation aborted");

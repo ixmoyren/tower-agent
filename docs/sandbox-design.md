@@ -20,7 +20,7 @@
 依赖方向：
 
 ```
-tower-agent-plugin-tools / monty / rquickjs / shell / cli
+tower-agent-command / monty / rquickjs / shell / cli
                 │
                 ▼
         tower-agent-vfs                         tower-agent-sandbox

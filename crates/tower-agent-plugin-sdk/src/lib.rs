@@ -28,9 +28,10 @@ pub mod provider;
 #[cfg(feature = "storage")]
 pub mod storage;
 pub mod tool;
-pub mod truncate;
 #[cfg(feature = "vfs")]
 pub mod vfs;
+/// 工具输出截断规则（实现在 `tower-agent-command`，两套工具面共用）。
+pub use tower_agent_command::truncate;
 #[cfg(feature = "wasmtime")]
 pub use tower_agent_sandbox::wasm as wasmtime;
 

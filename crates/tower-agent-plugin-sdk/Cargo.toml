@@ -20,6 +20,7 @@ stabby = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
+tower-agent-command = { workspace = true }
 tower-agent-core = { workspace = true, optional = true }
 tower-agent-plugin = { workspace = true }
 tower-agent-provider = { workspace = true, optional = true }

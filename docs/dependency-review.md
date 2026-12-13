@@ -27,7 +27,7 @@ L3   plugin                    │
        │                       │
 L4   plugin-sdk ◀──────────────┘   (可选 sandbox/vfs/storage/core/provider)
        │
-L5   plugin-host   plugin-tools   plugin-providers   plugin-ui
+L5   plugin-host   command   plugin-providers   plugin-ui
      plugin-mcp    plugin-turso
        │
 L6   plugin-shell  plugin-monty  plugin-rquickjs   tui
@@ -51,16 +51,16 @@ L8   tower-agent-cli
 | `tower-agent-plugin` | runtime |
 | `tower-agent-plugin-sdk` | plugin, runtime；可选 core/provider/sandbox/storage/vfs |
 | `tower-agent-plugin-host` | core, plugin(dynamic), sdk(jit/vfs), provider, runtime |
-| `tower-agent-plugin-tools` | sdk(vfs), provider, runtime |
+| `tower-agent-command` | vfs, plugin, provider, runtime |
 | `tower-agent-plugin-providers` | sdk(provider), provider |
 | `tower-agent-plugin-ui` | core, sdk, provider, runtime |
 | `tower-agent-plugin-mcp` | sdk(storage), provider, runtime |
 | `tower-agent-plugin-turso` | sdk(storage/vfs) |
-| `tower-agent-plugin-shell` | sdk(dynamic/vfs), plugin-tools, provider, runtime |
+| `tower-agent-plugin-shell` | sdk(dynamic/vfs), provider, runtime |
 | `tower-agent-plugin-monty` | core, plugin-host, sdk(jit/vfs), provider, runtime, sandbox |
 | `tower-agent-plugin-rquickjs` | core, plugin-host, sdk(jit/vfs), provider, sandbox |
 | `tower-agent-tui` | plugin-ui |
-| `tower-agent` | core, plugin, plugin-host, plugin-providers, sdk(provider), plugin-tools, provider, runtime, sandbox, vfs；可选 mcp/monty/rquickjs/turso/ui/protocol |
+| `tower-agent` | core, plugin, plugin-host, plugin-providers, sdk(provider), command, provider, runtime, sandbox, vfs；可选 mcp/monty/rquickjs/turso/ui/protocol |
 | `tower-agent-cli` | tower-agent + core, plugin, plugin-host, sdk, plugin-turso, plugin-ui, provider, runtime, tui, vfs；可选 monty/rquickjs |
 
 ## 4. 扇入（被多少 crate 直接依赖）
@@ -135,7 +135,7 @@ SDK 已经是非可选依赖，空 feature 容易误导为“可选能力”。�
 
 建议 CLI 只依赖 `tower-agent` + `tower-agent-tui` + `tower-agent-protocol`，其余通过 facade re-export 或 facade features 使用。
 
-### F4（中）`plugin-shell` 仅为 `truncate` 依赖 `plugin-tools`
+### F4（已修复）`truncate` 下沉，`plugin-shell` 不再依赖工具插件
 
 shell 使用 `tower_agent_plugin_tools::truncate` 做输出截断。这让“shell 插件”依赖“内置工具插件”，层次倒置。
 
@@ -169,7 +169,7 @@ shell 使用 `tower_agent_plugin_tools::truncate` 做输出截断。这让“she
 **P2**
 
 4. CLI 去掉与 facade 重复的直接依赖；
-5. 把 `truncate` 从 plugin-tools 下沉到 SDK，解除 shell → tools；
+5. 把 `truncate` 下沉到 `tower-agent-command` 并由 SDK 再导出，解除 shell → 工具插件；
 6. 删除 monty 的重复 dev 依赖。
 
 **P3**
@@ -193,7 +193,7 @@ cargo tree -p tower-agent-cli --edges normal
 - P1.2：删除 facade 空 `plugin-sdk` feature；SDK 通过 `storage-turso` / `codemode` / `jit` 条件再导出；
 - P1.3：README 增加 `default-features = false` 说明（见“库嵌入”段落）；
 - P2.4：CLI 只直接依赖 `tower-agent`、`tower-agent-tui`、测试用 providers；`storage-turso`/`ui`/`dynamic` 通过 facade feature 转发；
-- P2.5：`truncate` 下沉到 `tower-agent-plugin-sdk`，shell 不再依赖 plugin-tools；
+- P2.5：`truncate` 下沉到 `tower-agent-command`（SDK 再导出），shell 不再依赖工具插件；
 - P2.6：删除 monty 重复 dev 依赖；
 - P3.9：新增 `scripts/check-deps.py` 与 CI 依赖方向检查。
 

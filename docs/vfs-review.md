@@ -37,7 +37,7 @@
 | crate | 依赖 vfs | 采用方式 | 程度 | 缺口 |
 |---|---|---|---|---|
 | `tower-agent-vfs` | 本体 | 定义 `Workspace`/`MountTable`/`MountFs`/`ExecutionRoot`/materializer | ● | 见第 4 节 |
-| `tower-agent-plugin-tools` | 是 | `read/write/edit/ls` 全部走 `Workspace`；`write` 用 `atomic` + `write_with`，`edit` 用 `Workspace::modify`（CAS），`create_parent` 走 VFS | ● | `find`/`grep` 在“无额外挂载”时用 `host_path()` 走 `ignore` 遍历，绕过审计/配额（只读，风险低）；`read` 整文件读取，未用 `read_range` |
+| `tower-agent-command`（原 plugin-tools） | 是 | `read/write/edit/ls` 全部走 `Workspace`；`write` 用 `atomic` + `write_with`，`edit` 用 `Workspace::modify`（CAS），`create_parent` 走 VFS | ● | `find`/`grep` 在“无额外挂载”时用 `host_path()` 走 `ignore` 遍历，绕过审计/配额（只读，风险低）；`read` 整文件读取，未用 `read_range` |
 | `tower-agent-plugin-monty` | 是 | 通过 `ExecutionRoot` 拿 `/work`；本地单根 → `Direct`，其余 → `Materialized`；`mount_workspace_or_materialize` + `flush_materialized_workspace` | ◐ | `fs.rs` 直接 `std::fs`，路径只做词法包含（`root.join` + `starts_with`），符号链接可逃逸；只读工作区物化后仍可写（写后丢弃） |
 | `tower-agent-plugin-rquickjs`（codemode） | 否 | 把执行根（可含 FUSE 挂载点）**只读**挂进 wasm `/work`；挂载来自 `codemode::Mount` | ◐ | 执行根可见 VFS 挂载视图；但 codemode 的额外挂载仍是独立配置，配额/审计不可见 |
 | `tower-agent-plugin-shell` | 否（经宿主函数） | brush shell；每次调用前通过宿主函数 `workspace_root` 把 cwd 切到执行根 | ◐ | 执行根是 FUSE 挂载点时，写入经 `MountFs` → `Workspace`，配额/审计/只读全部生效；回退到 `Direct`（宿主目录）时绕过 VFS（见第 4 节） |
@@ -131,7 +131,7 @@ cargo test -p tower-agent-vfs --features mount-unix      # lib 26 + 7 套集成
 cargo test -p tower-agent-vfs --features mount-unix --test fuse_runtime -- --ignored
 cargo test -p tower-agent-vfs --features mount-unix --test mount_quota -- --ignored
 cargo test --workspace --no-fail-fast
-cargo clippy -p tower-agent-vfs -p tower-agent-plugin-tools --all-targets --features tower-agent-vfs/mount-unix
+cargo clippy -p tower-agent-vfs -p tower-agent-command --all-targets --features tower-agent-vfs/mount-unix
 ```
 
 结果：全部通过；`mount | grep tower-agent-vfs` 无残留；clippy 零警告。

@@ -1,7 +1,7 @@
 # tower-agent-plugin-shell
 
 `shell` 工具现在作为独立动态插件（`cdylib`）发布，不再编译进
-`tower-agent-plugin-tools`。插件内部使用 bashkit（Rust bash 解释器），文件系统
+`tower-agent-command`。插件内部使用 bashkit（Rust bash 解释器），文件系统
 通过 `tower-agent-sandbox::WorkspaceFs` 走工作区 VFS；变量/函数/别名等 shell
 状态跨命令保留，`cd` 只影响当前命令。
 

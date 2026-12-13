@@ -11,7 +11,7 @@ use std::{
 };
 
 use tokio::sync::Mutex as AsyncMutex;
-use tower_agent_plugin_sdk::vfs::VfsPath;
+use tower_agent_vfs::VfsPath;
 
 /// 按文件串行化的修改队列。
 #[derive(Clone, Default)]
@@ -87,7 +87,7 @@ mod tests {
     };
 
     use super::FileMutationQueue;
-    use tower_agent_plugin_sdk::vfs::VfsPath;
+    use tower_agent_vfs::VfsPath;
 
     #[tokio::test]
     async fn same_path_is_serialized() {

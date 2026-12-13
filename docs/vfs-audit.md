@@ -1,6 +1,6 @@
 # tower-agent-vfs 审计与整改计划
 
-状态：**P0 全部完成，P1 全部完成，P2 部分完成（materializer 已落地；FUSE/WinFsp 适配器已于 2026-11 移除，下文挂载内容仅作历史记录）**。本文记录对 `crates/tower-agent-vfs` 及其接线（CLI / 工具 / monty）的设计审计、已验证缺陷和整改顺序；结论已回写到 [`vfs.md`](./vfs.md)。
+状态：**（历史记录：文中 `tower-agent-plugin-tools` 已于 2026-12 并入 `tower-agent-command`）P0 全部完成，P1 全部完成，P2 部分完成（materializer 已落地；FUSE/WinFsp 适配器已于 2026-11 移除，下文挂载内容仅作历史记录）**。本文记录对 `crates/tower-agent-vfs` 及其接线（CLI / 工具 / monty）的设计审计、已验证缺陷和整改顺序；结论已回写到 [`vfs.md`](./vfs.md)。
 
 审计时间：2026-11-01。进度与验证命令结果见第 4 节执行记录。整改完成后的再次审查（设计与各 crate 采用度）见 [`vfs-review.md`](./vfs-review.md)。
 

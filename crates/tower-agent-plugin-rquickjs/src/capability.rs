@@ -12,7 +12,7 @@ use tower_agent_plugin_sdk::codemode::{
 };
 
 use crate::{
-    CodemodeError, DEFAULT_COMMAND_TIMEOUT, EMBEDDED_COREUTILS, ExecService, Mount, SessionRoot,
+    CodemodeError, DEFAULT_COMMAND_TIMEOUT, ExecService, Mount, SessionRoot,
     component::tower_agent::codemode::host::{ExecOpts, ExecResult},
 };
 
@@ -43,14 +43,7 @@ impl ExecCapabilitySurface {
             }
             SessionRoot::Persistent(root) => (root, None),
         };
-        let options = crate::CodemodeOptions::embedded(&root);
-        let exec = Arc::new(ExecService::new(
-            EMBEDDED_COREUTILS,
-            &root,
-            &mounts,
-            DEFAULT_COMMAND_TIMEOUT,
-            &options.sandbox,
-        )?);
+        let exec = Arc::new(ExecService::new(&root, &mounts, DEFAULT_COMMAND_TIMEOUT)?);
         let mut permissions = ScriptPermissions::deny_all();
         permissions.exec = true;
         permissions.fs = true;

@@ -23,6 +23,8 @@ pub struct HostState {
     /// 可选的工作区 VFS；`Some` 时 linker 的 `wasi:filesystem` 被替换。
     #[cfg(feature = "wasi")]
     pub vfs: Option<VfsCtx<WorkspaceStorage>>,
+    /// 可选的工具宿主；解释器插件的 `exec` 宿主函数从这里分发命令。
+    pub tools: Option<crate::tools::ToolHost>,
 }
 
 impl HostState {
@@ -35,6 +37,7 @@ impl HostState {
             limits: StoreLimitsBuilder::new().memory_size(memory_limit).build(),
             #[cfg(feature = "wasi")]
             vfs: None,
+            tools: None,
         }
     }
 
@@ -47,7 +50,21 @@ impl HostState {
             limits: StoreLimitsBuilder::new().memory_size(memory_limit).build(),
             #[cfg(feature = "wasi")]
             vfs: None,
+            tools: None,
         }
+    }
+
+    /// 工具宿主（未注入时为 `None`）。
+    #[must_use]
+    pub fn tools(&self) -> Option<&crate::tools::ToolHost> {
+        self.tools.as_ref()
+    }
+
+    /// 注入工具宿主。
+    #[must_use]
+    pub fn with_tools(mut self, tools: crate::tools::ToolHost) -> Self {
+        self.tools = Some(tools);
+        self
     }
 
     /// 给实例挂上工作区 VFS；挂载表非法时返回错误。

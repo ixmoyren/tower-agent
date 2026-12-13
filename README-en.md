@@ -76,7 +76,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-runtime`          | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                                           |
 | `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
 | `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK                      |
-| `tower-agent-plugin-tools`     | **Static tool plugin collection**: read / edit / write / grep / find / ls                                                                         |
+| `tower-agent-command`          | **Two tool surfaces over the VFS**: sandbox commands (cat/grep/sed/…) and the six agent tools (read/edit/write/grep/find/ls) + plugin declarations |
 | `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent bashkit session over the workspace VFS, exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
 | `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |
@@ -251,7 +251,7 @@ them** — otherwise `include_bytes!` fails with `couldn't read …/assets/*.was
 | Artifact                                                    | Embedded by                   | How to build                                     |
 |-------------------------------------------------------------|-------------------------------|--------------------------------------------------|
 | `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`                   |
-| `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `cargo xtask build-wasm coreutils`               |
+| `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`    | `tower-agent-sandbox` (WASI VFS e2e fixture) | `cargo xtask build-wasm coreutils` |
 | `crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
 
 `cargo xtask build-wasm` without a target builds monty → rquickjs → coreutils in order. The

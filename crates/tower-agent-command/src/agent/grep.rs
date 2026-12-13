@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::Arguments;
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::vfs::{VfsKind, VfsPath, Workspace};
+use tower_agent_vfs::{VfsKind, VfsPath, Workspace};
 
 use super::{
     layer::ToolNotFound,
@@ -165,7 +165,8 @@ impl GrepTool {
                 Ok(entries) => entries,
                 Err(error) => return error_result(format!("Cannot search directory: {error}")),
             };
-            let ignores = crate::gitignore::VfsIgnores::load(&self.workspace, &search_path).await;
+            let ignores =
+                crate::agent::gitignore::VfsIgnores::load(&self.workspace, &search_path).await;
             entries
                 .into_iter()
                 .filter(|entry| entry.kind == VfsKind::File)

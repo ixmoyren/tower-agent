@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::{Arguments, ContentBlock, ImageContent};
 use tower_agent_runtime::{AgentError, AgentToolResult, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::vfs::{VfsError, VfsPath, Workspace};
+use tower_agent_vfs::{VfsError, VfsPath, Workspace};
 
 use super::{
     layer::ToolNotFound,

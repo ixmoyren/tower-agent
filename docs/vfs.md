@@ -42,6 +42,7 @@ tower-agent-vfs
 │  ├─ StdFsBackend         本地默认（tokio::fs，直接落宿主目录）
 │  └─ OpenDalBackend       Memory / S3 …（optional "opendal" feature）
 └─ 工具层                  只依赖 Workspace
+   └─ tower-agent-command    cat/grep/sed/find/ls/cp/mv/…（沙箱的 exec 宿主实现）
 ```
 
 **`Workspace` 是工作区语义层，`Backend` 是存储抽象**：本地默认用原生 `std::fs`

@@ -6,22 +6,22 @@
 use std::sync::Arc;
 
 use semver::Version;
-use tower_agent_plugin_sdk::{
+use tower_agent_plugin::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
 };
-use tower_agent_plugin_sdk::vfs::Workspace;
+use tower_agent_vfs::Workspace;
 
 /// 内置静态工具插件的版本。
 const BUILTIN_VERSION: Version = Version::new(1, 0, 0);
 
 /// 内置工具插件名称，按稳定的注册顺序排列。
 pub const DEFAULT_TOOL_NAMES: [&str; 6] = [
-    crate::ReadTool::NAME,
-    crate::EditTool::NAME,
-    crate::WriteTool::NAME,
-    crate::GrepTool::NAME,
-    crate::FindTool::NAME,
-    crate::LsTool::NAME,
+    crate::agent::ReadTool::NAME,
+    crate::agent::EditTool::NAME,
+    crate::agent::WriteTool::NAME,
+    crate::agent::GrepTool::NAME,
+    crate::agent::FindTool::NAME,
+    crate::agent::LsTool::NAME,
 ];
 
 macro_rules! define_tool_plugin {
@@ -54,7 +54,11 @@ macro_rules! define_tool_plugin {
     };
 }
 
-define_tool_plugin!(ReadPlugin, "read", crate::create_read_tool_with_workspace);
+define_tool_plugin!(
+    ReadPlugin,
+    "read",
+    crate::agent::create_read_tool_with_workspace
+);
 
 /// 共享同一个 [`FileMutationQueue`] 的插件。
 ///
@@ -66,7 +70,7 @@ macro_rules! define_queued_tool_plugin {
         #[derive(Debug, Clone)]
         pub struct $plugin {
             workspace: Workspace,
-            queue: crate::FileMutationQueue,
+            queue: crate::agent::FileMutationQueue,
         }
 
         impl $plugin {
@@ -75,13 +79,16 @@ macro_rules! define_queued_tool_plugin {
             pub fn new(workspace: Workspace) -> Self {
                 Self {
                     workspace,
-                    queue: crate::FileMutationQueue::new(),
+                    queue: crate::agent::FileMutationQueue::new(),
                 }
             }
 
             /// 使用调用方提供的共享队列构造插件。
             #[must_use]
-            pub fn with_queue(workspace: Workspace, queue: crate::FileMutationQueue) -> Self {
+            pub fn with_queue(
+                workspace: Workspace,
+                queue: crate::agent::FileMutationQueue,
+            ) -> Self {
                 Self { workspace, queue }
             }
         }
@@ -93,25 +100,38 @@ macro_rules! define_queued_tool_plugin {
             }
 
             fn install(&self, context: &mut PluginContext) -> Result<(), PluginError> {
-                context.register_tool($build(
-                    self.workspace.clone(),
-                    self.queue.clone(),
-                ));
+                context.register_tool($build(self.workspace.clone(), self.queue.clone()));
                 Ok(())
             }
         }
     };
 }
 
-define_queued_tool_plugin!(EditPlugin, "edit", crate::create_edit_tool_with_queue);
-define_queued_tool_plugin!(WritePlugin, "write", crate::create_write_tool_with_queue);
-define_tool_plugin!(GrepPlugin, "grep", crate::create_grep_tool_with_workspace);
-define_tool_plugin!(FindPlugin, "find", crate::create_find_tool_with_workspace);
-define_tool_plugin!(LsPlugin, "ls", crate::create_ls_tool_with_workspace);
+define_queued_tool_plugin!(
+    EditPlugin,
+    "edit",
+    crate::agent::create_edit_tool_with_queue
+);
+define_queued_tool_plugin!(
+    WritePlugin,
+    "write",
+    crate::agent::create_write_tool_with_queue
+);
+define_tool_plugin!(
+    GrepPlugin,
+    "grep",
+    crate::agent::create_grep_tool_with_workspace
+);
+define_tool_plugin!(
+    FindPlugin,
+    "find",
+    crate::agent::create_find_tool_with_workspace
+);
+define_tool_plugin!(LsPlugin, "ls", crate::agent::create_ls_tool_with_workspace);
 
 /// 构造内置插件实例，但不注册它们。
 ///
-/// 宿主装配层负责将这些值注册到 [`tower_agent_plugin_sdk::PluginRegistry`]，
+/// 宿主装配层负责将这些值注册到 [`tower_agent_plugin::PluginRegistry`]，
 /// 解析并安装它们的工具。
 #[must_use]
 pub fn builtin_plugins(cwd: impl AsRef<std::path::Path>) -> Vec<Arc<dyn StaticPlugin>> {
@@ -125,7 +145,7 @@ pub fn builtin_plugins(cwd: impl AsRef<std::path::Path>) -> Vec<Arc<dyn StaticPl
 pub fn builtin_plugins_with_workspace(workspace: Workspace) -> Vec<Arc<dyn StaticPlugin>> {
     // `edit` 与 `write` 必须共用一把按文件的锁：否则同一文件上的
     // read-modify-write 与整文件覆盖会互相覆盖。
-    let queue = crate::FileMutationQueue::new();
+    let queue = crate::agent::FileMutationQueue::new();
     vec![
         Arc::new(ReadPlugin::new(workspace.clone())),
         Arc::new(EditPlugin::with_queue(workspace.clone(), queue.clone())),
@@ -138,23 +158,23 @@ pub fn builtin_plugins_with_workspace(workspace: Workspace) -> Vec<Arc<dyn Stati
 
 #[cfg(test)]
 mod tests {
-    use tower_agent_plugin_sdk::PluginRegistry;
+    use tower_agent_plugin::PluginRegistry;
 
     use super::*;
 
     #[test]
     fn edit_and_write_share_one_mutation_queue() {
         let workspace = Workspace::local(".").expect("workspace");
-        let queue = crate::FileMutationQueue::new();
-        let edit = crate::EditTool::with_options(
+        let queue = crate::agent::FileMutationQueue::new();
+        let edit = crate::agent::EditTool::with_options(
             workspace.clone(),
-            crate::EditToolOptions {
+            crate::agent::EditToolOptions {
                 queue: Some(queue.clone()),
             },
         );
-        let write = crate::WriteTool::with_options(
+        let write = crate::agent::WriteTool::with_options(
             workspace,
-            crate::WriteToolOptions {
+            crate::agent::WriteToolOptions {
                 queue: Some(queue.clone()),
             },
         );
@@ -162,7 +182,7 @@ mod tests {
         assert!(edit.queue().shares_state_with(&queue));
 
         // 默认构造仍然各自独立（不共享全局状态）。
-        let edit_default = crate::EditTool::from_workspace(Workspace::local(".").unwrap());
+        let edit_default = crate::agent::EditTool::from_workspace(Workspace::local(".").unwrap());
         assert!(!edit_default.queue().shares_state_with(&queue));
     }
 

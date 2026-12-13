@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use tower::{Layer, Service};
 use tower_agent_provider::{Arguments, JsonObject, JsonValue};
 use tower_agent_runtime::{AgentError, ToolCallRequest, ToolResultStream};
-use tower_agent_plugin_sdk::vfs::{VfsError, Workspace};
+use tower_agent_vfs::{VfsError, Workspace};
 
 use super::{
     edit_diff::{
@@ -151,16 +151,11 @@ impl EditTool {
                             "{bom}{}",
                             restore_line_endings(&new_content, original_ending)
                         );
-                        *captured.lock().expect("edit capture slot") =
-                            Some((base, new_content));
+                        *captured.lock().expect("edit capture slot") = Some((base, new_content));
                         Some(final_content.into_bytes())
                     })
                     .await;
-                if let Some(message) = failure
-                    .lock()
-                    .expect("edit failure slot")
-                    .take()
-                {
+                if let Some(message) = failure.lock().expect("edit failure slot").take() {
                     return error_result(message);
                 }
                 let outcome = match outcome {
@@ -323,14 +318,9 @@ pub fn create_edit_tool_with_workspace(workspace: Workspace) -> tower_agent_runt
 /// 让 `edit` 与 `write` 串行化到同一文件上，避免 read-modify-write 丢更新。
 pub fn create_edit_tool_with_queue(
     workspace: Workspace,
-    queue: crate::FileMutationQueue,
+    queue: crate::agent::FileMutationQueue,
 ) -> tower_agent_runtime::AgentTool {
-    let tool = EditTool::with_options(
-        workspace,
-        EditToolOptions {
-            queue: Some(queue),
-        },
-    );
+    let tool = EditTool::with_options(workspace, EditToolOptions { queue: Some(queue) });
     tower_agent_runtime::AgentTool::new(EditTool::NAME, tool.layer(ToolNotFound))
         .label(EditTool::NAME)
         .description(EditTool::DESCRIPTION)

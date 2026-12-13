@@ -6,7 +6,7 @@
 
 名字里没有 sandbox： **它不是一个沙箱，而是一个被宿主调用的 wasm 工具**（沙箱是跑脚本的那个
 `wasm/rquickjs-sandbox`）。产物是
-`crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`，工具名 `coreutils`。
+`crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，只作为 WASI VFS 的端到端测试夹具。
 
 ## 接口与宿主契约
 
@@ -23,9 +23,9 @@
 `uucore::set_utility_is_second_arg()`），所以不用 `--argv0` 也能试：
 
 ```sh
-wasmtime run ../../crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm sort /data/f.txt
+wasmtime run ../../crates/tower-agent-sandbox/tests/assets/coreutils.wasm sort /data/f.txt
 wasmtime run --argv0 cat --dir=$PWD:: \
-  ../../crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm /data/f.txt   # 宿主那种形式
+  ../../crates/tower-agent-sandbox/tests/assets/coreutils.wasm /data/f.txt   # 宿主那种形式
 ```
 
 ## 重新生成
@@ -41,7 +41,7 @@ cargo xtask build-wasm coreutils
 代价是 **`wasm-opt` 处理不了组件**，体积只能靠 `[profile.release]`（`opt-level="z"` + `lto` +
 `strip`）压：裸构建 11 MB → **7.4 MB**。
 
-产物写到 `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`，由宿主 crate 内嵌；
+产物写到 `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，只被端到端测试内嵌；
 `target/` 不入库。
 
 ## 命令清单（60）

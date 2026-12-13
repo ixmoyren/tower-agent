@@ -26,11 +26,11 @@ tokio-util = { version = "0.7", default-features = false }
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "component-model", "cache", "runtime", "std", "parallel-compilation", "async"] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 
+tower-agent-command = { path = "crates/tower-agent-command" }
 tower-agent-core = { path = "crates/tower-agent-core" }
 tower-agent-runtime = { path = "crates/tower-agent-runtime" }
 tower-agent-provider = { path = "crates/tower-agent-provider" }
 tower-agent-plugin-providers = { path = "crates/tower-agent-plugin-providers" }
-tower-agent-plugin-tools = { path = "crates/tower-agent-plugin-tools" }
 tower-agent-vfs = { path = "crates/tower-agent-vfs" }
 tower-agent-sandbox = { path = "crates/tower-agent-sandbox" }
 tower-agent-storage = { path = "crates/tower-agent-storage" }

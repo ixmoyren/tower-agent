@@ -23,7 +23,7 @@ SDK 分别用 `codemode` 和 `jit` feature 暴露契约；monty 与 rquickjs 都
 | 沙箱基础设施  | `tower-agent-plugin-sdk/wasmtime`：`SandboxEngine` / `HostState` / `Sandbox` / `SandboxPool`                               | wasm 组件编译 + WASI + 内存/栈上限 + JIT 缓存 + 实例池；由 SDK cargo feature 提供，不是插件                                 | ——                                                          |
 | codemode 契约 | `tower-agent-plugin-sdk/codemode`：`ScriptInterpreter` / `CodemodeExecutor` / `CodemodeRegistry` / `CapabilitySurface`     | 解释器与语言目录；按模式、语言和解释器 id 路由一次性程序；权限、Hook、Prompt 与能力面                                       | ——                                                          |
 | JIT 契约      | `tower-agent-plugin-sdk/jit`：`JitRuntime` / `JitRegistry` / `ScriptRuntimeCatalog`                                        | 解释器声明；JIT load / reload / unload；模型可读的 codemode + JIT 综合目录                                                  | ——                                                          |
-| guest 命令集  | `wasm/coreutils-wasm`（uutils multicall，**60 个命令**，argv[0] 分发；权威列表见 `tower_agent_plugin_rquickjs::COMMANDS`） | `exec(name, args, opts)`                                                                                                    | 两个引擎均已接入；monty 通过注入的 `CapabilitySurface` 转发 |
+| guest 命令集  | `tower-agent-command`（宿主侧 Rust 实现，`tower_agent_plugin_rquickjs::commands()` 是权威列表） | `exec(name, args, opts)`                                                                                                    | 两个引擎均已接入；命令走 `Workspace`，guest 不再跑命令组件  |
 | monty 实现    | `tower-agent-plugin-monty` + `wasm/monty-sandbox`                                                                          | Python 子集的 codemode 与 JIT：REPL 状态机、热重载、`ScriptStore` 持久化、工具/Hook/UI                                      | ——                                                          |
 | rquickjs 实现 | `tower-agent-plugin-rquickjs` + `wasm/rquickjs-sandbox`                                                                    | JavaScript 的 codemode 与 JIT：命令、文件、工具、Hook、state、log、UI                                                       | ——                                                          |
 | 插件体系      | `tower-agent-plugin` / `tower-agent-plugin-sdk`                                                                            | 静态（Layer）/ 动态（stabby cdylib）/ JIT（monty）三形态；能力注册表、依赖与版本、`protected`、权限提示；`HostApi` 中介调用 | 脚本扩展点仍少（见 [`sdk.md`](./sdk.md)）                   |
@@ -87,7 +87,7 @@ SDK 分别用 `codemode` 和 `jit` feature 暴露契约；monty 与 rquickjs 都
 ```
 Codemode: 写一段 <Python | JavaScript> 脚本完成任务，脚本在沙箱里执行。
 
-可用命令（coreutils-wasm）：
+可用命令（tower-agent-command，宿主侧执行）：
   cat ls wc sort head tail grep cut uniq tr mkdir
   用法：await cat("/data/a.txt") / 链式 sort("x").head(3)   ← JS 引擎
         cat("/data/a.txt") / 同名函数                        ← Python 引擎
@@ -257,7 +257,9 @@ codemode：让 LLM 用 **一段 JavaScript** 在一次工具调用里完成多�
 
 1. 脚本与它执行的命令 **都在 wasm 沙箱里**：内存隔离由 wasmtime 提供，可见路径由 WASI 能力决定，能跑哪些命令由我们给的 host import 决定。
 2. 三种能力可枚举、可限制、可审计： **内存 / 时间 / 文件系统可见范围**，外加「执行了哪些命令」的流水。
-3. 命令复用成熟实现：uutils coreutils 的 multicall 组件（M0 已完成，见 §3.5），不自研内置命令。
+3. 命令在**宿主侧**由 `tower-agent-command` 实现（`tower-agent-vfs` 之上），不内嵌 guest 命令组件：
+   每条命令都经过 `Workspace`，所以挂载、只读、配额、审计、路径锁自动生效；未知命令按 shell 约定返回 127。
+   `wasm/coreutils-wasm` 只保留为 WASI VFS 的端到端测试夹具（见 §3.5）。
 4. monty 与 rquickjs 都实现 codemode 与 JIT；具体调用由 SDK 的 `ScriptInterpreter` 目录和模式路由决定。
 
 非目标（本阶段）：
@@ -265,7 +267,7 @@ codemode：让 LLM 用 **一段 JavaScript** 在一次工具调用里完成多�
 - 不做完整 Node 运行时：不做网络（`net`/`tls`/`http`/`fetch`/`dns`）、不做 `worker_threads`、不做 npm 生态。
 - 不做 bash 兼容、不解析 shell 语法（是否要 `sh()` 见 §8 Q4）。
 - 不做 guest 内并发（`Promise.all` 式的并行命令；受 p2 限制，见 §6）。
-- 不替换 `tower-agent-plugin-tools` 的静态工具插件；`shell` 由独立的 `tower-agent-plugin-shell` 动态插件提供。
+- 不替换 `tower-agent-command` 里的六个 agent 工具插件；`shell` 由独立的 `tower-agent-plugin-shell` 动态插件提供。
 
 ## 2. 架构
 
@@ -442,7 +444,7 @@ LLM
 
 → 规则： **新增 util 先编一遍**；命中这类 API 的，二选一： **不收**，或给它那 **一个 crate** 加一行 attribute（改动面 1 行/1 crate，不 fork 整棵 coreutils 树）。`stat` 目前也不在离线缓存里，需要单独确认。
 
-**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`cargo xtask build-wasm coreutils` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物是 `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`。加命令 = `Cargo.toml` + `src/main.rs` 各一行。
+**已落地**：`wasm/coreutils-wasm`（独立 workspace，同 monty-sandbox 形态；名字里没有 sandbox—— **它是被宿主调用的 wasm 工具，不是沙箱**，沙箱是 `wasm/rquickjs-sandbox`）。`cargo xtask build-wasm coreutils` 只依赖 `wasm32-wasip2` target—— **不需要 wasi-sdk / wasm-opt / wasm-tools**（rustc 直出组件）；产物是 `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，**只作为 WASI VFS 的端到端测试夹具**；`exec` 的命令已改由宿主侧的 `tower-agent-command` 提供（见 §3.7）。
 
 **[实测] profile 有效**：`opt-level="z" + lto=true + strip=true` 把裸构建的 11 MB 压到 **7.4 MB**（`wasm-opt` 处理不了组件，所以这是唯一的压缩手段）。冒烟全过：`argv[0]` 分发、`--version` 里 `util_name()` 正确、未知命令报错、无尾换行文件的尾巴不丢。直接用 `wasmtime run` 可看到退出码 127；经 `wasi:cli/run` 调用时该接口只区分成功与失败，宿主侧得到退出码 1。
 
@@ -453,6 +455,27 @@ LLM
 **[源码]** `tower-agent-plugin-sdk/wasmtime`：`SandboxEngine` / `Sandbox` / `SandboxPool` / `HostState` / `SandboxOptions`（`DEFAULT_MEMORY_LIMIT = 256 MiB`）。现状 **只开 p2**、 **默认无 preopen**、 **无 epoch/fuel 超时**。
 
 **[源码]** `tower-agent-plugin-monty` + `wasm/monty-sandbox` 是现成样板：独立 workspace 产出组件 → 内嵌 `assets/*.wasm` → 宿主 `bindgen!` 绑定 + 池化 + 预热 + JIT 缓存 + `run(...)` 导出。codemode 的 guest 组件照这个形状做。
+
+### 3.7 分层：VFS / tools / sandbox / 解释器
+
+```text
+tower-agent-vfs      资源抽象（挂载、只读、配额、审计、锁、包含性检查）
+      │
+tower-agent-command  两套工具面（同一份 Workspace 语义）：
+                       · 沙箱命令集 cat/grep/sed/find/ls/cp/mv/…
+                       · agent 工具 read/edit/write/grep/find/ls + 静态插件声明
+      │
+tower-agent-sandbox  tools::ToolHost —— 把命令注册成沙箱宿主能力（随 SandboxOptions 注入 Store）
+      │
+plugin-monty / plugin-rquickjs   只做 WIT 协议 ↔ ToolHost 的翻译
+```
+
+- **VFS 不实现工具，工具不实现沙箱，沙箱不实现解释器**：每层只依赖下一层的抽象。
+- guest 的 `exec(name, args, opts)` 是宿主 import，落地就是 `ToolHost::exec`；命令跑在宿主进程内，
+  不 spawn、不投影宿主路径、不依赖另一份 wasm。
+- 因此「脚本可见的命令」= `tower_agent_plugin_rquickjs::commands()` = `tower-agent-command` 的注册表，
+  只有一处真源。
+
 
 ## 4. JS guest 组件设计
 

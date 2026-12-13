@@ -20,6 +20,7 @@ dirs = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = "0.1"
+tower-agent-command = { workspace = true }
 tower-agent-vfs = { workspace = true }
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
@@ -27,6 +28,7 @@ wasmtime-wasi-io = { version = "51", optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

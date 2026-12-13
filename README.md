@@ -60,7 +60,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-runtime`          | **运行时**：`Agent` 编排循环、队列、事件总线；无状态 / 池化 Service 适配                                           |
 | `tower-agent-provider`         | **Provider 协议**：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约；不含具体厂商实现               |
 | `tower-agent-plugin-providers` | **具体 Provider 实现与插件集合**：Anthropic/OpenAI/Google、兼容配置与 sidecar，通过 SDK 注册 Provider 能力         |
-| `tower-agent-plugin-tools`     | **内置工具与插件合集**：六个静态工具实现及独立的插件声明（工作区通过 `tower-agent-vfs` 访问）                     |
+| `tower-agent-command`          | **VFS 之上的两套工具面**：沙箱命令集（`cat`/`grep`/`sed`/…）与六个 agent 工具（`read`/`edit`/`write`/`grep`/`find`/`ls`）+ 静态插件声明 |
 | `tower-agent-vfs`              | **工作区 VFS**：路径、挂载表、`std::fs`/OpenDAL 后端、配额、审计、锁、执行根、materializer                            |
 | `tower-agent-sandbox`          | **wasm 执行沙箱**：WASI 文件系统、wasmtime 引擎与实例池；依赖 `tower-agent-vfs`                                      |
 | `tower-agent-storage`          | **存储核心**：命名空间 KV、config/history/memory/provider/session 适配器、StorageManager；不依赖 plugin                  |
@@ -192,7 +192,7 @@ tower-agent/
 ├── examples/                # 动态插件与动态 provider（cdylib）示例
 └── wasm/                    # 独立的 wasm 组件 workspace
     ├── monty-sandbox/       #   把 monty 解释器编译成 wasm 组件
-    ├── coreutils-wasm/      #   codemode 的命令层（uutils multicall，60 命令）
+    ├── coreutils-wasm/      #   WASI VFS 端到端测试用的 uutils multicall 夹具
     └── rquickjs-sandbox/    #   codemode 的 JS 沙箱（rquickjs → wasip2）
 ```
 
@@ -235,7 +235,7 @@ cargo xtask build-wasm monty           # 只编一个（monty / rquickjs / coreu
 | 产物                                                        | 谁内嵌                        | 怎么编                                     |
 |-------------------------------------------------------------|-------------------------------|--------------------------------------------|
 | `crates/tower-agent-plugin-monty/assets/monty-sandbox.wasm` | `tower-agent-plugin-monty`    | `cargo xtask build-wasm monty`             |
-| `crates/tower-agent-plugin-rquickjs/assets/coreutils.wasm`  | `tower-agent-plugin-rquickjs` | `cargo xtask build-wasm coreutils`         |
+| `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`    | `tower-agent-sandbox`（仅 WASI VFS 端到端测试） | `cargo xtask build-wasm coreutils`  |
 | `crates/tower-agent-plugin-rquickjs/assets/rquickjs.wasm`   | `tower-agent-plugin-rquickjs` | `WASI_SDK=<sdk> cargo xtask build-wasm rquickjs` |
 
 `cargo xtask build-wasm`（不带参数）会按 monty → rquickjs → coreutils 依次构建。命令实现在
