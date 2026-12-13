@@ -6,6 +6,8 @@
 | 关联     | [`design.md`](./design.md)、[`plugins.md`](./plugins.md)、[`codemode.md`](./codemode.md) §0 |
 | 参考基线 | pi `packages/coding-agent/src/core/extensions/`（`ExtensionAPI`、41 个事件）                |
 
+边界对照见 [`extension-limits.md`](./extension-limits.md)。
+
 本文档回答： **"给 agent 加能力"这件事应该长什么样**，以及它如何落在现有 `tower-agent-plugin-sdk` / `tower-agent-plugin`，并与 codemode 脚本共用同一套语义。
 
 ---

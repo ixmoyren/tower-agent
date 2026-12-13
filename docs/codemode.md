@@ -456,6 +456,20 @@ LLM
 
 **[源码]** `tower-agent-plugin-monty` + `wasm/monty-sandbox` 是现成样板：独立 workspace 产出组件 → 内嵌 `assets/*.wasm` → 宿主 `bindgen!` 绑定 + 池化 + 预热 + JIT 缓存 + `run(...)` 导出。codemode 的 guest 组件照这个形状做。
 
+### 3.6.1 `exec` 在两个引擎上的差异（有意保留）
+
+两个引擎最终都落到同一条宿主链路（`Host::dispatch` → `CapabilitySurface::exec` →
+`ExecService` → `ToolHost` → `tower-agent-command`），返回形状也一致
+（`{code, stdout, stderr}`，全 UTF-8 字符串），但**脚本侧门面不强行对齐**：
+
+| 维度 | rquickjs（JS） | monty（Python） |
+|---|---|---|
+| 命令形态 | 每个命令一个函数（`cat(...)`），由宿主按 `commands()` 生成 | 只有 `exec(name, args, opts)`（`exec` 是 Python 内建，prelude 预绑定到 `__codemode_exec`） |
+| 管道 | 链式 `cat(a).sort().head("-n","3")`，`Cmd.then` 自动串 stdin，任一步非零即中断并抛 | 无；自己拼 `{"stdin": ...}` |
+| 错误 | `await <cmd>` 抛异常；`.result()` 返回错误码 | 返回 dict，脚本自己判 `r["code"]` |
+| `cwd` | `ExecService` 支持 `opts.cwd` | `ExecCapabilitySurface` 拒绝 `cwd`（返回 `InvalidRequest`，coreutils-wasm 适配器的历史遗留） |
+| 未知命令 | `code=127`，`stderr="…: command not found"` | 同上 |
+
 ### 3.7 分层：VFS / tools / sandbox / 解释器
 
 ```text

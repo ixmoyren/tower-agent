@@ -2,7 +2,8 @@
 
 > 状态：当前实现。静态、动态与 JIT 插件均已落地；`shell` 是独立动态插件；
 > `tower-agent-plugin-sdk` 统一提供插件作者 API，插件注册表支持优雅停机。
-> 关联：[`design.md`](./design.md)（总体设计、Provider 分层与关键契约）。
+> 关联：[`design.md`](./design.md)（总体设计、Provider 分层与关键契约）、
+> [`extension-limits.md`](./extension-limits.md)（JIT / 动态插件能改什么、不能改什么）。
 > 本文只描述插件体系本身的结构与规则；当前实现以 `tower-agent-plugin`、`tower-agent-plugin-sdk` 和各领域插件 crate 为准。
 
 ## 0. 依赖边界
