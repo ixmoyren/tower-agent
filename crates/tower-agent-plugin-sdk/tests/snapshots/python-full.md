@@ -21,7 +21,7 @@
 未列出的 host function 不可调用；不要假设额外能力存在。
 
 ### exec
-- `exec(name, args, opts)` 运行 coreutils-wasm 命令；返回 `code`、`stdout`、`stderr`。
+- `exec(name, args, opts)` 运行宿主的命令集（`tower-agent-command`，只经 `Workspace` 访问文件）；返回 `code`、`stdout`、`stderr`。
 
 ### fs
 - 文件操作只能访问上表挂载；写入范围由挂载模式决定。

@@ -14,11 +14,13 @@ use tower_agent_plugin::{
     HostApi, PermissionPolicy, PluginError, PluginId, ShadowedPlugin, StaticPlugin,
 };
 
-use crate::codemode::{
-    Capability, CodemodeRegistry, InterpreterDescriptor, ScriptHookRegistry, ScriptInterpreter,
-    ScriptMode, ScriptPermissions, ScriptRuntimeError,
+use crate::{
+    codemode::{
+        Capability, CodemodeRegistry, InterpreterDescriptor, ScriptHookRegistry, ScriptInterpreter,
+        ScriptMode, ScriptPermissions, ScriptRuntimeError,
+    },
+    storage::ConfigScope,
 };
-use crate::storage::ConfigScope;
 
 /// JIT 脚本持久化沿用 codemode 的 `codemode.scripts.*` 命名空间。
 pub mod storage {
@@ -512,6 +514,40 @@ impl ScriptRuntimeCatalog {
     #[must_use]
     pub fn describe_for_llm(&self) -> String {
         crate::codemode::describe_interpreters(&self.interpreters)
+    }
+
+    /// 生成「解释器清单 + 每种语言的脚本能力说明书」。
+    ///
+    /// 能力说明书由 [`PromptBuilder`](crate::codemode::PromptBuilder) 生成：已授权能力、
+    /// `exec` 的完整命令清单、文件系统挂载与语法示例。挂载 / 权限 / 命令都来自宿主传入的
+    /// [`PromptOptions`](crate::codemode::PromptOptions)，因此提示词与运行时能力同源。
+    #[must_use]
+    pub fn describe_prompts(&self, options: &crate::codemode::PromptOptions) -> String {
+        let mut output = self.describe_for_llm();
+        let mut languages = Vec::new();
+        for descriptor in &self.interpreters {
+            let Some(language) = crate::codemode::ScriptLanguage::parse(&descriptor.language)
+            else {
+                continue;
+            };
+            if !languages.contains(&language) {
+                languages.push(language);
+            }
+        }
+        for language in languages {
+            let document = crate::codemode::PromptBuilder::new(
+                language,
+                options.capabilities(),
+                options.mounts.clone(),
+                options.limits.clone(),
+            )
+            .with_commands(options.commands.clone())
+            .build();
+            output.push('\n');
+            output.push_str(&document.render());
+            output.push('\n');
+        }
+        output
     }
 }
 

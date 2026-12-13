@@ -374,7 +374,9 @@ impl Session {
             }
         };
         #[cfg(feature = "jit")]
-        let script_catalog = host_plugins().script_catalog().describe_for_llm();
+        let script_catalog = host_plugins()
+            .script_catalog()
+            .describe_prompts(&script_prompt_options());
         #[cfg(not(feature = "jit"))]
         let script_catalog = String::new();
         #[cfg(feature = "jit")]
@@ -1471,6 +1473,53 @@ fn combine_notice(existing: Option<String>, warning: Option<String>) -> Option<S
         (Some(existing), Some(warning)) => Some(format!("{existing}\n{warning}")),
         (None, Some(warning)) => Some(warning),
         (existing, None) => existing,
+    }
+}
+
+/// 脚本提示词的宿主侧输入：默认挂载布局 + 真实命令清单。
+///
+/// 命令来自 `tower-agent-command` 的注册表，因此模型看到的命令名与沙箱实际分发能力一致。
+#[cfg(feature = "jit")]
+fn script_prompt_options() -> tower_agent::plugin_sdk::codemode::PromptOptions {
+    use tower_agent::plugin_sdk::codemode::{
+        PromptLimits, PromptMount, PromptOptions, ScriptPermissions,
+    };
+
+    PromptOptions {
+        // CLI 的 codemode 布局：工作区只读挂到 `/work`，会话根可写挂到 `/output`。
+        mounts: vec![
+            PromptMount::read_only("/work").with_description("workspace"),
+            PromptMount::read_write("/output").with_description("session output"),
+        ],
+        limits: PromptLimits::default(),
+        permissions: ScriptPermissions::default(),
+        commands: tower_agent::command::builtin_names()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+    }
+}
+
+#[cfg(all(test, feature = "jit"))]
+mod prompt_options_tests {
+    use super::*;
+
+    #[test]
+    fn script_prompt_options_carry_the_real_command_set() {
+        let options = script_prompt_options();
+        let names = tower_agent::command::builtin_names();
+        assert_eq!(options.commands.len(), names.len());
+        assert!(options.commands.iter().any(|name| name == "cat"));
+        assert!(
+            options
+                .mounts
+                .iter()
+                .any(|mount| mount.guest_path == "/work"),
+            "{:?}",
+            options.mounts
+        );
+        // 权限默认全开，因此提示词会列出所有能力段。
+        assert_eq!(options.capabilities().len(), 9);
     }
 }
 

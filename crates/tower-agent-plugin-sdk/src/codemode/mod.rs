@@ -20,7 +20,9 @@ pub use engine::{EngineSelection, ScriptMetadata};
 pub use hook::{
     ScriptHookError, ScriptHookEvent, ScriptHookHandler, ScriptHookRegistry, ScriptHookResult,
 };
-pub use prompt::{PromptBuilder, PromptDocument, PromptLimits, PromptMount, PromptMountMode};
+pub use prompt::{
+    PromptBuilder, PromptDocument, PromptLimits, PromptMount, PromptMountMode, PromptOptions,
+};
 pub use runtime::{
     CodemodeExecutor, CodemodeRegistry, CodemodeRequest, CodemodeResult, InterpreterDescriptor,
     ScriptInterpreter, ScriptMode, ScriptRuntimeError, describe_interpreters,

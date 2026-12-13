@@ -22,7 +22,7 @@ use tower_agent_core::{AgentError, AgentTool, AgentToolResult, ToolCallRequest, 
 use tower_agent_plugin_host::Host;
 use tower_agent_plugin_sdk::codemode::{ScriptPermissions, SessionRoot};
 
-use crate::{CodemodeError, CodemodeHost, CodemodeOptions};
+use crate::{CodemodeError, CodemodeHost, CodemodeOptions, commands};
 
 /// 暴露给 agent 的工具名。
 pub const TOOL_NAME: &str = "codemode";
@@ -60,7 +60,11 @@ pub fn tool_description() -> String {
         "API：",
         "- **命令函数**：每个命令一个函数，参数与命令行一致，可链式（管道由 JS 侧顺序执行）。`await cat(\"/a.txt\").sort().head(\"-n\", \"3\")` 直接得 stdout，字符串；例如 `await wc(\"-l\", \"/a.txt\")`。",
         "- 想拿退出码/原始 stderr 就用 `.result()`：`const r = await cat(\"/missing\").result()` → `{ code, stdout, stderr }`（不抛）；`await <cmd>` 遇非零退出会抛异常。",
-        "- 逃生口：`await exec(\"sort\", [\"-n\", \"/a.txt\"], { stdin: \"4\\n2\\n\" })` → `{ code, stdout, stderr }`；命令集来自 `tower-agent-command`（`cat` / `grep` / `sed` / `find` / `ls` / `cp` / `mv` / …，`tower_agent_plugin_rquickjs::commands()` 是权威列表）。",
+        &format!(
+            "- 逃生口：`await exec(\"sort\", [\"-n\", \"/a.txt\"], {{ stdin: \"4\\n2\\n\" }})` → `{{ code, stdout, stderr }}`；命令共 {} 个（{}）。",
+            commands().len(),
+            commands().join(" ")
+        ),
         "- `fs.readFile(path)` / `fs.writeFile(path, text)` / `fs.readdir(path)` / `fs.exists(path)` / `fs.mkdir(path)` / `fs.rm(path)`：`/` 是工作区根，读写走 VFS（挂载、只读与配额生效；越界路径会抛错）。",
         "- `await tool_call(name, args)` 调用宿主工具，返回文本结果；`tool_list()` 返回可用工具元数据。",
         "- `tool_register(name, handler, description, parameters[, outputSchema])` 注册一个脚本函数作为新工具；`tool_unregister(name)` 只注销脚本自己注册的工具。",

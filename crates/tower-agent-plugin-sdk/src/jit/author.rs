@@ -9,10 +9,12 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tower_agent_core::{AgentTool, AgentToolResult, ToolRegistration};
 
-use crate::codemode::{ScriptLanguage, ScriptPermissions};
-use crate::jit::{JitScriptOptions, JitSummary, ScriptSummary};
-use crate::jit_host::JitHost;
-use crate::storage::ConfigScope;
+use crate::{
+    codemode::{ScriptLanguage, ScriptPermissions},
+    jit::{JitScriptOptions, JitSummary, ScriptSummary},
+    jit_host::JitHost,
+    storage::ConfigScope,
+};
 
 /// `jit_write`：创建/热重载 JIT 脚本。
 pub const JIT_WRITE: &str = "jit_write";
@@ -72,6 +74,29 @@ struct NameParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 struct ListParams {}
 
+/// `jit_write` 的工具描述：把脚本可用的能力（含命令清单）告诉模型。
+///
+/// 命令清单来自宿主实际分发能力（`tower_agent_command::builtin_names()`），
+/// 脚本里 `exec(name, args, opts)` 能跑的命令与沙箱完全一致。
+fn write_description() -> String {
+    let mut description = String::from(
+        "创建或热重载一个 JIT 脚本，并写入当前项目的 ScriptStore：脚本可调用宿主函数 \
+         （exec/tool_call/log/state_*）、注册工具（tool_register）、贡献 UI（ui_status/ui_panel）。\
+         可用 `requires` 声明依赖的宿主能力（如 `tool.read`），`permissions` 收窄权限；\
+         `enabled=false` 只保存不加载，`scope=user` 可写用户级脚本。",
+    );
+    #[cfg(feature = "command")]
+    {
+        let names = tower_agent_command::builtin_names();
+        description.push_str(&format!(
+            "\n\n脚本内可用 `exec(name, args, opts)` 运行工作区命令，共 {} 个：{}。",
+            names.len(),
+            names.join(" ")
+        ));
+    }
+    description
+}
+
 /// 构造一组作者工具（由 JIT 地基插件 install 调用）。
 #[must_use]
 pub fn authoring_tools(host: Weak<JitHost>) -> Vec<AgentTool> {
@@ -79,10 +104,7 @@ pub fn authoring_tools(host: Weak<JitHost>) -> Vec<AgentTool> {
         let host = Weak::clone(&host);
         ToolRegistration::new::<WriteParams, _, _>(
             JIT_WRITE,
-            "创建或热重载一个 JIT 脚本，并写入当前项目的 ScriptStore：脚本可调用宿主函数 \
-             （exec/tool_call/log/state_*）、注册工具（tool_register）、贡献 UI（ui_status/ui_panel）。\
-             可用 `requires` 声明依赖的宿主能力（如 `tool.read`），`permissions` 收窄权限；\
-             `enabled=false` 只保存不加载，`scope=user` 可写用户级脚本。",
+            write_description(),
             move |params, _request| {
                 let host = Weak::clone(&host);
                 async move {

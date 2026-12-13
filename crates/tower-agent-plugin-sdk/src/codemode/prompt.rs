@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, fmt::Write as _};
 
-use super::{Capability, CapabilitySurface, ScriptLanguage};
+use super::{Capability, CapabilitySurface, ScriptLanguage, ScriptPermissions};
 
 /// 路径暴露给 codemode 脚本的访问方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +105,44 @@ impl PromptDocument {
     }
 }
 
+/// 生成脚本提示词所需的宿主侧输入。
+///
+/// 由宿主（CLI / axum / 测试）填充后交给 `ScriptRuntimeCatalog::describe_prompts`，
+/// 这样「模型看到的可用能力」与「运行时真正授予的能力」同源。
+#[derive(Debug, Clone)]
+pub struct PromptOptions {
+    /// 脚本可见的挂载（宿主的实际布局）。
+    pub mounts: Vec<PromptMount>,
+    /// 单次运行的时间 / 内存预算。
+    pub limits: PromptLimits,
+    /// 本次运行授予的权限；提示词只列出这些能力。
+    pub permissions: ScriptPermissions,
+    /// `exec` 可用的命令名（`tower_agent_command::builtin_names()`）。
+    pub commands: Vec<String>,
+}
+
+impl Default for PromptOptions {
+    fn default() -> Self {
+        Self {
+            mounts: Vec::new(),
+            limits: PromptLimits::default(),
+            permissions: ScriptPermissions::default(),
+            commands: Vec::new(),
+        }
+    }
+}
+
+impl PromptOptions {
+    /// 按已授予权限筛出要写进提示词的能力。
+    #[must_use]
+    pub fn capabilities(&self) -> Vec<Capability> {
+        Capability::ALL
+            .into_iter()
+            .filter(|capability| self.permissions.allows(*capability))
+            .collect()
+    }
+}
+
 /// 根据已启用能力集构建 codemode 提示词。
 #[derive(Debug, Clone)]
 pub struct PromptBuilder {
@@ -112,6 +150,8 @@ pub struct PromptBuilder {
     capabilities: BTreeSet<Capability>,
     mounts: Vec<PromptMount>,
     limits: PromptLimits,
+    /// `exec` 可用的命令名；空表示不声明（例如该宿主没启用 `command` 能力）。
+    commands: Vec<String>,
 }
 
 impl PromptBuilder {
@@ -128,7 +168,22 @@ impl PromptBuilder {
             capabilities: capabilities.into_iter().collect(),
             mounts,
             limits,
+            commands: Vec::new(),
         }
+    }
+
+    /// 声明 `exec` 可用的命令名。
+    ///
+    /// 清单来自宿主实际分发能力（`tower_agent_command::builtin_names()`），
+    /// 因此模型看到的命令名与沙箱真正能跑的命令永远一致。
+    #[must_use]
+    pub fn with_commands<I, S>(mut self, commands: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.commands = commands.into_iter().map(Into::into).collect();
+        self
     }
 
     /// 使用能力面中已启用的能力构造构建器。
@@ -244,9 +299,19 @@ impl PromptBuilder {
                     writeln!(output, "### exec").expect("writing to String cannot fail");
                     writeln!(
                         output,
-                        "- `exec(name, args, opts)` 运行 coreutils-wasm 命令；返回 `code`、`stdout`、`stderr`。"
+                        "- `exec(name, args, opts)` 运行宿主的命令集（`tower-agent-command`，只经 `Workspace` 访问文件）；返回 `code`、`stdout`、`stderr`。"
                     )
                     .expect("writing to String cannot fail");
+                    if !self.commands.is_empty() {
+                        let quoted = self
+                            .commands
+                            .iter()
+                            .map(|name| format!("`{name}`"))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        writeln!(output, "- 可用命令（{}）：{quoted}", self.commands.len())
+                            .expect("writing to String cannot fail");
+                    }
                 }
                 Capability::Vfs => {
                     writeln!(output, "### vfs").expect("writing to String cannot fail");
