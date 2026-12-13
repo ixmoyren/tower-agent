@@ -329,8 +329,8 @@ fn main() -> ExitCode {
         }
     };
 
-    // shell / codemode 使用的执行根：额外挂载时用 FUSE 挂载点（完整 VFS 视图），
-    // 否则就是宿主根目录。句柄必须活到进程结束，Drop 时卸载。
+    // shell / codemode 使用的执行根：本地单根工作区就是宿主根目录，
+    // 其他工作区是物化出来的临时目录（句柄必须活到进程结束，Drop 时清理）。
     let execution_root = prepare_execution_root(&runtime, &workspace);
     let exec_root_path = execution_root
         .as_ref()
@@ -471,7 +471,7 @@ fn load_mcp_plugin(
 
 /// 为只认宿主路径的执行器准备执行根。
 ///
-/// 本地单根工作区直接返回宿主目录；其他工作区物化到临时目录（不再提供 FUSE
+/// 本地单根工作区直接返回宿主目录；其他工作区物化到临时目录（没有 FUSE/WinFsp
 /// 视图）。本地工作区即使有额外挂载也优先 `Direct`（shell 只看到根挂载，
 /// 但写回不会丢）。失败时返回 `None`，调用方回退到 `cwd`。
 fn prepare_execution_root(

@@ -167,10 +167,7 @@ fn render_transcript(
     // `scroll` 以"距离底部"计，Paragraph 的偏移以"距离顶部"计。
     let offset = max_scroll.saturating_sub(state.scroll() as usize);
     let paragraph = Paragraph::new(Text::from(lines));
-    frame.render_widget(
-        paragraph.scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0)),
-        area,
-    );
+    frame.render_widget(paragraph.scroll((offset, 0)), area);
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, state: &TuiState) {

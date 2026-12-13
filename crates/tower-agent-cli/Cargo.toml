@@ -14,7 +14,7 @@ workspace = true
 
 [features]
 default = ["codemode", "jit", "mcp", "monty", "rquickjs", "dynamic", "ui", "storage-turso"]
-# 为 shell / codemode（wasmtime）挂一次 FUSE，让外部进程看到完整 VFS 视图。
+# codemode 解释器（wasmtime guest 通过 WASI VFS 访问工作区）。
 codemode = ["tower-agent/codemode"]
 jit = ["tower-agent/jit"]
 mcp = ["tower-agent/mcp"]

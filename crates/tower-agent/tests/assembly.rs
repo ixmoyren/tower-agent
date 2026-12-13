@@ -228,7 +228,7 @@ fn execution_root_is_shared_with_plugins_and_codemode() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let workspace = tower_agent_vfs::Workspace::local(dir.path()).expect("workspace");
-    let mount = dir.path().join("fuse-mount");
+    let mount = dir.path().join("exec-root");
     let host = tower_agent::assembly::HostPlugins::with_workspace(workspace)
         .expect("plugins")
         .with_exec_root(&mount)

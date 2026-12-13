@@ -62,7 +62,7 @@ pub struct Host {
     shadowed_tools: Mutex<Vec<ShadowedTool>>,
     hook_registry: Mutex<Option<Arc<ScriptHookRegistry>>>,
     kv: Mutex<BTreeMap<String, Value>>,
-    /// 供动态插件查询的执行根（FUSE 挂载点 / 宿主目录）。
+    /// 供动态插件查询的执行根（宿主目录，或物化出来的临时副本）。
     workspace_root: Mutex<Option<std::path::PathBuf>>,
     /// 可选的工作区 VFS；动态插件通过 `vfs_*` 函数访问。
     vfs: Mutex<Option<ScopedWorkspace>>,
@@ -142,10 +142,10 @@ impl Host {
         self.ui.clone()
     }
 
-    /// 设置插件可见的执行根（FUSE 挂载点或宿主工作区目录）。
+    /// 设置插件可见的执行根（宿主工作区目录，或物化出来的临时副本）。
     ///
     /// 动态插件（如 `shell`）通过宿主函数 `workspace_root` 查询它，从而在
-    /// 挂载点里执行命令，而不是在进程 cwd 里。
+    /// 该目录里执行命令，而不是在进程 cwd 里。
     pub fn set_workspace_root(&self, root: impl Into<std::path::PathBuf>) {
         if let Ok(mut slot) = self.workspace_root.lock() {
             *slot = Some(root.into());

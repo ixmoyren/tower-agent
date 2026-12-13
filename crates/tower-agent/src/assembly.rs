@@ -33,7 +33,7 @@ pub use tower_agent_plugin_sdk::codemode::{Mount, SessionRoot};
 /// 宿主静态插件集合的组装器。
 pub struct HostPlugins {
     cwd: PathBuf,
-    /// 交给 shell / codemode 的执行根（FUSE 挂载点或宿主目录）；`None` 时用 `cwd`。
+    /// 交给 shell / codemode 的执行根（宿主目录或物化副本）；`None` 时用 `cwd`。
     exec_root: Option<PathBuf>,
     workspace: Workspace,
     extra: Vec<Arc<dyn StaticPlugin>>,
@@ -104,8 +104,8 @@ impl HostPlugins {
 
     /// 指定 shell / codemode 使用的执行根。
     ///
-    /// 传 FUSE 挂载点时，外部进程（shell、wasmtime）看到的是完整的 VFS 视图
-    /// （额外挂载、只读语义），而不是宿主根目录。
+    /// 传 `ExecutionRoot::Direct` 的宿主目录或 `Materialized` 的临时副本；
+    /// 没有 FUSE/WinFsp，所以这里只是一个真实目录路径。
     #[must_use]
     pub fn with_exec_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.exec_root = Some(root.into());
@@ -213,8 +213,8 @@ impl HostPlugins {
     pub fn host(mut self, ui: UiState) -> Result<Arc<Host>, PluginError> {
         let cwd = self.cwd.clone();
         let workspace = self.workspace.clone();
-        // 外部进程（shell / wasmtime）优先使用显式执行根（FUSE 挂载点），
-        // 这样它们看到的是 VFS 视图而不是宿主根目录。
+        // 外部进程（shell / wasmtime）优先使用显式执行根（宿主目录或物化副本），
+        // 这样它们看到的是该目录的内容，而不是进程 cwd。
         let exec_root = self.exec_root.clone().unwrap_or_else(|| cwd.clone());
         #[cfg(feature = "rquickjs")]
         let codemode = self.codemode.take();

@@ -192,12 +192,22 @@ impl CommandProviderService {
         let mut payload =
             serde_json::to_vec(&wire).map_err(|error| PiError::Serialization(error.to_string()))?;
         payload.push(b'\n');
-        stdin.write_all(&payload).await.map_err(|error| {
-            PiError::Transport(format!("provider sidecar write failed: {error}"))
-        })?;
-        stdin.shutdown().await.map_err(|error| {
-            PiError::Transport(format!("provider sidecar stdin close failed: {error}"))
-        })?;
+        // sidecar 不读 stdin 就直接退出（只按 argv/文件输出的脚本）时写端会拿到 EPIPE；
+        // 这是合法的 sidecar 形态，stdout 仍然要读，因此只把非 EPIPE 当传输失败。
+        if let Err(error) = stdin.write_all(&payload).await {
+            if error.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(PiError::Transport(format!(
+                    "provider sidecar write failed: {error}"
+                )));
+            }
+        }
+        if let Err(error) = stdin.shutdown().await {
+            if error.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(PiError::Transport(format!(
+                    "provider sidecar stdin close failed: {error}"
+                )));
+            }
+        }
         drop(stdin);
 
         let state = SidecarState {

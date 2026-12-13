@@ -309,8 +309,8 @@ impl Session {
 
     /// 与 [`Session::with_workspace_and_codemode`] 相同，但显式指定执行根。
     ///
-    /// `exec_root` 是 shell / codemode（wasmtime）看到的目录：传 FUSE 挂载点时，
-    /// 外部进程看到的是完整的 VFS 视图（额外挂载、只读语义），而不是宿主根。
+    /// `exec_root` 是 shell / codemode（wasmtime）看到的目录：`Direct` 宿主目录，
+    /// 或物化出来的临时副本（额外挂载、只读语义都在物化时已体现）。
     pub fn with_workspace_codemode_and_root(
         workspace: Workspace,
         exec_root: Option<PathBuf>,

@@ -91,7 +91,7 @@ impl FileSystem for WorkspaceFs {
 ### 5.1 本地/可信（保留 brush）
 
 - 继续用 brush，`cwd` = 执行根；
-- **当工作区有额外挂载、配额或审计需求时强制 `Mounted`**（FUSE），避免 `Direct` 绕过 VFS；没有这些需求时 `Direct` 保持零开销；
+- **默认构建没有 FUSE**：额外挂载 / 只读 / 配额 / 审计需求要么改用 bashkit + `WorkspaceFs`（进程内，全部走 `Workspace`），要么接受物化副本（`flush_back` 写回）；`Direct` 只适合“单根可写本地工作区”这种零开销场景；
 - 明确文档：**shell 不是沙箱**——`cd /` 可离开 cwd，外部命令直接使用宿主 PATH；FUSE 只保证“从 cwd 出发的相对路径”受 VFS 约束；
 - 补 shell 侧的硬限制：输出上限（已有截断）、超时（已有）、可选 cgroup/rlimit；
 - 若要“shell 只能看到工作区”，必须容器化或换 bashkit。

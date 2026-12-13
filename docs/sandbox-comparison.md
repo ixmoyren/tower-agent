@@ -20,7 +20,7 @@
 | 资源限制 | 命令数/循环/函数深度/输出/FS 大小/解析 fuel | memory/fuel/timeout + VFS 条目与字节上限 | wasm memory/epoch timeout；VFS 仅字节配额 |
 | 快照 | shell 状态 + VFS（分块 delta / fork） | pickle 状态快照 | materializer 导出目录；无 shell 状态 |
 | 多租户 | 每 `Bash` 实例独立 | Sandbox / pool，每实例独立 | 每会话 `Workspace`；跨会话共享锁与配额需显式共享 |
-| Windows | 专门处理 `vfs_join`、UNC/device、大小写 | WASI 跨平台 | 部分处理（保留名/大小写），WinFsp 未验证 |
+| Windows | 专门处理 `vfs_join`、UNC/device、大小写 | WASI 跨平台 | 部分处理（保留名/大小写）；无 FUSE/WinFsp 投影（已移除） |
 
 ## 2. VFS 抽象对照
 
@@ -45,14 +45,14 @@
 
 - `Backend` trait（`read/read_range/stat/list/write/create_dir/delete/rename/capabilities`），实现有 `StdFsBackend`（`tokio::fs`）与 `OpenDalBackend`（Memory/S3，`opendal` feature）。
 - `MountTable` 最长前缀匹配；`Workspace` 负责虚拟路径、只读挂载、配额、审计、CAS、命名空间合成（挂载点与祖先目录合成、shadow、递归进入子挂载）。
-- 宿主桥接：`ExecutionRoot::{Direct, Mounted(FUSE), Materialized(临时目录)}`；FUSE/WinFsp 把 VFS 投影成宿主目录供 shell/monty/wasmtime 使用；`materialize` 导出 + `flush_back` 写回。
+- 宿主桥接：`ExecutionRoot::{Direct, Materialized(临时目录)}`；只认宿主路径的执行器（monty、动态 shell）拿 `Direct` 或物化副本，wasmtime/WASI 解释器直接走 `tower-agent-sandbox::wasi`。FUSE/WinFsp 投影已于 2026-11 移除。
 - 路径安全：每挂载 `host_root` + `ensure_contained`（canonicalize 最近存在的祖先），根/mount 根保护、rename/copy 自嵌套拒绝。
 - 并发：进程级路径锁 + 本地 `flock` + 弱 ETag（`docs/vfs-concurrency.md`）。
 
 对照要点：
 
 - bashkit/eryx 的 VFS 是**能力边界**（guest 没有 VFS 之外的 syscall）；tower-agent 的 VFS 是**语义层**（宿主程序仍可直接 `open("/etc/passwd")`）。
-- bashkit 有 `OverlayFs`/`RootFs`/`NamespaceFs` 这类“组合语义”；tower-agent 有 `OpenDAL` 远端后端和 FUSE 投影，这是两者互补的方向。
+- bashkit 有 `OverlayFs`/`RootFs`/`NamespaceFs` 这类“组合语义”；tower-agent 有 `OpenDAL` 远端后端和一条 `wasi:filesystem` 投影（`tower-agent-sandbox::wasi`），这是两者互补的方向。
 - bashkit 的 `RealFs` 与 tower-agent 的 `StdFsBackend` 解决同一个问题（宿主目录安全映射），bashkit 对 Windows/符号链接/失败回滚写得更细。
 
 ## 3. 执行与沙箱边界
@@ -60,11 +60,11 @@
 | 执行器 | bashkit | eryx | tower-agent |
 |---|---|---|---|
 | shell | 进程内 Rust 解释器 | 无 | brush 进程内解释器，**可 spawn 宿主命令** |
-| 文件访问 | VFS trait | WASI VFS | shell 直接宿主 FS / FUSE；monty 经宿主函数；codemode 经 WASI preopen |
+| 文件访问 | VFS trait | WASI VFS | shell 直接宿主 FS（`Direct`）或 bashkit `WorkspaceFs`；monty 经宿主函数；codemode 经 WASI preopen |
 | 网络 | allowlist + 宿主 egress | 宿主 callback | shell 直连 |
 | 内存/CPU | 解释器内预算 | wasm memory/fuel/timeout | wasm memory/epoch；shell 只有 timeout |
 
-tower-agent 的 shell 是“用户本机 shell”定位：`ShellTool` 用 brush 构建，`kill_external_commands_on_drop(true)` 说明会启动外部命令；`ShellTool` 只有 `timeout` 与输出截断，没有内存/CPU/FS 配额。`ExecutionRoot::Direct` 时它直接拿到宿主目录；`Mounted` 时才受 VFS 的只读/挂载视图约束，但仍是宿主进程。
+tower-agent 的 shell 已切到 bashkit + `WorkspaceFs`（进程内，文件操作全部走 `Workspace`）；本地“用户本机 shell”形态保留 brush 时 `ExecutionRoot::Direct` 直接拿到宿主目录，绕过 VFS 的只读/配额/审计。FUSE/WinFsp 投影已移除，因此“额外挂载 / 只读 / 配额 / 审计”只能靠 bashkit `WorkspaceFs` 或物化副本（`flush_back` 写回）表达。
 
 monty 是 WASM 组件，但它的 OS 调用由宿主函数 `fs::handle` 直接服务，路径只做词法包含（`root.join(relative).starts_with(root)`），没有 canonicalize/符号链接校验；只读工作区物化后可写（写后丢弃）。
 
@@ -100,7 +100,7 @@ codemode 的 JS `fs.*` 限制在会话根；`exec` 的 coreutils 是 WASM 组件
 
 - bashkit 适合**强隔离、可快照、纯内存/虚拟 FS** 的场景；代价是重实现 167 个命令、宿主 FS 只能通过 `RealFs` 显式打开。
 - eryx 适合**不可信 Python + WASI 能力模型**；代价是 CPython/WASM 体积、原生扩展的 late-linking 复杂度。
-- tower-agent 适合**编码 agent 操作真实工作区**；优势是 OpenDAL 远端后端、FUSE 投影、与工具/审计/配额的一体化；短板是 shell/monty 的宿主旁路与资源限制不足。
+- tower-agent 适合**编码 agent 操作真实工作区**；优势是 OpenDAL 远端后端、WASI VFS 投影、与工具/审计/配额的一体化；短板是 shell/monty 的宿主旁路（`Direct`）与资源限制不足。
 
 三者可以组合：用 tower-agent 的 Workspace 做工作区语义与远端存储，把 shell 类执行器换成 bashkit 式进程内解释器，把 Python/JS 执行器放到 eryx 式 WASI VFS 后面；这需要在 `ExecutionRoot` 之外再加一个“解释器内 VFS 桥”。
 

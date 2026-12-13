@@ -27,10 +27,10 @@ pub mod jit_host;
 pub mod provider;
 #[cfg(feature = "storage")]
 pub mod storage;
-#[cfg(feature = "vfs")]
-pub mod truncate;
-pub mod vfs;
 pub mod tool;
+pub mod truncate;
+#[cfg(feature = "vfs")]
+pub mod vfs;
 #[cfg(feature = "wasmtime")]
 pub use tower_agent_sandbox::wasm as wasmtime;
 
