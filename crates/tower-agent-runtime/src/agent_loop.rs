@@ -15,7 +15,7 @@
 
 use std::{
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{
@@ -29,6 +29,7 @@ use tower_agent_provider::{
     Message, Model, ModelThinkingLevel, SimpleStreamOptions, StopReason, StreamRequest,
     SystemMessage, Tool, ToolCall, ToolResultMessage, TranscriptContext, Usage,
 };
+use tracing::Instrument as _;
 
 use crate::{
     AgentError, AgentEvent, AgentMessage, AgentTool, AgentToolResult, ToolCallRequest,
@@ -336,105 +337,42 @@ async fn run_loop<S: EventSink>(
     let mut explicit_continuation = false;
     let mut pending_messages = poll_steering(&config, signal).await;
     let mut has_completed_turn = false;
+    let mut turn_index = 0u64;
 
     'outer: loop {
         let mut has_more_tool_calls = true;
 
         while has_more_tool_calls || !pending_messages.is_empty() {
-            if has_completed_turn {
-                // prepareNextTurn / prepareRequest 钩子尚未移植（见 design.md 第 9 节后续步骤）。
-                if pending_messages.is_empty() {
-                    pending_messages = poll_steering(&config, signal).await;
-                }
-                sink.emit(AgentEvent::TurnStart).await;
-            }
-
-            for message in declare_tool_changes(&current, std::mem::take(&mut pending_messages)) {
-                emit_message_lifecycle(sink, &message).await;
-                current.messages.push(message.clone());
-                new_messages.push(message);
-            }
-
-            let message =
-                stream_assistant_response(&mut current, &config, signal, sink, stream_fn.clone())
-                    .await?;
-            let assistant = assistant_message(message.clone());
-            new_messages.push(assistant.clone());
-
-            if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
-                await_finish_turn(
-                    &config,
-                    &message,
-                    Vec::new(),
-                    current.clone(),
-                    &new_messages,
-                )
-                .await;
-                sink.emit(AgentEvent::TurnEnd {
-                    message: assistant,
-                    tool_results: Vec::new(),
-                })
-                .await;
-                sink.emit(AgentEvent::AgentEnd {
-                    messages: new_messages.clone(),
-                })
-                .await;
-                return Ok(new_messages);
-            }
-
-            let tool_calls = collect_tool_calls(&message);
-            let mut tool_results: Vec<ToolResultMessage> = Vec::new();
-            has_more_tool_calls = false;
-            if !tool_calls.is_empty() {
-                let batch = if message.stop_reason == StopReason::Length {
-                    fail_truncated_tool_calls(&tool_calls, sink).await
-                } else {
-                    execute_tool_calls(
-                        current.clone(),
-                        &message,
-                        &config,
-                        &tool_calls,
-                        signal,
-                        sink,
-                    )
-                    .await?
-                };
-                tool_results.extend(batch.messages);
-                has_more_tool_calls = !batch.terminate;
-                for result in &tool_results {
-                    let message = AgentMessage::Message(Message::ToolResult(result.clone()));
-                    current.messages.push(message.clone());
-                    new_messages.push(message);
-                }
-            }
-
-            let decision = await_finish_turn(
+            let span = tracing::info_span!(
+                "agent.turn",
+                "agent.turn.index" = turn_index,
+                "agent.tool_calls.count" = tracing::field::Empty,
+                "agent.stop_reason" = tracing::field::Empty,
+            );
+            let outcome = run_turn(
+                &mut current,
+                &mut new_messages,
+                &mut pending_messages,
+                &mut has_more_tool_calls,
+                &mut has_completed_turn,
+                &mut explicit_continuation,
                 &config,
-                &message,
-                tool_results.clone(),
-                current.clone(),
-                &new_messages,
+                sink,
+                signal,
+                stream_fn.clone(),
             )
-            .await;
-            sink.emit(AgentEvent::TurnEnd {
-                message: assistant,
-                tool_results,
-            })
-            .await;
-            has_completed_turn = true;
-
-            if decision == Some(TurnDecision::End) {
-                sink.emit(AgentEvent::AgentEnd {
-                    messages: new_messages.clone(),
-                })
-                .await;
+            .instrument(span)
+            .await?;
+            turn_index += 1;
+            tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    monotonic_counter.agent_turns = 1_u64,
+                }
+            );
+            if matches!(outcome, TurnOutcome::Done) {
                 return Ok(new_messages);
-            }
-
-            explicit_continuation = decision == Some(TurnDecision::Continue);
-            pending_messages = poll_steering(&config, signal).await;
-            if has_more_tool_calls || !pending_messages.is_empty() {
-                explicit_continuation = false;
             }
         }
 
@@ -456,6 +394,114 @@ async fn run_loop<S: EventSink>(
     })
     .await;
     Ok(new_messages)
+}
+
+enum TurnOutcome {
+    Next,
+    Done,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_turn<S: EventSink>(
+    current: &mut AgentContext,
+    new_messages: &mut Vec<AgentMessage>,
+    pending_messages: &mut Vec<AgentMessage>,
+    has_more_tool_calls: &mut bool,
+    has_completed_turn: &mut bool,
+    explicit_continuation: &mut bool,
+    config: &LoopConfig,
+    sink: &S,
+    signal: &CancellationToken,
+    stream_fn: BoxStreamService,
+) -> Result<TurnOutcome, AgentError> {
+    if *has_completed_turn {
+        // prepareNextTurn / prepareRequest 钩子尚未移植（见 design.md 第 9 节后续步骤）。
+        if pending_messages.is_empty() {
+            *pending_messages = poll_steering(config, signal).await;
+        }
+        sink.emit(AgentEvent::TurnStart).await;
+    }
+
+    for message in declare_tool_changes(current, std::mem::take(pending_messages)) {
+        emit_message_lifecycle(sink, &message).await;
+        current.messages.push(message.clone());
+        new_messages.push(message);
+    }
+
+    let message = stream_assistant_response(current, config, signal, sink, stream_fn).await?;
+    let assistant = assistant_message(message.clone());
+    new_messages.push(assistant.clone());
+    tracing::Span::current().record("agent.stop_reason", message.stop_reason.as_str());
+
+    if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
+        await_finish_turn(
+            config,
+            &message,
+            Vec::new(),
+            current.clone(),
+            new_messages.as_slice(),
+        )
+        .await;
+        sink.emit(AgentEvent::TurnEnd {
+            message: assistant,
+            tool_results: Vec::new(),
+        })
+        .await;
+        sink.emit(AgentEvent::AgentEnd {
+            messages: new_messages.clone(),
+        })
+        .await;
+        return Ok(TurnOutcome::Done);
+    }
+
+    let tool_calls = collect_tool_calls(&message);
+    tracing::Span::current().record("agent.tool_calls.count", tool_calls.len() as u64);
+    let mut tool_results: Vec<ToolResultMessage> = Vec::new();
+    *has_more_tool_calls = false;
+    if !tool_calls.is_empty() {
+        let batch = if message.stop_reason == StopReason::Length {
+            fail_truncated_tool_calls(&tool_calls, sink).await
+        } else {
+            execute_tool_calls(current.clone(), &message, config, &tool_calls, signal, sink).await?
+        };
+        tool_results.extend(batch.messages);
+        *has_more_tool_calls = !batch.terminate;
+        for result in &tool_results {
+            let message = AgentMessage::Message(Message::ToolResult(result.clone()));
+            current.messages.push(message.clone());
+            new_messages.push(message);
+        }
+    }
+
+    let decision = await_finish_turn(
+        config,
+        &message,
+        tool_results.clone(),
+        current.clone(),
+        new_messages.as_slice(),
+    )
+    .await;
+    sink.emit(AgentEvent::TurnEnd {
+        message: assistant,
+        tool_results,
+    })
+    .await;
+    *has_completed_turn = true;
+
+    if decision == Some(TurnDecision::End) {
+        sink.emit(AgentEvent::AgentEnd {
+            messages: new_messages.clone(),
+        })
+        .await;
+        return Ok(TurnOutcome::Done);
+    }
+
+    *explicit_continuation = decision == Some(TurnDecision::Continue);
+    *pending_messages = poll_steering(config, signal).await;
+    if *has_more_tool_calls || !pending_messages.is_empty() {
+        *explicit_continuation = false;
+    }
+    Ok(TurnOutcome::Next)
 }
 
 async fn await_finish_turn(
@@ -510,6 +556,117 @@ async fn stream_assistant_response<S: EventSink>(
     sink: &S,
     stream_fn: BoxStreamService,
 ) -> Result<AssistantMessage, AgentError> {
+    let model = &config.model;
+    let span = tracing::info_span!(
+        "gen_ai.chat",
+        "otel.kind" = "client",
+        "gen_ai.operation.name" = "chat",
+        "gen_ai.provider.name" = %model.provider,
+        "gen_ai.request.model" = %model.id,
+        "gen_ai.request.stream" = true,
+        "gen_ai.usage.input_tokens" = tracing::field::Empty,
+        "gen_ai.usage.output_tokens" = tracing::field::Empty,
+        "gen_ai.usage.cache_read.input_tokens" = tracing::field::Empty,
+        "gen_ai.usage.cache_write.input_tokens" = tracing::field::Empty,
+        "gen_ai.response.finish_reasons" = tracing::field::Empty,
+        "agent.llm.ttft_ms" = tracing::field::Empty,
+        "gen_ai.prompt" = tracing::field::Empty,
+        "error.type" = tracing::field::Empty,
+        "otel.status_code" = tracing::field::Empty,
+    );
+    let started = Instant::now();
+    let result =
+        async { stream_assistant_response_inner(context, config, signal, sink, stream_fn).await }
+            .instrument(span.clone())
+            .await;
+    match &result {
+        Ok(message) => {
+            span.record("gen_ai.usage.input_tokens", message.usage.input);
+            span.record("gen_ai.usage.output_tokens", message.usage.output);
+            span.record(
+                "gen_ai.usage.cache_read.input_tokens",
+                message.usage.cache_read,
+            );
+            span.record(
+                "gen_ai.usage.cache_write.input_tokens",
+                message.usage.cache_write,
+            );
+            span.record(
+                "gen_ai.response.finish_reasons",
+                message.stop_reason.as_str(),
+            );
+            tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    monotonic_counter.agent_llm_requests = 1_u64,
+                    provider = %model.provider,
+                    model = %model.id,
+                    status = "ok",
+                }
+            );
+            tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    histogram.agent_llm_duration = started.elapsed().as_secs_f64(),
+                    provider = %model.provider,
+                    model = %model.id,
+                }
+            );
+            tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    histogram.gen_ai_client_token_usage = message.usage.input as f64,
+                    token_type = "input",
+                    provider = %model.provider,
+                    model = %model.id,
+                }
+            );
+            tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    histogram.gen_ai_client_token_usage = message.usage.output as f64,
+                    token_type = "output",
+                    provider = %model.provider,
+                    model = %model.id,
+                }
+            );
+        }
+        Err(error) => {
+            span.record("error.type", "provider");
+            span.record("otel.status_code", "ERROR");
+            tracing::warn!(
+                target: "tower_agent::agent",
+                provider = %model.provider,
+                model = %model.id,
+                error = %error,
+                "provider request failed"
+            );
+            tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    monotonic_counter.agent_llm_requests = 1_u64,
+                    provider = %model.provider,
+                    model = %model.id,
+                    status = "error",
+                }
+            );
+        }
+    }
+    result
+}
+
+async fn stream_assistant_response_inner<S: EventSink>(
+    context: &mut AgentContext,
+    config: &LoopConfig,
+    signal: &CancellationToken,
+    sink: &S,
+    stream_fn: BoxStreamService,
+) -> Result<AssistantMessage, AgentError> {
     let mut messages = context.messages.clone();
     if let Some(transform) = &config.transform_context {
         messages = transform(messages, signal.clone()).await;
@@ -540,6 +697,11 @@ async fn stream_assistant_response<S: EventSink>(
             context: TranscriptContext::new(llm_messages),
             options,
         };
+        if tower_agent_core::observability::content_capture()
+            && let Ok(prompt) = serde_json::to_string(request.context.messages())
+        {
+            tracing::Span::current().record("gen_ai.prompt", truncate_content(&prompt));
+        }
 
         let start_len = context.messages.len();
         let outcome = consume_response(context, config, sink, stream_fn.clone(), request).await;
@@ -597,8 +759,22 @@ async fn consume_response<S: EventSink>(
     let mut stream = stream_fn.oneshot(request).await?;
     let mut partial: Option<AssistantMessage> = None;
     let mut added_partial = false;
+    let started = Instant::now();
+    let mut first_chunk = true;
 
     while let Some(event) = stream.next().await {
+        if first_chunk {
+            first_chunk = false;
+            let ttft_ms = started.elapsed().as_millis() as u64;
+            tracing::Span::current().record("agent.llm.ttft_ms", ttft_ms);
+            tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    histogram.agent_llm_ttft = started.elapsed().as_secs_f64(),
+                }
+            );
+        }
         match event {
             AssistantMessageEvent::Start { partial: p } => {
                 partial = Some(p.clone());
@@ -1003,6 +1179,18 @@ async fn prepare_tool_call(
     }))
 }
 
+fn truncate_content(value: &str) -> &str {
+    const MAX: usize = 4096;
+    if value.len() <= MAX {
+        return value;
+    }
+    let mut end = MAX;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
 async fn execute_prepared<U>(
     prepared: PreparedToolCall,
     signal: &CancellationToken,
@@ -1011,17 +1199,78 @@ async fn execute_prepared<U>(
 where
     U: Fn(AgentToolResult) -> BoxFut<()> + Send,
 {
-    let request = ToolCallRequest {
-        tool_call: prepared.tool_call.clone(),
-        signal: Some(signal.clone()),
-    };
-    match prepared.tool.call(request).await {
-        Ok(stream) => drain_tool_stream(stream, prepared.tool_call.name.clone(), on_update).await,
-        Err(error) => ExecutedToolCall {
-            result: error_tool_result(error.to_string()),
-            is_error: true,
-        },
+    let tool_name = prepared.tool_call.name.clone();
+    let call_id = prepared.tool_call.id.clone();
+    let span = tracing::info_span!(
+        "tool.call",
+        "gen_ai.tool.name" = %tool_name,
+        "gen_ai.tool.call.id" = %call_id,
+        "tool.is_error" = tracing::field::Empty,
+        "tool.result.blocks" = tracing::field::Empty,
+        "tool.args.json" = tracing::field::Empty,
+        "tool.result.text" = tracing::field::Empty,
+        "otel.status_code" = tracing::field::Empty,
+    );
+    let args_json = tower_agent_core::observability::content_capture()
+        .then(|| serde_json::to_string(&prepared.args).ok())
+        .flatten();
+    let started = Instant::now();
+    let executed = async move {
+        let request = ToolCallRequest {
+            tool_call: prepared.tool_call.clone(),
+            signal: Some(signal.clone()),
+        };
+        match prepared.tool.call(request).await {
+            Ok(stream) => {
+                drain_tool_stream(stream, prepared.tool_call.name.clone(), on_update).await
+            }
+            Err(error) => ExecutedToolCall {
+                result: error_tool_result(error.to_string()),
+                is_error: true,
+            },
+        }
     }
+    .instrument(span.clone())
+    .await;
+    span.record("tool.is_error", executed.is_error);
+    span.record("tool.result.blocks", executed.result.content.len() as u64);
+    if tower_agent_core::observability::content_capture() {
+        if let Some(args) = &args_json {
+            span.record("tool.args.json", truncate_content(args));
+        }
+        let text = executed
+            .result
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        span.record("tool.result.text", truncate_content(&text));
+    }
+    if executed.is_error {
+        span.record("error.type", "tool");
+        span.record("otel.status_code", "ERROR");
+    }
+    tracing::event!(
+        target: "tower_metrics",
+        tracing::Level::INFO,
+        {
+            monotonic_counter.agent_tool_calls = 1_u64,
+            tool = %tool_name,
+            status = if executed.is_error { "error" } else { "ok" },
+        }
+    );
+    tracing::event!(
+        target: "tower_metrics",
+        tracing::Level::INFO,
+        {
+            histogram.agent_tool_duration = started.elapsed().as_secs_f64(),
+            tool = %tool_name,
+        }
+    );
+    executed
 }
 
 async fn drain_tool_stream<U>(

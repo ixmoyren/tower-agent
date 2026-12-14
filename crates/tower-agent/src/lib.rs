@@ -26,6 +26,8 @@ pub use tower_agent_vfs as vfs;
 
 pub mod assembly;
 
+#[cfg(feature = "observability")]
+pub use tower_agent_observability as observability;
 #[cfg(feature = "mcp")]
 pub use tower_agent_plugin_mcp as mcp;
 #[cfg(feature = "monty")]

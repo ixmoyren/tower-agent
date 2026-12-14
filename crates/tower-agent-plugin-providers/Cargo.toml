@@ -10,6 +10,8 @@ workspace = true
 
 [features]
 test-util = []
+# 由 tower-agent 的 `observability` feature 间接开启；默认不引入 OTel。
+observability = ["dep:tower-agent-observability"]
 
 [dependencies]
 futures-util.workspace = true
@@ -19,6 +21,7 @@ tokio = { workspace = true, features = ["process", "io-util"] }
 tower.workspace = true
 tower-agent-plugin-sdk = { workspace = true, features = ["provider"] }
 tower-agent-provider.workspace = true
+tower-agent-observability = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytes = "1.12.1"

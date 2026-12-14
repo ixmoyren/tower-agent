@@ -16,6 +16,7 @@ use std::{
 use std::path::Path;
 
 use futures_util::StreamExt as _;
+use tracing::Instrument as _;
 use semver::Version;
 use serde_json::{Value, json};
 use tower_agent_core::{
@@ -534,6 +535,40 @@ impl Host {
 
     /// 派发一次宿主调用（沙箱脚本、动态库或宿主自身都可以走这里）。
     pub async fn dispatch(&self, call: HostCall) -> Result<Value, String> {
+        let plugin = call.plugin.clone();
+        let function = call.function.clone();
+        let span = tracing::info_span!(
+            "plugin.exec",
+            "plugin.id" = %plugin,
+            "plugin.call" = %function,
+        );
+        let started = std::time::Instant::now();
+        let result = async move { self.dispatch_inner(call).await }
+            .instrument(span)
+            .await;
+        let status = if result.is_ok() { "ok" } else { "error" };
+        tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    monotonic_counter.agent_plugin_calls = 1_u64,
+                    call = %function,
+                    status = status,
+                }
+        );
+        if result.is_err() {
+            tracing::debug!(
+                target: "tower_agent::plugin",
+                plugin = %plugin,
+                call = %function,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "plugin host call failed"
+            );
+        }
+        result
+    }
+
+    async fn dispatch_inner(&self, call: HostCall) -> Result<Value, String> {
         match call.function.as_str() {
             "exec" | "__codemode_exec" => {
                 self.authorize(&call.plugin, Capability::Exec)?;
@@ -561,7 +596,12 @@ impl Host {
             "log" => {
                 self.authorize(&call.plugin, Capability::State)?;
                 let message = arg_str(&call, 0, "message").unwrap_or_default();
-                eprintln!("[plugin {}] {message}", call.plugin);
+                tracing::info!(
+                    target: "tower_agent::plugin",
+                    plugin = %call.plugin,
+                    message = %message,
+                    "plugin log"
+                );
                 Ok(Value::Null)
             }
             "state_set" => {
@@ -637,6 +677,7 @@ impl Host {
 
     /// 卸载一个插件：先清理它的 vfs 句柄与 temp，再从注册表移除并重新解析。
     pub async fn unload_plugin(&self, name: &str) -> Result<(), PluginError> {
+        tracing::info!(target: "tower_agent::plugin", plugin = %name, "plugin unload");
         self.cleanup_plugin_vfs(name).await;
         self.with_registry_mut(|registry| {
             registry.remove(name);
@@ -1181,6 +1222,7 @@ impl Host {
             }
         }?;
         if !loaded.is_empty() {
+            tracing::info!(target: "tower_agent::plugin", plugins = ?loaded, "dynamic plugins loaded");
             self.resolve_and_apply()?;
         }
         Ok(loaded)

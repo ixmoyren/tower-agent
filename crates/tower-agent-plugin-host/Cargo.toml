@@ -13,6 +13,7 @@ default = ["dynamic"]
 dynamic = ["tower-agent-plugin/dynamic"]
 
 [dependencies]
+tracing = { workspace = true }
 tower-agent-core = { workspace = true }
 tower-agent-runtime = { workspace = true }
 tower-agent-plugin = { workspace = true }

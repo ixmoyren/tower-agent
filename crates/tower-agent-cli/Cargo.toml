@@ -31,8 +31,13 @@ rquickjs = [
 dynamic = ["tower-agent/dynamic"]
 ui = ["tower-agent/ui"]
 storage-turso = ["tower-agent/storage-turso"]
+# 本地结构化日志 + OTLP trace/metrics（默认关闭）。
+observability = ["tower-agent/observability"]
+observability-logs = ["observability", "tower-agent/observability-logs"]
+observability-grpc = ["observability", "tower-agent/observability-grpc"]
 
 [dependencies]
+tracing = { workspace = true }
 tower-agent-tui = { workspace = true }
 clap = { workspace = true }
 futures-util = { workspace = true }

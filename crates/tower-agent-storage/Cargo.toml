@@ -7,6 +7,7 @@ description = "Namespaced key-value storage core for tower-agent (no plugin depe
 publish = false
 
 [dependencies]
+tracing = { workspace = true }
 futures-util.workspace = true
 semver = { workspace = true }
 serde.workspace = true

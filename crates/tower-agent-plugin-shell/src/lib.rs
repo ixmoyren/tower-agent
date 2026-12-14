@@ -205,7 +205,7 @@ extern "C" fn shell_shutdown() {
                     let _ = done.send(());
                 });
             if joiner.is_err() || wait.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
-                eprintln!("shell worker did not stop within 2s; detaching thread");
+                tracing::warn!(target: "tower_agent::plugin", "shell worker did not stop within 2s; detaching thread");
             }
         }
     }

@@ -4,6 +4,8 @@
 //! 工具边界、生命周期钩子层、typed 工具注册、错误与取消约定。有状态运行时（编排循环、
 //! 队列、事件总线）位于 `tower-agent-runtime`。
 
+pub mod observability;
+
 mod error;
 mod event;
 pub mod layer;

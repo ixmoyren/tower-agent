@@ -383,6 +383,14 @@ impl ShutdownCoordinator {
             hook_errors = report.hook_errors.len(),
             "shutdown: completed"
         );
+        tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    histogram.agent_shutdown_duration = (report.drain_duration + report.hooks_duration).as_secs_f64(),
+                    forced = report.forced,
+                }
+        );
         *self.inner.phase.lock().expect("shutdown phase poisoned") = Phase::Stopped(report.clone());
         self.inner.stopped.notify_waiters();
         report

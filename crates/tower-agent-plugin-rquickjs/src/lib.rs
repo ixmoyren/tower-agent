@@ -778,7 +778,7 @@ impl HostBackend {
 
     fn log(&self, level: &str, message: &str) -> Result<bool, String> {
         self.authorize(Capability::State)?;
-        eprintln!("[codemode {level}] {message}");
+        tracing::info!(target: "tower_agent::codemode", level = %level, message = %message, "codemode log");
         Ok(true)
     }
 

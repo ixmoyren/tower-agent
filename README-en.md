@@ -56,6 +56,8 @@ used directly as a library.
 - **Frontend separation**: `tower-agent-plugin-ui` owns rendering-independent state reduction,
   commands, and host interfaces; `tower-agent-tui` handles only ratatui and terminal
   integration. GUIs and axum services can consume the UI backend directly.
+- **Optional observability**: the `observability` feature adds structured logs plus
+  OpenTelemetry traces/metrics; default builds pull no OTel dependencies.
 - **Embeddable graceful shutdown**: `ShutdownCoordinator` rejects new work, drains active
   requests, forces cancellation after a deadline, and closes plugins and storage through a
   common hook interface. It integrates directly with Axum's graceful shutdown.
@@ -224,6 +226,7 @@ See [`docs/overview.md`](docs/overview.md) for the complete index. Frequently us
 - [`docs/mcp.md`](docs/mcp.md): MCP client static plugin, storage configuration, tool mapping, and shutdown.
 - [`docs/sdk.md`](docs/sdk.md): plugin SDK features, extension points, and script capabilities.
 - [`docs/storage.md`](docs/storage.md): storage plugins, the single active backend, and migration.
+- [`docs/observability.md`](docs/observability.md): OpenTelemetry instrumentation, sampling, performance budget, and rollout.
 - [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md): draining, forced cancellation, and resource shutdown.
 - [`docs/codemode.md`](docs/codemode.md): codemode/JIT positioning, interpreter routing, and Wasm implementation notes.
 - [`docs/roadmap.md`](docs/roadmap.md): outstanding work and suggested order.

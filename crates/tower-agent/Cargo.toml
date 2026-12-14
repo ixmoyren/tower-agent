@@ -34,6 +34,11 @@ mcp = ["dep:tower-agent-plugin-mcp"]
 monty = ["codemode", "jit", "dep:tower-agent-plugin-monty"]
 # rquickjs 解释器实现。
 rquickjs = ["codemode", "jit", "dep:tower-agent-plugin-rquickjs"]
+# 可选可观测性：本地结构化日志 + OTLP trace/metrics。
+observability = ["dep:tower-agent-observability", "tower-agent-plugin-providers/observability"]
+# OTLP logs / gRPC 传输的可选扩展。
+observability-logs = ["observability", "tower-agent-observability/otlp-logs"]
+observability-grpc = ["observability", "tower-agent-observability/otlp-grpc"]
 
 [dependencies]
 tower-agent-core = { workspace = true }
@@ -53,6 +58,7 @@ tower-agent-plugin-turso = { workspace = true, optional = true }
 tower-agent-plugin-ui = { workspace = true, optional = true }
 tower-agent-plugin-providers.workspace = true
 tower-agent-plugin-mcp = { workspace = true, optional = true }
+tower-agent-observability = { workspace = true, optional = true }
 
 tokio.workspace = true
 

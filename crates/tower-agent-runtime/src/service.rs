@@ -26,6 +26,7 @@ use tower_agent_core::{
 };
 use tokio_util::sync::CancellationToken;
 use tower_agent_provider::{BoxStreamService, Message, Model, StopReason};
+use tracing::Instrument as _;
 
 use crate::{
     Agent, AgentOptions, ShutdownCoordinator, ShutdownGuard,
@@ -155,6 +156,24 @@ impl AgentService {
 
     /// 跑一次无状态 run，返回本次新增的消息与汇总。
     pub async fn run(&self, request: AgentRequest) -> Result<AgentResponse, AgentError> {
+        let session_id = request.session_id.clone().unwrap_or_default();
+        let model = self.template().initial.model.clone().unwrap_or_default();
+        let span = tracing::info_span!(
+            "agent.request",
+            "gen_ai.operation.name" = "invoke_agent",
+            "agent.name" = "tower-agent",
+            "agent.session_id" = %session_id,
+            "agent.input.messages" = request.messages.len(),
+            "agent.tools.count" = request.tools.as_ref().map_or(0, Vec::len),
+            "gen_ai.request.model" = %model.id,
+            "gen_ai.provider.name" = %model.provider,
+        );
+        async move { self.run_inner(request).await }
+            .instrument(span)
+            .await
+    }
+
+    async fn run_inner(&self, request: AgentRequest) -> Result<AgentResponse, AgentError> {
         let _guard = self.track_operation()?;
         let session = request.session_id.clone();
         let agent = self.prepare(request).await;
@@ -181,6 +200,17 @@ impl AgentService {
     /// 跑一次流式 run，返回事件流（`AgentEventStream`）。
     pub fn run_stream(&self, request: AgentRequest) -> AgentEventStream {
         let model = self.template().initial.model.clone().unwrap_or_default();
+        let span = tracing::info_span!(
+            "agent.request",
+            "gen_ai.operation.name" = "invoke_agent",
+            "agent.name" = "tower-agent",
+            "agent.stream" = true,
+            "agent.session_id" = %request.session_id.clone().unwrap_or_default(),
+            "agent.input.messages" = request.messages.len(),
+            "agent.tools.count" = request.tools.as_ref().map_or(0, Vec::len),
+            "gen_ai.request.model" = %model.id,
+            "gen_ai.provider.name" = %model.provider,
+        );
         let guard = match self.track_operation() {
             Ok(guard) => guard,
             Err(error) => return failed_stream(&model, &error),
@@ -249,7 +279,7 @@ impl AgentService {
                 emit_failure(&tx, &model, &error);
             }
             drop(tx);
-        });
+        }.instrument(span));
         Box::pin(CancelOnDrop {
             inner: Box::pin(ReceiverStream { rx }),
             cancel: local_cancel,
@@ -413,6 +443,11 @@ impl Service<AgentRequest> for AgentPool {
                     Poll::Ready(Ok(permit)) => {
                         self.permit = permit;
                         self.pending = None;
+                        tracing::event!(
+                                target: "tower_metrics",
+                                tracing::Level::INFO,
+                                { counter.agent_pool_queued = -1_i64 }
+                        );
                         return Poll::Ready(Ok(()));
                     }
                     Poll::Ready(Err(error)) => {
@@ -428,6 +463,11 @@ impl Service<AgentRequest> for AgentPool {
                     return Poll::Ready(Ok(()));
                 }
                 Err(TryAcquireError::NoPermits) => {
+                    tracing::event!(
+                            target: "tower_metrics",
+                            tracing::Level::INFO,
+                            { counter.agent_pool_queued = 1_i64 }
+                    );
                     let permits = Arc::clone(&self.permits);
                     let shutdown = self.service.shutdown().cloned();
                     self.pending = Some(Box::pin(async move {
@@ -461,7 +501,18 @@ impl Service<AgentRequest> for AgentPool {
         let permit = self.permit.take();
         Box::pin(async move {
             let _permit = permit;
-            service.run(request).await
+            tracing::event!(
+                    target: "tower_metrics",
+                    tracing::Level::INFO,
+                    { counter.agent_pool_inflight = 1_i64 }
+            );
+            let result = service.run(request).await;
+            tracing::event!(
+                    target: "tower_metrics",
+                    tracing::Level::INFO,
+                    { counter.agent_pool_inflight = -1_i64 }
+            );
+            result
         })
     }
 }

@@ -274,8 +274,10 @@ fn configure_cache(config: &mut Config, cache_dir: Option<PathBuf>) {
 fn warn_no_cache(reason: &str) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        eprintln!(
-            "tower-agent-plugin-sdk/wasmtime: JIT 缓存不可用（{reason}），组件每次都会重新编译（冷启动可达数秒到十几秒）"
+        tracing::warn!(
+            target: "tower_agent::sandbox",
+            %reason,
+            "wasmtime JIT 缓存不可用，组件每次都会重新编译（冷启动可达数秒到十几秒）"
         );
     });
 }

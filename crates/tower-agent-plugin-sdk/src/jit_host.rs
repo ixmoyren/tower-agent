@@ -400,7 +400,7 @@ impl JitHost {
         let records = match effective_script_records(&storage).await {
             Ok(records) => records,
             Err(error) => {
-                eprintln!("加载 JIT 脚本失败：{error}");
+                tracing::warn!(target: "tower_agent::plugin", %error, "加载 JIT 脚本失败");
                 return 0;
             }
         };
@@ -410,9 +410,11 @@ impl JitHost {
                 continue;
             }
             let Some(language) = ScriptLanguage::parse(&record.language) else {
-                eprintln!(
-                    "跳过 JIT 脚本 `{}`：未知语言 `{}`",
-                    record.name, record.language
+                tracing::warn!(
+                    target: "tower_agent::plugin",
+                    plugin = %record.name,
+                    language = %record.language,
+                    "跳过 JIT 脚本：未知语言"
                 );
                 continue;
             };
@@ -420,7 +422,7 @@ impl JitHost {
                 match serde_json::from_value::<ScriptPermissions>(record.permissions.clone()) {
                     Ok(permissions) => permissions,
                     Err(error) => {
-                        eprintln!("跳过 JIT 脚本 `{}`：权限元数据无效：{error}", record.name);
+                        tracing::warn!(target: "tower_agent::plugin", plugin = %record.name, %error, "跳过 JIT 脚本：权限元数据无效");
                         continue;
                     }
                 };
@@ -446,7 +448,7 @@ impl JitHost {
                 .await
             {
                 Ok(_) => loaded += 1,
-                Err(error) => eprintln!("加载 JIT 脚本 `{}` 失败：{error}", record.name),
+                Err(error) => tracing::warn!(target: "tower_agent::plugin", plugin = %record.name, %error, "加载 JIT 脚本失败"),
             }
         }
         loaded

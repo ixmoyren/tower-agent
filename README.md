@@ -48,6 +48,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 - **双响应形态**：非流式 `AgentResponse`（流式事件的 fold）与流式 `AgentEventStream`
   （`BoxStream<AgentEvent>`），可直接对接 TUI、SSE 或其他事件消费者。
 - **稳定协议**：帧格式 / 严格 CBOR 子集 / RPC 信封（`tower-agent-protocol`）。
+- **可选可观测性**：`observability` feature 提供结构化日志与 OpenTelemetry trace/metrics；默认构建不引入 OTel 依赖。
 
 ## 架构
 
@@ -210,6 +211,7 @@ tower-agent/
 - [`docs/storage.md`](docs/storage.md)：Storage 插件、单活跃后端和迁移。
 - [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md)：请求排空、强制取消与资源关闭。
 - [`docs/codemode.md`](docs/codemode.md)：codemode/JIT 定位、解释器路由和 Wasm 实现记录。
+- [`docs/observability.md`](docs/observability.md)：OpenTelemetry 埋点、采样、性能预算与落地阶段。
 - [`docs/roadmap.md`](docs/roadmap.md)：未完成事项与建议顺序。
 - [`docs/architecture-review.md`](docs/architecture-review.md)：重构前历史快照。
 

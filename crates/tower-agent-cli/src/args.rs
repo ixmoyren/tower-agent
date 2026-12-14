@@ -75,7 +75,7 @@ pub enum StorageAction {
 }
 
 /// 解析后的命令行参数。
-#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+#[derive(Debug, Clone, PartialEq, Parser)]
 #[command(
     name = "tower-agent",
     version,
@@ -371,6 +371,75 @@ pub struct CliArgs {
         help = "Print version and exit."
     )]
     pub version: Option<bool>,
+
+    /// 开启可观测性（需要二进制带 `observability` feature 编译）。
+    #[arg(
+        long = "observability",
+        help = "Enable structured logs and OTLP traces/metrics (requires a build with the `observability` feature)."
+    )]
+    pub observability: bool,
+
+    /// OTLP endpoint；也读取 `OTEL_EXPORTER_OTLP_ENDPOINT`。
+    #[arg(
+        long = "otel-endpoint",
+        value_name = "url",
+        help = "OTLP endpoint (defaults to OTEL_EXPORTER_OTLP_ENDPOINT)."
+    )]
+    pub otel_endpoint: Option<String>,
+
+    /// OTLP 传输：http/protobuf 或 grpc。
+    #[arg(
+        long = "otel-protocol",
+        value_name = "protocol",
+        help = "OTLP transport: http/protobuf or grpc (default: http/protobuf)."
+    )]
+    pub otel_protocol: Option<String>,
+
+    /// trace head sampling 比例（0.0–1.0）。
+    #[arg(
+        long = "otel-sampling",
+        value_name = "ratio",
+        help = "Trace head sampling ratio in [0, 1] (default: 0.1; local debugging: 1.0)."
+    )]
+    pub otel_sampling: Option<f64>,
+
+    /// 采集 prompt / 工具参数 / 文件内容（默认关闭）。
+    #[arg(
+        long = "otel-content",
+        help = "Capture prompts and tool arguments/results in span attributes (sensitive)."
+    )]
+    pub otel_content: bool,
+
+    /// 本地日志过滤表达式；也读取 `RUST_LOG`。
+    #[arg(
+        long = "log-filter",
+        value_name = "filter",
+        help = "Local log filter (default: info,tower_agent=debug; also reads RUST_LOG)."
+    )]
+    pub log_filter: Option<String>,
+
+    /// 本地日志格式：text 或 json。
+    #[arg(
+        long = "log-format",
+        value_name = "format",
+        help = "Local log format: text or json (default: text)."
+    )]
+    pub log_format: Option<String>,
+
+    /// 本地日志文件；TUI 模式建议总是指定，避免日志破坏终端。
+    #[arg(
+        long = "log-file",
+        value_name = "path",
+        help = "Write local logs to a rolling file instead of stderr (recommended for TUI)."
+    )]
+    pub log_file: Option<PathBuf>,
+
+    /// 把日志也通过 OTLP 导出（需要 `observability-logs` feature）。
+    #[arg(
+        long = "log-otlp",
+        help = "Also export logs over OTLP (requires the `observability-logs` feature)."
+    )]
+    pub log_otlp: bool,
 }
 
 impl CliArgs {
@@ -646,6 +715,39 @@ mod tests {
 
         let args = parse_ok(&["--no-mcp"]);
         assert!(args.no_mcp);
+    }
+
+    #[test]
+    fn observability_flags_parse() {
+        let args = parse_ok(&[
+            "--observability",
+            "--otel-endpoint",
+            "http://localhost:4318",
+            "--otel-protocol",
+            "http/protobuf",
+            "--otel-sampling",
+            "0.25",
+            "--otel-content",
+            "--log-filter",
+            "debug",
+            "--log-format",
+            "json",
+            "--log-file",
+            "/tmp/tower-agent.log",
+            "--log-otlp",
+        ]);
+        assert!(args.observability);
+        assert_eq!(args.otel_endpoint.as_deref(), Some("http://localhost:4318"));
+        assert_eq!(args.otel_protocol.as_deref(), Some("http/protobuf"));
+        assert_eq!(args.otel_sampling, Some(0.25));
+        assert!(args.otel_content);
+        assert_eq!(args.log_filter.as_deref(), Some("debug"));
+        assert_eq!(args.log_format.as_deref(), Some("json"));
+        assert_eq!(
+            args.log_file.as_deref(),
+            Some(std::path::Path::new("/tmp/tower-agent.log"))
+        );
+        assert!(args.log_otlp);
     }
 
     #[test]

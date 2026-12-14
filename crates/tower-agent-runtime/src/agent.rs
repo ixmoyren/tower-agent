@@ -8,6 +8,7 @@ use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex, MutexGuard},
     task::{Context, Poll},
+    time::Instant,
 };
 
 use futures_util::future::BoxFuture;
@@ -18,6 +19,7 @@ use tower_agent_provider::{
     BoxStreamService, ContentBlock, Message, Model, ModelThinkingLevel, SimpleStreamOptions,
     StopReason, TextContent, Usage, UserContent, UserMessage,
 };
+use tracing::Instrument as _;
 
 use crate::{
     AgentError, AgentEvent, AgentMessage, AgentRequest, AgentResponse, AgentTool,
@@ -589,6 +591,70 @@ impl Agent {
     }
 
     async fn run(&self, mode: RunMode, skip_initial_steering: bool) -> Result<(), AgentError> {
+        let model = lock(&self.core).model.clone();
+        let mode_name = match &mode {
+            RunMode::Prompt(_) => "prompt",
+            RunMode::Continue => "continue",
+        };
+        let span = tracing::info_span!(
+            "agent.run",
+            "gen_ai.operation.name" = "invoke_agent",
+            "agent.name" = "tower-agent",
+            "gen_ai.request.model" = %model.id,
+            "gen_ai.provider.name" = %model.provider,
+            "agent.run.mode" = mode_name,
+            "agent.stop_reason" = tracing::field::Empty,
+            "agent.cancelled" = tracing::field::Empty,
+            "otel.status_code" = tracing::field::Empty,
+        );
+        let started = Instant::now();
+        let result = async { self.run_inner(mode, skip_initial_steering).await }
+            .instrument(span.clone())
+            .await;
+        let status = match &result {
+            Ok(()) => "ok",
+            Err(AgentError::ShuttingDown) => "cancelled",
+            Err(_) => "error",
+        };
+        if matches!(status, "cancelled") {
+            span.record("agent.cancelled", true);
+        }
+        span.record("agent.stop_reason", status);
+        if status == "error" {
+            span.record("otel.status_code", "ERROR");
+        }
+        tracing::event!(
+            target: "tower_metrics",
+            tracing::Level::INFO,
+            {
+                monotonic_counter.agent_runs = 1_u64,
+                status = status,
+            }
+        );
+        tracing::event!(
+            target: "tower_metrics",
+            tracing::Level::INFO,
+            {
+                histogram.agent_run_duration = started.elapsed().as_secs_f64(),
+                status = status,
+            }
+        );
+        if let Err(error) = &result {
+            tracing::warn!(
+                target: "tower_agent::agent",
+                error = %error,
+                cancelled = status == "cancelled",
+                "agent run failed"
+            );
+        }
+        result
+    }
+
+    async fn run_inner(
+        &self,
+        mode: RunMode,
+        skip_initial_steering: bool,
+    ) -> Result<(), AgentError> {
         let (signal, stream_fn, context, config, sink) = {
             let mut core = lock(&self.core);
             if core
@@ -774,7 +840,17 @@ impl Service<AgentRequest> for Agent {
 
     fn call(&mut self, request: AgentRequest) -> Self::Future {
         let agent = self.clone();
-        Box::pin(async move { agent.run_request(request).await })
+        let session_id = request.session_id.clone().unwrap_or_default();
+        let message_count = request.messages.len();
+        let span = tracing::info_span!(
+            "agent.request",
+            "gen_ai.operation.name" = "invoke_agent",
+            "agent.name" = "tower-agent",
+            "agent.session_id" = %session_id,
+            "agent.input.messages" = message_count,
+            "agent.tools.count" = request.tools.as_ref().map_or(0, Vec::len),
+        );
+        Box::pin(async move { agent.run_request(request).await }.instrument(span))
     }
 }
 

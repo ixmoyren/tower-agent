@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+tracing = { workspace = true }
 tower = { workspace = true }
 futures-core = { workspace = true }
 futures-util = { workspace = true }

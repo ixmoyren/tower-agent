@@ -15,6 +15,7 @@ use std::{
 
 use super::{VfsCtx, VfsState, VfsView, add_vfs_to_linker};
 use thiserror::Error;
+use tracing::Instrument as _;
 use wasmtime::{
     Config, Engine, Store, StoreLimits, StoreLimitsBuilder,
     component::{Component, Linker},
@@ -182,6 +183,40 @@ impl VfsCommandSandbox {
     /// 每次调用都会新建 `Store`；trap/超时只影响这一次，工作区里的文件变更
     /// 已经通过 `Workspace` 落盘。
     pub async fn run(
+        &self,
+        workspace: &tower_agent_vfs::Workspace,
+        args: &[String],
+        env: &[(String, String)],
+        stdin: Vec<u8>,
+        timeout: Option<Duration>,
+    ) -> Result<CommandResult, SandboxError> {
+        let program = args.first().cloned().unwrap_or_default();
+        let span = tracing::info_span!(
+            "sandbox.exec",
+            "sandbox.runtime" = "wasi",
+            "sandbox.program" = %program,
+            "sandbox.argv_len" = args.len(),
+            "sandbox.exit_code" = tracing::field::Empty,
+        );
+        let started = std::time::Instant::now();
+        let result = async move { self.run_inner(workspace, args, env, stdin, timeout).await }
+            .instrument(span.clone())
+            .await;
+        if let Ok(result) = &result {
+            span.record("sandbox.exit_code", result.code);
+        }
+        tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    histogram.agent_sandbox_duration = started.elapsed().as_secs_f64(),
+                    runtime = "wasi",
+                }
+        );
+        result
+    }
+
+    async fn run_inner(
         &self,
         workspace: &tower_agent_vfs::Workspace,
         args: &[String],

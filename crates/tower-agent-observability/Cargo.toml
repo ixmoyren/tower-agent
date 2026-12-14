@@ -1,0 +1,57 @@
+[package]
+name = "tower-agent-observability"
+description = "Optional OpenTelemetry tracing, metrics and structured logging for tower-agent."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["fmt", "otlp"]
+# 本地结构化日志：EnvFilter + fmt/JSON + 滚动文件。
+fmt = ["dep:tracing-appender", "dep:tracing-log"]
+# OTLP trace + metrics（默认 HTTP/protobuf，使用批量导出）。
+otlp = [
+    "dep:tower-agent-provider",
+    "dep:futures-util",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+    "opentelemetry-otlp/http-proto",
+    "opentelemetry-otlp/reqwest-blocking-client",
+    "opentelemetry-otlp/trace",
+    "opentelemetry-otlp/metrics",
+]
+# 可选的 OTLP/gRPC 传输（需要 tokio 运行时）。
+otlp-grpc = ["otlp", "dep:tokio", "opentelemetry-otlp/grpc-tonic"]
+# OTLP logs：默认关闭，开启后按 info 级别批量导出。
+otlp-logs = [
+    "otlp",
+    "dep:opentelemetry-appender-tracing",
+    "opentelemetry-otlp/logs",
+    "opentelemetry_sdk/logs",
+]
+[dependencies]
+tower-agent-core = { workspace = true }
+tower-agent-provider = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true, optional = true }
+tracing-log = { workspace = true, optional = true }
+tracing-opentelemetry = { workspace = true, optional = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
+opentelemetry-appender-tracing = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tower-agent-provider = { workspace = true, features = [] }
+futures-util = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }

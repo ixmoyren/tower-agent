@@ -18,9 +18,7 @@ pub(crate) use tower_agent_provider::{JsonObject, JsonValue};
 #[cfg(test)]
 pub(crate) use tower_agent_provider::{SimpleStreamOptions, TranscriptContext, UserMessage};
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use semver::Version;
 use tower_agent_plugin_sdk::{ProviderPluginRegistration, StaticPlugin};
@@ -45,6 +43,21 @@ const DEFAULT_TIMEOUT_MS: u64 = 600_000;
 const DEFAULT_MAX_RETRIES: u32 = 2;
 const DEFAULT_MAX_RETRY_DELAY_MS: u64 = 60_000;
 const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com/v1";
+
+/// Base HTTP transport used by built-in providers.
+///
+/// With the facade's `observability` feature this wraps every provider HTTP call in
+/// an `http.client` span and injects W3C trace context; otherwise it is a plain
+/// reqwest transport (no OTel dependency).
+#[cfg(feature = "observability")]
+fn base_transport() -> tower_agent_observability::TraceTransport<ReqwestTransport> {
+    tower_agent_observability::TraceTransport::new(ReqwestTransport::new())
+}
+
+#[cfg(not(feature = "observability"))]
+fn base_transport() -> ReqwestTransport {
+    ReqwestTransport::new()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinKind {
@@ -164,7 +177,7 @@ fn build_builtin(
     let service = match kind {
         BuiltinKind::Anthropic => {
             let mut provider = AnthropicProvider::new(RetryTransport::new(
-                ReqwestTransport::new(),
+                base_transport(),
                 max_retries,
                 max_retry_delay,
             ))
@@ -176,7 +189,7 @@ fn build_builtin(
         }
         BuiltinKind::OpenAi => {
             let mut provider = OpenAiProvider::new(RetryTransport::new(
-                ReqwestTransport::new(),
+                base_transport(),
                 max_retries,
                 max_retry_delay,
             ))
@@ -188,7 +201,7 @@ fn build_builtin(
         }
         BuiltinKind::OpenAiResponses => {
             let mut provider = OpenAiResponsesProvider::new(RetryTransport::new(
-                ReqwestTransport::new(),
+                base_transport(),
                 max_retries,
                 max_retry_delay,
             ))
@@ -200,7 +213,7 @@ fn build_builtin(
         }
         BuiltinKind::Google => {
             let mut provider = GoogleProvider::new(RetryTransport::new(
-                ReqwestTransport::new(),
+                base_transport(),
                 max_retries,
                 max_retry_delay,
             ))
@@ -212,7 +225,7 @@ fn build_builtin(
         }
         BuiltinKind::DeepSeek => {
             let mut provider = OpenAiProvider::new(RetryTransport::new(
-                ReqwestTransport::new(),
+                base_transport(),
                 max_retries,
                 max_retry_delay,
             ))
@@ -323,7 +336,7 @@ impl ProviderPlugin for OpenAiCompatibleProviderPlugin {
                 .unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS),
         );
         let mut provider = OpenAiProvider::new(RetryTransport::new(
-            ReqwestTransport::new(),
+            base_transport(),
             max_retries,
             max_retry_delay,
         ))

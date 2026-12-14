@@ -120,6 +120,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "observability")]
+    let _observability = init_observability(&args, interactive);
+    #[cfg(not(feature = "observability"))]
+    if args.observability || args.otel_endpoint.is_some() {
+        eprintln!(
+            "可观测性未启用：本构建未包含 `observability` feature。请用 `--features observability` 重新编译。"
+        );
+    }
+
     let shutdown = ShutdownCoordinator::new();
     let store = match store::CliStore::open_for_cli(
         &runtime,
@@ -961,6 +970,103 @@ fn read_stdin_prompt() -> Option<String> {
 }
 
 /// `--print`：跑一轮并把事件打成纯文本。
+#[cfg(feature = "observability")]
+fn init_observability(
+    args: &CliArgs,
+    interactive: bool,
+) -> Option<tower_agent::observability::ObservabilityGuard> {
+    use tower_agent::observability::{LogFormat, ObservabilityConfig, Sampling, init};
+
+    let env_enabled = std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
+        || std::env::var_os("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_some()
+        || std::env::var_os("TOWER_AGENT_OBSERVABILITY").is_some();
+    let enabled = args.observability
+        || args.otel_endpoint.is_some()
+        || args.otel_protocol.is_some()
+        || args.otel_sampling.is_some()
+        || args.otel_content
+        || args.log_file.is_some()
+        || args.log_filter.is_some()
+        || args.log_format.is_some()
+        || args.log_otlp
+        || env_enabled;
+    if !enabled {
+        return None;
+    }
+    if std::env::var("OTEL_SDK_DISABLED")
+        .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "TRUE"))
+    {
+        return None;
+    }
+
+    let mut config = ObservabilityConfig::default();
+    if let Some(endpoint) = args.otel_endpoint.clone() {
+        config.endpoint = Some(endpoint);
+    }
+    config.otlp_enabled = config.endpoint.is_some();
+    if let Some(protocol) = args.otel_protocol.as_deref() {
+        match tower_agent::observability::Protocol::parse(protocol) {
+            Some(protocol) => config.protocol = protocol,
+            None => eprintln!("忽略未知 OTLP 协议：{protocol}（可用：http/protobuf / grpc）"),
+        }
+    }
+    if let Some(ratio) = args.otel_sampling {
+        config.sampling = if ratio >= 1.0 {
+            Sampling::AlwaysOn
+        } else if ratio <= 0.0 {
+            Sampling::AlwaysOff
+        } else {
+            Sampling::ParentBased(ratio)
+        };
+    }
+    if args.otel_content {
+        config.content_capture = true;
+    }
+    if let Some(filter) = &args.log_filter {
+        config.log.filter = filter.clone();
+    }
+    if let Some(format) = args.log_format.as_deref() {
+        match LogFormat::parse(format) {
+            Some(format) => config.log.format = format,
+            None => eprintln!("忽略未知日志格式：{format}（可用：text / json）"),
+        }
+    }
+    if let Some(path) = &args.log_file {
+        config.log.file = Some(path.clone());
+    } else if interactive && config.log.file.is_none() {
+        config.log.file = Some(default_log_file());
+    }
+    if args.log_otlp {
+        config.log.otlp = true;
+    }
+    config.log.max_files.get_or_insert(7);
+
+    match init(config) {
+        Ok(guard) => {
+            tracing::info!(
+                target: "tower_agent::cli",
+                service = %std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "tower-agent".to_owned()),
+                "observability initialized"
+            );
+            Some(guard)
+        }
+        Err(error) => {
+            eprintln!("可观测性初始化失败（继续运行）：{error}");
+            None
+        }
+    }
+}
+
+#[cfg(feature = "observability")]
+fn default_log_file() -> PathBuf {
+    dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("tower-agent")
+        .join("logs")
+        .join("tower-agent.log")
+}
+
 fn run_print_blocking(
     session: &Session,
     prompt: String,

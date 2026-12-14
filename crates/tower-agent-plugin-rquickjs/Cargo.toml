@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+tracing = { workspace = true }
 semver = { workspace = true }
 tower-agent-core = { workspace = true }
 tower-agent-plugin-host = { workspace = true }

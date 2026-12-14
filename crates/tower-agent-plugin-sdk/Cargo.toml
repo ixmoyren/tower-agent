@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+tracing = { workspace = true }
 dirs = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 schemars.workspace = true

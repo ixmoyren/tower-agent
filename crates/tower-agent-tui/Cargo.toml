@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+tracing = { workspace = true }
 ratatui = { git = "https://github.com/ratatui/ratatui.git", default-features = false, features = ["all-widgets", "termina", "layout-cache", "macros"] }
 ratatui-textarea = { git = "https://github.com/ixmoyren/ratatui-textarea", default-features = false, features = ["termina", "search"] }
 unicode-width = "0.2"

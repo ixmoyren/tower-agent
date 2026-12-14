@@ -593,7 +593,16 @@ impl Workspace {
     pub async fn read(&self, path: &VfsPath) -> Result<Vec<u8>, VfsError> {
         let resolved = self.resolve_path(path)?;
         self.ensure_contained(path, &resolved)?;
-        resolved.backend.read(&resolved.key).await
+        let data = resolved.backend.read(&resolved.key).await?;
+        tracing::event!(
+                target: "tower_metrics",
+                tracing::Level::INFO,
+                {
+                    monotonic_counter.agent_vfs_bytes = data.len() as u64,
+                    op = "read",
+                }
+        );
+        Ok(data)
     }
 
     /// 读取 `[start, end)` 字节区间。
@@ -745,7 +754,18 @@ impl Workspace {
         self.audit("write", path, None);
         tracing::debug!(path = %path, bytes = data.len(), "vfs write");
         let _guards = self.lock_paths(&[path]).await?;
-        self.write_inner(path, data, options).await
+        let result = self.write_inner(path, data, options).await;
+        if result.is_ok() {
+            tracing::event!(
+                    target: "tower_metrics",
+                    tracing::Level::INFO,
+                    {
+                        monotonic_counter.agent_vfs_bytes = data.len() as u64,
+                        op = "write",
+                    }
+            );
+        }
+        result
     }
 
     /// 写实现；组合操作（`copy`）内部复用，避免审计里出现重复的子事件。

@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 unsafe_code = "allow"
 
 [dependencies]
+tracing = { workspace = true }
 bashkit = { version = "0.20", default-features = false }
 futures-util.workspace = true
 serde_json.workspace = true
