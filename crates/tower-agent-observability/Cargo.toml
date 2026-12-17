@@ -28,6 +28,7 @@ otlp = [
 # 可选的 OTLP/gRPC 传输（需要 tokio 运行时）。
 otlp-grpc = ["otlp", "dep:tokio", "opentelemetry-otlp/grpc-tonic"]
 # OTLP logs：默认关闭，开启后按 info 级别批量导出。
+mcp = ["otlp", "dep:tower-mcp", "dep:async-trait", "dep:serde_json"]
 otlp-logs = [
     "otlp",
     "dep:opentelemetry-appender-tracing",
@@ -38,6 +39,9 @@ otlp-logs = [
 tower-agent-core = { workspace = true }
 tower-agent-provider = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tower-mcp = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

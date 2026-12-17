@@ -590,6 +590,7 @@ impl Workspace {
     }
 
     /// 读取整个文件。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "read", vfs.path = %path))]
     pub async fn read(&self, path: &VfsPath) -> Result<Vec<u8>, VfsError> {
         let resolved = self.resolve_path(path)?;
         self.ensure_contained(path, &resolved)?;
@@ -608,6 +609,7 @@ impl Workspace {
     /// 读取 `[start, end)` 字节区间。
     ///
     /// 后端不支持 range 时退化为整文件读取再切片，保证语义一致。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "read_range", vfs.path = %path, vfs.range.start = start, vfs.range.end = end))]
     pub async fn read_range(
         &self,
         path: &VfsPath,
@@ -745,6 +747,7 @@ impl Workspace {
     }
 
     /// 带选项写整个文件。    /// 带选项写整个文件。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "write", vfs.path = %path, vfs.bytes = data.len()))]
     pub async fn write_with(
         &self,
         path: &VfsPath,
@@ -840,6 +843,7 @@ impl Workspace {
     ///
     /// 与 [`Workspace::write_with`] 一样经过路径锁、包含性检查、只读与配额；
     /// 后端支持 seek 时直接写，否则退化为读-改-写。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "write_at", vfs.path = %path, vfs.offset = offset, vfs.bytes = data.len()))]
     pub async fn write_at(
         &self,
         path: &VfsPath,
@@ -887,6 +891,7 @@ impl Workspace {
     }
 
     /// 截断/扩展到指定长度。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "set_len", vfs.path = %path, vfs.len = len))]
     pub async fn set_len(&self, path: &VfsPath, len: u64) -> Result<(), VfsError> {
         self.audit("set_len", path, None);
         tracing::debug!(path = %path, len, "vfs set_len");
@@ -923,6 +928,7 @@ impl Workspace {
     }
 
     /// 设置访问/修改时间。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "set_times", vfs.path = %path))]
     pub async fn set_times(
         &self,
         path: &VfsPath,
@@ -944,6 +950,7 @@ impl Workspace {
     }
 
     /// 设置 POSIX 权限位。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "set_mode", vfs.path = %path, vfs.mode = mode))]
     pub async fn set_mode(&self, path: &VfsPath, mode: u32) -> Result<(), VfsError> {
         self.audit("set_mode", path, None);
         let _guards = self.lock_paths(&[path]).await?;
@@ -957,6 +964,7 @@ impl Workspace {
     }
 
     /// 读取符号链接的目标。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "read_link", vfs.path = %path))]
     pub async fn read_link(&self, path: &VfsPath) -> Result<String, VfsError> {
         let resolved = self.resolve_path(path)?;
         self.ensure_contained(path, &resolved)?;
@@ -967,6 +975,7 @@ impl Workspace {
     ///
     /// 两个路径必须落在同一个挂载内；链接内容存为相对路径，避免宿主绝对路径
     /// 泄漏到工作区。跨挂载、根路径、只读挂载都会被拒绝。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "symlink", vfs.target = %target, vfs.link = %link))]
     pub async fn symlink(&self, target: &VfsPath, link: &VfsPath) -> Result<(), VfsError> {
         self.audit("symlink", link, Some(target));
         let _guards = self.lock_paths(&[link]).await?;
@@ -1001,6 +1010,7 @@ impl Workspace {
     ///
     /// 先后端读取内容、再取 ETag；两次调用之间若有并发写入，CAS 会在写回时
     /// 失败并重试，而不是静默覆盖。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "read_with_etag", vfs.path = %path))]
     pub async fn read_with_etag(
         &self,
         path: &VfsPath,
@@ -1128,6 +1138,7 @@ impl Workspace {
     }
 
     /// 读取元数据。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "stat", vfs.path = %path))]
     pub async fn stat(&self, path: &VfsPath) -> Result<VfsMetadata, VfsError> {
         let resolved = self.resolve_path(path)?;
         if is_hidden_internal(path) {
@@ -1154,6 +1165,7 @@ impl Workspace {
     ///
     /// 返回的是挂载命名空间的联合视图：合成挂载点及其祖先目录，隐藏被
     /// 更深挂载 shadow 的根后端条目。`recursive` 会继续进入子挂载。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "list", vfs.path = %path, vfs.recursive = recursive))]
     pub async fn list(&self, path: &VfsPath, recursive: bool) -> Result<Vec<VfsEntry>, VfsError> {
         let resolved = self.resolve_path(path)?;
         self.ensure_contained(path, &resolved)?;
@@ -1295,6 +1307,7 @@ impl Workspace {
     }
 
     /// 创建目录。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "create_dir", vfs.path = %path))]
     pub async fn create_dir(&self, path: &VfsPath) -> Result<(), VfsError> {
         self.audit("create_dir", path, None);
         tracing::debug!(path = %path, "vfs create_dir");
@@ -1314,6 +1327,7 @@ impl Workspace {
     }
 
     /// 删除文件或目录。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "remove", vfs.path = %path, vfs.recursive = recursive))]
     pub async fn remove(&self, path: &VfsPath, recursive: bool) -> Result<(), VfsError> {
         self.audit("remove", path, None);
         tracing::debug!(path = %path, recursive, "vfs remove");
@@ -1402,6 +1416,7 @@ impl Workspace {
     /// 重命名/移动。
     ///
     /// 跨挂载或后端不支持 `rename` 时退化为 copy + delete。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "rename", vfs.from = %from, vfs.to = %to))]
     pub async fn rename(&self, from: &VfsPath, to: &VfsPath) -> Result<(), VfsError> {
         self.audit("rename", from, Some(to));
         tracing::debug!(from = %from, to = %to, "vfs rename");
@@ -1440,6 +1455,7 @@ impl Workspace {
     }
 
     /// 复制文件或目录。
+    #[tracing::instrument(level = "debug", name = "vfs.op", skip_all, fields(vfs.op = "copy", vfs.from = %from, vfs.to = %to))]
     pub async fn copy(&self, from: &VfsPath, to: &VfsPath) -> Result<(), VfsError> {
         self.audit("copy", from, Some(to));
         tracing::debug!(from = %from, to = %to, "vfs copy");

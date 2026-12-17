@@ -932,6 +932,42 @@ def shout(args):
     }
 
     #[tokio::test]
+    async fn guest_receives_trace_context() {
+        use tower_agent_observability::{ObservabilityConfig, Protocol, init};
+        use tracing::Instrument as _;
+
+        let config = ObservabilityConfig {
+            otlp_enabled: false,
+            endpoint: None,
+            protocol: Protocol::HttpProtobuf,
+            ..ObservabilityConfig::default()
+        };
+        let guard = init(config).expect("observability init");
+        let manager = manager();
+        let span = tracing::info_span!(target: "tower_agent::test", "sandbox.exec");
+        let result = async {
+            manager
+                .execute_codemode(tower_agent_plugin_sdk::codemode::CodemodeRequest::new(
+                    "python",
+                    "OTEL_TRACEPARENT",
+                ))
+                .await
+        }
+        .instrument(span)
+        .await
+        .expect("execute codemode");
+        assert!(
+            result
+                .value
+                .as_str()
+                .is_some_and(|value| value.starts_with("00-")),
+            "value: {:?}",
+            result.value
+        );
+        drop(guard);
+    }
+
+    #[tokio::test]
     async fn executes_an_ephemeral_codemode_program() {
         let manager = manager();
         let result = manager

@@ -30,6 +30,8 @@ pub mod layers;
 mod logging;
 #[cfg(feature = "otlp")]
 mod otel;
+#[cfg(feature = "mcp")]
+mod mcp;
 pub mod semconv;
 
 #[cfg(feature = "otlp")]
@@ -41,6 +43,8 @@ pub use config::{
 };
 #[cfg(feature = "otlp")]
 pub use layers::TraceTransport;
+#[cfg(feature = "mcp")]
+pub use mcp::McpTraceTransport;
 
 /// Errors returned while building the observability pipeline.
 #[derive(Debug, thiserror::Error)]
@@ -162,6 +166,18 @@ pub fn init(config: ObservabilityConfig) -> Result<ObservabilityGuard, Observabi
 
     #[cfg(feature = "otlp")]
     let otel = otel::build(&config)?;
+
+    #[cfg(feature = "otlp")]
+    tower_agent_core::observability::set_trace_context_provider(|| {
+        let mut headers = tower_agent_provider::http::HttpHeaders::new();
+        layers::inject_current_context(&mut headers);
+        let data = tower_agent_core::observability::TraceContextData {
+            traceparent: headers.remove("traceparent"),
+            tracestate: headers.remove("tracestate"),
+            baggage: headers.remove("baggage"),
+        };
+        (!data.is_empty()).then_some(data)
+    });
 
     #[cfg(feature = "otlp")]
     let subscriber = {

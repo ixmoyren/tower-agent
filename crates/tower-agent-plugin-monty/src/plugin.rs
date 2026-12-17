@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
+use tracing::Instrument as _;
 use tower_agent_plugin_sdk::{Lifecycle, PluginError, PluginManifest, PluginState};
 
 use crate::{
@@ -148,7 +149,12 @@ impl MontyPlugin {
             .pool
             .acquire()
             .map_err(crate::sandbox::to_plugin_error)?;
-        let outcome = self.drive(&mut sandbox, source, setup).await;
+        let span = tracing::info_span!(
+            "sandbox.exec",
+            "sandbox.runtime" = "monty",
+            "sandbox.setup" = setup,
+        );
+        let outcome = self.drive(&mut sandbox, source, setup).instrument(span).await;
         if outcome.is_ok() {
             self.pool.release(sandbox);
         }
@@ -164,7 +170,9 @@ impl MontyPlugin {
     ) -> Result<String, PluginError> {
         let name = self.manifest.name.clone();
         let source = format!("{CAPABILITY_PRELUDE}\n{source}");
-        let mut progress = sandbox.start(&source)?;
+        let trace_context = tower_agent_core::observability::trace_context()
+            .and_then(|context| context.to_json());
+        let mut progress = sandbox.start(&source, trace_context)?;
 
         loop {
             match progress {

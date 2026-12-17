@@ -15,6 +15,7 @@ use futures_util::future::BoxFuture;
 use semver::Version;
 use serde_json::{Value, json};
 use thiserror::Error;
+use tracing::Instrument as _;
 use tokio::sync::RwLock;
 use tower::Service;
 use tower_agent_provider::{ContentBlock, ImageContent, TextContent};
@@ -34,6 +35,19 @@ use tower_agent_plugin_sdk::{
 pub use config::{
     CONFIG_KEY, DEFAULT_CALL_TIMEOUT, McpConfig, McpHttpConfig, McpServerConfig, McpStdioConfig,
 };
+
+/// Wrap an MCP transport with trace-context injection when observability is on.
+#[cfg(feature = "observability")]
+fn trace_transport<T: tower_mcp::client::ClientTransport>(
+    transport: T,
+) -> tower_agent_observability::McpTraceTransport<T> {
+    tower_agent_observability::McpTraceTransport::new(transport)
+}
+
+#[cfg(not(feature = "observability"))]
+fn trace_transport<T>(transport: T) -> T {
+    transport
+}
 
 /// MCP client 初始化、连接或调用错误。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -555,7 +569,7 @@ async fn connect_server(
                     server: server.to_owned(),
                     message: error.to_string(),
                 })?;
-            McpClient::connect(transport)
+            McpClient::connect(trace_transport(transport))
                 .await
                 .map_err(|error| McpError::Connect {
                     server: server.to_owned(),
@@ -573,7 +587,7 @@ async fn connect_server(
                 })?;
                 transport = transport.bearer_token(token);
             }
-            McpClient::connect(transport)
+            McpClient::connect(trace_transport(transport))
                 .await
                 .map_err(|error| McpError::Connect {
                     server: server.to_owned(),
@@ -633,6 +647,14 @@ impl Service<ToolCallRequest> for McpToolService {
         let remote_name = self.remote_name.clone();
         let arguments = Value::Object(request.tool_call.arguments.as_object().clone());
         let signal = request.signal;
+        let span = tracing::info_span!(
+            "mcp.tool.call",
+            "mcp.server" = %connection.server(),
+            "mcp.tool" = %remote_name,
+            "gen_ai.tool.name" = %remote_name,
+            "gen_ai.tool.call.id" = %request.tool_call.id,
+            "otel.status_code" = tracing::field::Empty,
+        );
         Box::pin(async move {
             let call = connection.call_tool(&remote_name, arguments);
             let result = match signal {
@@ -648,10 +670,14 @@ impl Service<ToolCallRequest> for McpToolService {
             };
             let result = match result {
                 Ok(result) => map_result(result, connection.server(), &remote_name),
-                Err(error) => AgentToolResult::error(error.to_string()),
+                Err(error) => {
+                    tracing::Span::current().record("otel.status_code", "ERROR");
+                    AgentToolResult::error(error.to_string())
+                }
             };
             Ok(ToolResultStream::once(result))
-        })
+        }
+        .instrument(span))
     }
 }
 

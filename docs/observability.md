@@ -2,7 +2,8 @@
 
 状态：Phase 0–3 主体已落地。`tower-agent-observability` 已提供本地结构化日志、
 OTLP trace/metrics、可选 OTLP logs、W3C 传播和 `http.client` 传输层；引擎 crate 的
-run/turn/LLM/tool/plugin/sandbox/VFS 埋点已接入。默认构建仍不引入 OTel。
+run/turn/LLM/tool/plugin/sandbox/VFS 埋点已接入；MCP `_meta` 与 WASM guest
+ trace context 已打通。默认构建仍不引入 OTel。
 
 实现入口：
 
@@ -125,6 +126,8 @@ otlp = [
 ]
 # 可选 gRPC 传输
 otlp-grpc = ["otlp", "dep:tokio", "opentelemetry-otlp/grpc-tonic"]
+# MCP client transport 包装：把 trace context 注入 params._meta
+mcp = ["otlp", "dep:tower-mcp", "dep:async-trait", "dep:serde_json"]
 # OTLP logs（默认不导出，成本高）
 otlp-logs = ["otlp", "dep:opentelemetry-appender-tracing", "opentelemetry-otlp/logs", "opentelemetry_sdk/logs"]
 ```
@@ -220,7 +223,7 @@ agent.run                         (根/或接上游 traceparent)
 │  │  ├─ http.client              (method/status/retry.attempt)
 │  │  └─ agent.llm.first_token    (event，或 attribute ttft_ms)
 │  ├─ tool.call                   (tool.name/call.id，并行时多个兄弟)
-│  │  ├─ vfs 读写指标              (op/bytes；per-op span 为后续扩展)
+│  │  ├─ vfs.op                    (op/path/bytes/from/to)
 │  │  ├─ plugin.exec              (plugin.id/kind)
 │  │  └─ sandbox.exec             (runtime/exit_code)
 │  └─ agent.compaction            (reason/before/after tokens)
@@ -237,9 +240,11 @@ agent.run                         (根/或接上游 traceparent)
 | `gen_ai.chat` | `agent_loop.rs::stream_assistant_response` / `consume_response` | `gen_ai.provider.name`、`gen_ai.request.model`、`gen_ai.request.stream=true`、`gen_ai.request.max_tokens`、`gen_ai.request.temperature`、`gen_ai.usage.*`、`gen_ai.response.finish_reasons`、`agent.llm.ttft_ms`、`gen_ai.prompt`（仅 content capture） | usage 在终态事件后 `record`；错误写 `error.type` |
 | `http.client` | 新增 `TraceTransport`，包在 `ReqwestTransport` 外层 | `http.request.method`、`url.full`（去掉 query）、`http.response.status_code`、`http.resend_count`、`error.type` | 在 `provider::layers` 同层实现；重试层内的每次 attempt 是子 span |
 | `tool.call` | `agent_loop.rs::execute_prepared`（覆盖实际工具执行） | `gen_ai.tool.name`、`gen_ai.tool.call.id`、`tool.args.json`（仅 content capture）、`tool.result.blocks`、`tool.result.text`（仅 content capture）、`tool.is_error`、`tool.execution.mode` | 默认不记录原始参数；`--otel-content` 开启时参数/结果截断到 4KB |
-| `vfs.op` | `vfs/src/workspace.rs`：保留 `debug!` 事件，读写记录 `agent_vfs_bytes` | `op`、`bytes` | 高频路径默认只计数；per-op span 留作后续扩展 |
-| `plugin.exec` | `plugin-host/src/host.rs::exec` / `host_tool_call` | `plugin.id`、`plugin.kind`、`plugin.call`、`plugin.status` | 动态插件加载/卸载用 event |
-| `sandbox.exec` | `sandbox` wasm 执行入口、codemode 解释器 | `sandbox.runtime`、`sandbox.script.bytes`、`sandbox.exit_code`、`sandbox.timeout` | 不记录脚本内容 |
+| `vfs.op` | `vfs/src/workspace.rs` 的 `#[tracing::instrument]` | `vfs.op`、`vfs.path`、`vfs.bytes`、`vfs.range.*`、`vfs.from`、`vfs.to`、`vfs.recursive`、`vfs.offset`、`vfs.len` | debug 级 span；覆盖 read/write/stat/list/remove/rename/copy/mkdir/symlink 等 |
+| `plugin.exec` | `plugin-host/src/host.rs::dispatch` | `plugin.id`、`plugin.call`、`status` | 动态插件加载/卸载用 event |
+| `mcp.tool.call` | `tower-agent-plugin-mcp::McpToolService::call` | `mcp.server`、`mcp.tool`、`gen_ai.tool.name`、`gen_ai.tool.call.id` | 远端 MCP 工具调用；子 span `mcp.rpc` |
+| `mcp.rpc` | `tower-agent-observability::McpTraceTransport::send` | `mcp.method` | 每条 MCP 请求/通知；注入 `params._meta` |
+| `sandbox.exec` | `sandbox` WASI runner、rquickjs/monty codemode host | `sandbox.runtime`、`sandbox.program`、`sandbox.exit_code`、`sandbox.setup` | 不记录脚本内容；trace context 通过 env / WIT 传入 guest |
 | `agent.compaction` | `runtime/src/agent_loop.rs` 压缩调用 | `compaction.reason`、`compaction.before_tokens`、`compaction.after_tokens` | 压缩本身会调 LLM，子 span 自然嵌套 |
 | `agent.shutdown` | `runtime/src/shutdown.rs` | `shutdown.inflight`、`shutdown.duration`、`shutdown.forced` | 现有 info 日志升级为 span + event |
 
@@ -272,7 +277,7 @@ agent.run                         (根/或接上游 traceparent)
 | `agent_tool_duration` | Histogram | `s` | `gen_ai.tool.name` |
 | `agent_pool_inflight` | UpDownCounter | `{request}` | — |
 | `agent_pool_queued` | UpDownCounter | `{request}` | — |
-| `agent_vfs_bytes` | Counter | `By` | `vfs.op`（read/write） |
+| `agent_vfs_bytes` | Counter | `By` | `op`（read/write） |
 | `agent_plugin_calls` | Counter | `{call}` | `plugin.kind`、`status` |
 | `agent_sandbox_duration` | Histogram | `s` | `sandbox.runtime` |
 | `agent_telemetry_dropped` | Counter | `{span}` | `reason`（队列满） |
@@ -294,7 +299,7 @@ token `[1, 8, 16, 64, 256, 1024, 4096, 16384, 65536]`。
   - `warn`：降级、配额、重试耗尽、插件加载失败；
   - `info`：run 开始/结束、插件加载/卸载、shutdown、storage 选择；
   - `debug`：工具、VFS、provider 请求、pool 排队；
-  - `trace`：逐 chunk、逐 VFS 操作、插件内部细节。
+  - `trace`：逐 chunk、插件内部细节；VFS 操作使用 debug span。
 - 现有 `eprintln!` 迁移：
   - `plugin-host/src/host.rs` → `tracing::warn!/debug!`；
   - `plugin-sdk/src/jit_host.rs`、`plugin-rquickjs/src/lib.rs` → `tracing`；
@@ -377,7 +382,7 @@ token `[1, 8, 16, 64, 256, 1024, 4096, 16384, 65536]`。
 | `crates/tower-agent-provider/src/provider/layers.rs` | 新增 `TraceTransport`（或放 observability crate，实现 `HttpTransport`） |
 | `crates/tower-agent-plugin-providers/src/lib.rs` | 在 `ReqwestTransport` 与 `RetryTransport` 之间插入可选 `TraceTransport` |
 | `crates/tower-agent-core/src/service.rs` | 首期不改 `AgentRequest`；请求上游上下文由宿主 span 承载。后续如需要，再评估 `trace_context` 字段 |
-| `crates/tower-agent-vfs/src/workspace.rs` | 保留 `debug!` 事件，读写增加字节 metrics；per-op span 留作后续扩展 |
+| `crates/tower-agent-vfs/src/workspace.rs` | 关键操作加 `vfs.op` debug span（`#[tracing::instrument]`）；保留读写字节 metrics |
 | `crates/tower-agent-plugin-host/src/host.rs` | `exec`/`host_tool_call` span；`eprintln!` → tracing |
 | `crates/tower-agent-plugin-sdk/src/jit_host.rs` | `eprintln!` → tracing |
 | `crates/tower-agent-plugin-rquickjs/src/lib.rs` | `eprintln!` → tracing |
@@ -442,15 +447,55 @@ token `[1, 8, 16, 64, 256, 1024, 4096, 16384, 65536]`。
 - 本地 compose 示例 + 基础 dashboard/告警建议。
 - 验收：token/时延/错误面板可用；高负载下导出不阻塞。
 
+## 12.1 MCP 与 WASM guest 传播
+
+### MCP
+
+`tower-agent-observability` 的 `mcp` feature 提供 `McpTraceTransport<T>`，在
+`tower-agent-plugin-mcp` 的 feature `observability`（由 facade 的 `observability` 自动
+开启）下包装 stdio / Streamable HTTP transport：
+
+- 每条带 `method` 的 JSON-RPC 消息，把 W3C 字段写入 `params._meta`：
+  `_meta.traceparent`、`_meta.tracestate`、`_meta.baggage`；
+- 不改写响应、错误和已有 `_meta` 的其它字段；
+- 每个请求/通知生成 `mcp.rpc` span（`mcp.method`）；
+- 远端 MCP server 只需按 MCP trace-context 约定读取 `_meta`，无需改传输层。
+
+`params._meta` 对 stdio 和 HTTP 都适用；HTTP 传输本身的自定义 header 是连接级配置，
+不适合承载逐请求变化的 `traceparent`，因此这里选择协议级传播。
+
+### WASM guest
+
+- **WASI 命令组件**（`tower-agent-sandbox` 的 `VfsCommandSandbox`）在构建 `WasiCtx` 时
+  注入 `TRACEPARENT` / `TRACESTATE` / `BAGGAGE` 环境变量；guest 可直接读取并创建子 span。
+- **rquickjs codemode**：`run-opts.trace-context` 携带 JSON；guest 以
+  `globalThis.otel = { traceparent, tracestate?, baggage? }` 暴露给脚本。
+- **monty codemode**：`start(source, trace-context)` 携带同一 JSON；guest 注入 Python
+  全局变量 `OTEL_TRACEPARENT` / `OTEL_TRACESTATE` / `OTEL_BAGGAGE`。
+- 宿主侧为每次脚本执行生成 `sandbox.exec` span（`sandbox.runtime` =
+  `rquickjs` / `monty` / `wasi`），guest 内部的 span 应以上述 context 作为 parent。
+- 未开启可观测性时，这些字段为空，guest 仍能正常运行。
+
+示例：
+
+```js
+// rquickjs
+console.log(otel.traceparent);
+```
+
+```python
+# monty
+print(OTEL_TRACEPARENT)
+```
+
 ### Phase 3：传播与深层边界（按需）
 
 - 已提供 `extract_context` / `inject_current_context`；provider HTTP 已自动注入 `traceparent`。
-- 插件 host、sandbox、codemode 已有 span；VFS 保留事件 + 字节 metrics。
-- 后续：axum/协议层入口主动 extract、MCP Streamable HTTP 请求级注入、WASM guest
-  的 W3C 传播、Collector tail sampling / span metrics connector / 成本归集。
-- 当前限制：MCP 远端调用与 WASM guest 尚未做跨边界传播；provider HTTP 与本地
-  executor 已覆盖。
-- 验收：HTTP → agent → provider 全链路同一 trace；WASM 执行有独立子 span。
+- MCP transport 已把 context 写入 `params._meta`；WASM guest 通过 env / WIT 拿到 context。
+- 插件 host、MCP、sandbox、codemode、VFS 已有 span；VFS 另保留字节 metrics。
+- 后续：axum/协议层入口主动 extract、guest 内自动创建 span（需 guest 侧 OTel）、
+  Collector tail sampling / span metrics connector / 成本归集。
+- 验收：HTTP → agent → provider/MCP 全链路同一 trace；WASM 执行有独立子 span 且 guest 能读到 parent。
 
 ## 13. 测试与 CI
 

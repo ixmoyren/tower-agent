@@ -229,6 +229,11 @@ impl VfsCommandSandbox {
         let stderr_pipe = MemoryOutputPipe::new(OUTPUT_CAPACITY);
 
         let mut builder = WasiCtxBuilder::new();
+        if let Some(context) = tower_agent_core::observability::trace_context() {
+            for (key, value) in context.envs() {
+                builder.env(key, value);
+            }
+        }
         builder.args(args);
         for (key, value) in env {
             builder.env(key, value);

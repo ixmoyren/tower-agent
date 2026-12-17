@@ -45,6 +45,7 @@ pub use tower_agent_plugin_sdk::codemode::{
 };
 use tower_agent_sandbox::wasm::{HostState, SandboxEngine, SandboxError, SandboxOptions};
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
+use tracing::Instrument as _;
 use wasmtime::Store;
 use wasmtime_wasi::WasiCtxBuilder;
 
@@ -487,7 +488,9 @@ impl CodemodeHost {
         source_context: &str,
     ) -> Result<RunResult, CodemodeError> {
         let _run = self.run_lock.lock().await;
+        let span = tracing::info_span!("sandbox.exec", "sandbox.runtime" = "rquickjs");
         self.run_async_unlocked(code, timeout_ms, source_context)
+            .instrument(span)
             .await
     }
 
@@ -517,6 +520,8 @@ impl CodemodeHost {
                 timeout_ms: Some(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)),
                 fs: self.backend.permissions.fs,
                 utils: commands().into_iter().map(str::to_owned).collect(),
+                trace_context: tower_agent_core::observability::trace_context()
+                    .and_then(|context| context.to_json()),
             };
             // 三层：超时 → wasm 级失败（trap 之类）→ 脚本自己返回的 `Err(message)`。
             let budget = std::time::Duration::from_millis(u64::from(

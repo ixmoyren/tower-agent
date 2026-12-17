@@ -8,6 +8,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# 由 facade 的 `observability` feature 间接开启；默认不引入 OTel。
+observability = ["dep:tower-agent-observability", "tower-agent-observability/mcp"]
+
 [dependencies]
 futures-util.workspace = true
 semver.workspace = true
@@ -19,7 +23,9 @@ tower.workspace = true
 tower-agent-plugin-sdk = { workspace = true, features = ["storage"] }
 tower-agent-provider.workspace = true
 tower-agent-runtime.workspace = true
-tower-mcp = { version = "0.25.0", default-features = false, features = ["http-client"] }
+tower-agent-observability = { workspace = true, optional = true }
+tracing = { workspace = true }
+tower-mcp = { workspace = true, features = ["http-client"] }
 
 [dev-dependencies]
 schemars.workspace = true

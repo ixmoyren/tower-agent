@@ -53,6 +53,7 @@ thread_local! {
 /// - `__run` 用 `AsyncFunction` 包脚本，这样既能用顶层 `await`、也能 `return`。
 const PRELUDE: &str = r#"
 globalThis.__stdout = [];
+globalThis.otel = globalThis.otel || {};
 globalThis.console = globalThis.console || {};
 console.log = (...args) => {
   __stdout.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
@@ -168,12 +169,17 @@ impl Guest for Component {
 
         let ctx = Context::full(&rt).map_err(|e| format!("context: {e}"))?;
         let cwd = opts.cwd.clone();
+        let trace_context = opts.trace_context.clone();
         let utils = serde_json::to_string(&opts.utils).map_err(|e| format!("utils: {e}"))?;
 
         let (value, stdout) = ctx.with(|ctx| -> Result<(Option<String>, String), String> {
             install(ctx.clone(), cwd, opts.fs)?;
             ctx.eval::<(), _>(PRELUDE)
                 .map_err(|e| js_error(&ctx, "prelude", e))?;
+            if let Some(trace) = trace_context {
+                ctx.eval::<(), _>(format!("globalThis.otel = {trace}"))
+                    .map_err(|e| js_error(&ctx, "trace-context", e))?;
+            }
             // 命令名由宿主提供（两边不各维护一份），在这里生成 `cat()` 与 `Cmd.prototype.cat`。
             ctx.eval::<(), _>(format!("__define({utils})"))
                 .map_err(|e| js_error(&ctx, "define", e))?;

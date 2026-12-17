@@ -47,11 +47,15 @@ impl Sandbox {
     }
 
     /// 喂入源码，返回首个挂起点/完成。
-    pub fn start(&mut self, source: &str) -> Result<Progress, PluginError> {
+    pub fn start(
+        &mut self,
+        source: &str,
+        trace_context: Option<String>,
+    ) -> Result<Progress, PluginError> {
         self.drive(|store, bindings| {
             bindings
                 .tower_agent_monty_sandbox()
-                .call_start(store, source)
+                .call_start(store, source, trace_context.as_deref())
         })
     }
 

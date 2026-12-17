@@ -577,3 +577,39 @@ fn command_timeout_cancels_host_blocked_waits() {
         assert_eq!(returned(&out), serde_json::json!(2));
     });
 }
+
+#[test]
+fn guest_receives_trace_context() {
+    use tower_agent_observability::{ObservabilityConfig, Protocol, init};
+    use tracing::Instrument as _;
+
+    on_big_stack(|| {
+        let config = ObservabilityConfig {
+            otlp_enabled: false,
+            endpoint: None,
+            protocol: Protocol::HttpProtobuf,
+            ..ObservabilityConfig::default()
+        };
+        let guard = init(config).expect("observability init");
+        let (_dir, host) = host_with(&[]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let value = runtime.block_on(async {
+            let span = tracing::info_span!(target: "tower_agent::test", "sandbox.exec");
+            async { host.run_async("return otel.traceparent", None).await }
+                .instrument(span)
+                .await
+                .expect("run")
+                .value
+        });
+        assert!(
+            value
+                .as_deref()
+                .is_some_and(|value| value.trim_matches('"').starts_with("00-")),
+            "guest value: {value:?}"
+        );
+        drop(guard);
+    });
+}

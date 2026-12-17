@@ -27,6 +27,7 @@ wasmtime-wasi = { workspace = true }
 tower-agent-provider.workspace = true
 
 [dev-dependencies]
+tower-agent-observability = { workspace = true }
 tower-agent-provider = { workspace = true }
 tempfile = { workspace = true }
 tower-agent-command.workspace = true

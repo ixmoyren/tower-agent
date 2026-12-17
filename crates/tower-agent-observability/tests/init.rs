@@ -72,6 +72,26 @@ fn local_logging_and_http_trace_propagation_work() {
             .expect("send");
     });
 
+    let sandbox_context = runtime.block_on(async {
+        let span = tracing::info_span!(target: "tower_agent::test", "sandbox.exec");
+        async { tower_agent_core::observability::trace_context() }
+            .instrument(span)
+            .await
+    });
+    let sandbox_context = sandbox_context.expect("sandbox trace context");
+    assert!(
+        sandbox_context
+            .traceparent
+            .as_deref()
+            .is_some_and(|value| value.starts_with("00-")),
+        "context: {sandbox_context:?}"
+    );
+    assert!(
+        sandbox_context
+            .to_json()
+            .is_some_and(|json| json.contains("traceparent"))
+    );
+
     let headers = fake.seen.lock().expect("seen").clone().expect("headers");
     assert!(
         headers.contains_key("traceparent"),

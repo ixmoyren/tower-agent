@@ -38,7 +38,7 @@ interface sandbox {
   }
 
   /// 新建会话并喂入源码，返回首个挂起点或完成。
-  start: func(source: string) -> progress;
+  start: func(source: string, trace-context: option<string>) -> progress;
 
   /// 用 JSON 结果恢复一次 `function-call`。
   resume-function: func(call-id: u32, result-json: string) -> progress;

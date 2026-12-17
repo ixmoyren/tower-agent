@@ -72,6 +72,8 @@ interface sandbox {
     fs: bool,
     /// 可用的命令名（宿主提供；脚本里会被生成成函数）。
     utils: list<string>,
+    /// 当前 trace context 的 JSON（traceparent / tracestate / baggage）。
+    trace-context: option<string>,
   }
   record command-log {
     name: string,

@@ -35,7 +35,7 @@ monty = ["codemode", "jit", "dep:tower-agent-plugin-monty"]
 # rquickjs 解释器实现。
 rquickjs = ["codemode", "jit", "dep:tower-agent-plugin-rquickjs"]
 # 可选可观测性：本地结构化日志 + OTLP trace/metrics。
-observability = ["dep:tower-agent-observability", "tower-agent-plugin-providers/observability"]
+observability = ["dep:tower-agent-observability", "tower-agent-plugin-providers/observability", "tower-agent-plugin-mcp?/observability"]
 # OTLP logs / gRPC 传输的可选扩展。
 observability-logs = ["observability", "tower-agent-observability/otlp-logs"]
 observability-grpc = ["observability", "tower-agent-observability/otlp-grpc"]

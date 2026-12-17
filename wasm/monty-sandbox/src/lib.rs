@@ -97,14 +97,36 @@ fn view_of(progress: &ReplProgress) -> Progress {
     }
 }
 
+/// 把宿主传入的 trace context 变成 Python 全局变量。
+///
+/// 脚本可读 `OTEL_TRACEPARENT` / `OTEL_TRACESTATE` / `OTEL_BAGGAGE`，并据此创建子 span。
+fn trace_values(trace_context: Option<String>) -> NamedValues {
+    let mut values = NamedValues::new();
+    let Some(json) = trace_context else {
+        return values;
+    };
+    let Ok(serde_json::Value::Object(object)) = serde_json::from_str(&json) else {
+        return values;
+    };
+    for (key, value) in object {
+        if let Some(value) = value.as_str() {
+            values.push(
+                format!("OTEL_{}", key.to_uppercase()),
+                json::json_to_monty(&serde_json::Value::String(value.to_owned())),
+            );
+        }
+    }
+    values
+}
+
 impl Guest for Component {
-    fn start(source: String) -> Progress {
+    fn start(source: String, trace_context: Option<String>) -> Progress {
         let repl = MontyRepl::new(
             SCRIPT_NAME,
             ResourceTracker::new(resource_limits()),
             CompileOptions::default(),
         );
-        match repl.feed_start(&source, NamedValues::new(), PrintWriter::Disabled) {
+        match repl.feed_start(&source, trace_values(trace_context), PrintWriter::Disabled) {
             Ok(progress) => store(progress),
             Err(error) => Progress::Error(error.error.to_string()),
         }

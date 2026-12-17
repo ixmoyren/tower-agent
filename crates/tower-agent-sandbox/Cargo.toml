@@ -10,7 +10,7 @@ default = []
 # wasmtime 通用沙箱（引擎、实例池、WASI 宿主状态）。
 wasmtime = ["dep:wasmtime", "dep:wasmtime-wasi"]
 # 把 Workspace 作为 wasi:filesystem 提供给 wasmtime guest（本地实现，无外部 VFS 依赖）。
-wasi = ["wasmtime", "dep:bitflags", "dep:wasmtime-wasi-io", "dep:bytes"]
+wasi = ["wasmtime", "dep:bitflags", "dep:wasmtime-wasi-io", "dep:bytes", "dep:tower-agent-core"]
 
 [dependencies]
 async-trait = "0.1"
@@ -19,6 +19,7 @@ bytes = { version = "1", optional = true }
 dirs = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tower-agent-core = { workspace = true, optional = true }
 tracing = "0.1"
 tower-agent-command = { workspace = true }
 tower-agent-vfs = { workspace = true }

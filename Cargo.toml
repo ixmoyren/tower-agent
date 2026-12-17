@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 tower = { version = "0.5.3", features = ["util", "timeout", "retry", "limit", "load-shed", "steer", "filter", "buffer"] }
+async-trait = "0.1"
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7"
 futures-core = "0.3"
@@ -56,6 +57,7 @@ tower-agent-protocol = { path = "crates/tower-agent-protocol" }
 tower-agent-observability = { path = "crates/tower-agent-observability" }
 tower-agent-tui = { path = "crates/tower-agent-tui" }
 tower-agent = { path = "crates/tower-agent" }
+tower-mcp = { version = "0.25.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

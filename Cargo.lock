@@ -5180,16 +5180,19 @@ dependencies = [
 name = "tower-agent-observability"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "futures-util",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "tower-agent-core",
  "tower-agent-provider",
+ "tower-mcp",
  "tracing",
  "tracing-appender",
  "tracing-log",
@@ -5247,10 +5250,12 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "tower-agent-observability",
  "tower-agent-plugin-sdk",
  "tower-agent-provider",
  "tower-agent-runtime",
  "tower-mcp",
+ "tracing",
 ]
 
 [[package]]
@@ -5267,6 +5272,7 @@ dependencies = [
  "tokio",
  "tower",
  "tower-agent-core",
+ "tower-agent-observability",
  "tower-agent-plugin-host",
  "tower-agent-plugin-sdk",
  "tower-agent-provider",
@@ -5306,6 +5312,7 @@ dependencies = [
  "tower",
  "tower-agent-command",
  "tower-agent-core",
+ "tower-agent-observability",
  "tower-agent-plugin-host",
  "tower-agent-plugin-sdk",
  "tower-agent-plugin-tools",
@@ -5468,6 +5475,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower-agent-command",
+ "tower-agent-core",
  "tower-agent-vfs",
  "tracing",
  "wasmtime",
@@ -5519,6 +5527,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
