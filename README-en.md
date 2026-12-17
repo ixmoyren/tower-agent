@@ -51,6 +51,7 @@ used directly as a library.
   `find` / `ls` / `command` are composable tower `Layer` plugins. The separate
   `tower-agent-plugin-shell` dynamic plugin embeds
   [bashkit](https://github.com/everruns/bashkit) over the workspace VFS and exposes `tool.shell`.
+- **Skills and AGENT.md**: the built-in `tower-agent-plugin-skill` plugin manages global/workspace skills across local workspace files or storage, supports CRUD plus runtime load/unload, and injects AGENT.md instructions into agent context.
 - **MCP client**: the built-in static `tower-agent-plugin-mcp` plugin uses `tower-mcp` to
   connect to stdio or Streamable HTTP MCP servers and adapts remote tools as `AgentTool`s.
 - **Frontend separation**: `tower-agent-plugin-ui` owns rendering-independent state reduction,
@@ -86,6 +87,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-storage`          | **Storage core**: namespaced KV, config/history/memory/provider/session adapters, `StorageManager`; no plugin dependency |
 | `tower-agent-plugin-shell`     | **Dynamic shell plugin**: persistent bashkit session over `WorkspaceFs` and the workspace VFS, exposing `tool.shell` through the stabby `cdylib` ABI |
 | `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools |
+| `tower-agent-plugin-skill`     | **Skill / AGENT.md plugin**: global/workspace skill CRUD over local files or storage, with dynamic load/unload |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK |
 | `tower-agent-plugin-host`      | **Host capability hub**: registry + tool catalog + UI + exec + permissions + hooks + dynamic-plugin bridge + VFS capability routing; shared by CLI, axum, and other hosts |
 | `tower-agent-plugin-sdk`       | **Plugin capability SDK**: depends on `plugin` and re-exports host APIs; optional `provider`/`storage`/`codemode`/`jit`/`wasmtime`/`vfs`/`command`/`dynamic` capabilities |
@@ -129,14 +131,14 @@ host process.
 **Prerequisites**: Rust **nightly** (see `rust-toolchain.toml`), edition 2024.
 
 **Library embedding**: the facade enables `dynamic` / `codemode` / `jit` / `mcp` / `monty` /
-`rquickjs` / `storage-turso` by default; `ui` / `observability` are opt-in. Disable
+`rquickjs` / `storage-turso` / `skill` by default; `ui` / `observability` are opt-in. Disable
 defaults for a smaller graph:
 
 ```toml
 tower-agent = { version = "0.1", default-features = false, features = ["codemode"] }
 ```
 
-Pick `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui`
+Pick `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui` / `skill`
 as needed. For observability use `observability`, plus `observability-logs` / `observability-grpc`
 for OTLP logs or gRPC.
 
@@ -254,6 +256,7 @@ See [`docs/overview.md`](docs/overview.md) for the complete index. Frequently us
 - [`docs/extension-limits.md`](docs/extension-limits.md): what dynamic / JIT plugins can and cannot change today.
 - [`docs/providers.md`](docs/providers.md): provider plugins, configuration, sidecars, and native libraries.
 - [`docs/mcp.md`](docs/mcp.md): MCP client static plugin, storage configuration, tool mapping, and shutdown.
+- [`docs/skill.md`](docs/skill.md): skill and AGENT.md storage scopes and dynamic load/unload.
 - [`docs/sdk.md`](docs/sdk.md): plugin SDK features, extension points, and script capabilities.
 - [`docs/storage.md`](docs/storage.md): storage plugins, the single active backend, and migration.
 - [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md): draining, forced cancellation, resource hooks, and Axum integration.

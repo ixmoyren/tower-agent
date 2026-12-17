@@ -119,6 +119,11 @@ impl PluginContext {
         &self.agent_layers
     }
 
+    /// 取走已登记的 agent 级中间件（宿主收集后由装配器应用到运行时服务）。
+    pub fn take_agent_layers(&mut self) -> Vec<Box<dyn AgentLayer>> {
+        std::mem::take(&mut self.agent_layers)
+    }
+
     /// 已登记的工具级中间件（按登记顺序）。
     #[must_use]
     pub fn tool_layers(&self) -> &[Box<dyn ToolLayer>] {

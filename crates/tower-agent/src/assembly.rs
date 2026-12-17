@@ -38,6 +38,8 @@ pub struct HostPlugins {
     workspace: Workspace,
     extra: Vec<Arc<dyn StaticPlugin>>,
     excluded_plugins: BTreeSet<String>,
+    #[cfg(feature = "skill")]
+    skill_storage: Option<Arc<dyn tower_agent_plugin_sdk::storage::Storage>>,
     #[cfg(feature = "rquickjs")]
     codemode: Option<CodemodeSetup>,
 }
@@ -77,6 +79,8 @@ impl HostPlugins {
             workspace,
             extra: Vec::new(),
             excluded_plugins: BTreeSet::new(),
+            #[cfg(feature = "skill")]
+            skill_storage: None,
             #[cfg(feature = "rquickjs")]
             codemode: None,
         }
@@ -97,6 +101,8 @@ impl HostPlugins {
             workspace,
             extra: Vec::new(),
             excluded_plugins: BTreeSet::new(),
+            #[cfg(feature = "skill")]
+            skill_storage: None,
             #[cfg(feature = "rquickjs")]
             codemode: None,
         })
@@ -142,6 +148,17 @@ impl HostPlugins {
         self
     }
 
+    /// 为内置 skill 插件配置 storage 后端（用于 `backend="storage"` 的 skill）。
+    #[cfg(feature = "skill")]
+    #[must_use]
+    pub fn with_skill_storage(
+        mut self,
+        storage: Arc<dyn tower_agent_plugin_sdk::storage::Storage>,
+    ) -> Self {
+        self.skill_storage = Some(storage);
+        self
+    }
+
     /// 追加任意宿主静态插件（宿主自己的扩展）。
     #[must_use]
     pub fn with_plugin(mut self, plugin: Arc<dyn StaticPlugin>) -> Self {
@@ -181,7 +198,7 @@ impl HostPlugins {
     /// 需要 codemode 时用 [`HostPlugins::host`]：它先建宿主中心，再注册 protected 的
     /// `codemode` 插件（插件需要拿到宿主句柄，因此不能在裸注册表阶段构造）。
     #[must_use]
-    pub fn registry(self) -> PluginRegistry {
+    pub fn registry(mut self) -> PluginRegistry {
         let mut registry = PluginRegistry::new();
         for plugin in
             tower_agent_plugin_tools::builtin_plugins_with_workspace(self.workspace.clone())
@@ -197,6 +214,16 @@ impl HostPlugins {
             registry
                 .register_plugin(plugin)
                 .expect("内置 provider 插件清单固定且自洽");
+        }
+        #[cfg(feature = "skill")]
+        {
+            let mut plugin = tower_agent_plugin_skill::SkillPlugin::new(self.workspace.clone());
+            if let Some(storage) = self.skill_storage.take() {
+                plugin = plugin.with_storage(storage);
+            }
+            registry
+                .register_plugin(Arc::new(plugin))
+                .expect("内置 skill 插件清单固定且自洽");
         }
         for plugin in self.extra {
             registry

@@ -126,6 +126,7 @@ impl AgentService {
             model,
             tools,
             system_prompt,
+            system_prompt_sections,
         } = request;
 
         let mut options = self.template();
@@ -151,7 +152,11 @@ impl AgentService {
         if let Some(shutdown) = &self.shutdown {
             options.shutdown_signal = Some(shutdown.force_signal());
         }
-        Agent::new(options)
+        let agent = Agent::new(options);
+        for (name, value) in &system_prompt_sections {
+            agent.set_system_prompt_section(name, value.as_deref());
+        }
+        agent
     }
 
     /// 跑一次无状态 run，返回本次新增的消息与汇总。

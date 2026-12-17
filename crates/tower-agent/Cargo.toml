@@ -17,6 +17,7 @@ default = [
     "monty",
     "rquickjs",
     "storage-turso",
+    "skill",
 ]
 # 可选的前端无关 UI 会话插件 / 插件 SDK。
 ui = ["dep:tower-agent-plugin-ui"]
@@ -29,6 +30,8 @@ codemode = ["tower-agent-plugin-sdk/codemode"]
 jit = ["tower-agent-plugin-sdk/jit"]
 # MCP client：把远端 MCP 工具适配为本地静态插件。
 mcp = ["dep:tower-agent-plugin-mcp"]
+# skill 与 AGENT.md 管理插件。
+skill = ["dep:tower-agent-plugin-skill"]
 # monty 解释器实现。
 monty = ["codemode", "jit", "dep:tower-agent-plugin-monty"]
 # rquickjs 解释器实现。
@@ -56,6 +59,7 @@ tower-agent-plugin-turso = { workspace = true, optional = true }
 tower-agent-plugin-ui = { workspace = true, optional = true }
 tower-agent-plugin-providers.workspace = true
 tower-agent-plugin-mcp = { workspace = true, optional = true }
+tower-agent-plugin-skill = { workspace = true, optional = true }
 tower-agent-observability = { workspace = true, optional = true }
 
 tokio.workspace = true

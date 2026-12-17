@@ -27,6 +27,8 @@ pub struct AgentRequest {
     pub tools: Option<Vec<AgentTool>>,
     /// 可选的 system prompt 覆盖。
     pub system_prompt: Option<String>,
+    /// 可选的 system prompt 具名段更新；`Some(None)` 表示移除该段。
+    pub system_prompt_sections: std::collections::BTreeMap<String, Option<String>>,
 }
 
 /// 一次 agent run 的结果。

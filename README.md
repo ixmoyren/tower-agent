@@ -39,6 +39,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 - **七个内置工具**：`read` / `edit` / `write` / `grep` / `find` / `ls` / `command`，以及独立的动态
   `shell` 插件；七个静态工具本身都是可组合的 tower `Layer`。`shell` 插件内嵌
   [bashkit](https://github.com/everruns/bashkit)，文件系统走 `tower-agent-vfs` 的工作区 VFS，通过动态插件 ABI 提供 `tool.shell`。
+- **Skill 与 AGENT.md**：内置 `tower-agent-plugin-skill` 支持全局 / 工作区 skill 的读取、写入、编辑、删除，可落在工作区 VFS 或 storage，并支持 skill 动态加载 / 卸载和 `AGENT.md` 自动上下文注入。
 - **MCP client**：静态内置插件 `tower-agent-plugin-mcp` 基于 `tower-mcp` 连接 stdio 或
   Streamable HTTP MCP server，把远端工具适配成标准 `AgentTool`。
 - **前后端解耦**：`tower-agent-plugin-ui` 提供与渲染无关的状态归约、命令和宿主接口；
@@ -67,6 +68,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-storage`          | **存储核心**：命名空间 KV、config/history/memory/provider/session 适配器、StorageManager；不依赖 plugin |
 | `tower-agent-plugin-shell`     | **动态 shell 插件**：bashkit 持久会话 + `WorkspaceFs` 工作区 VFS，通过 stabby `cdylib` ABI 提供 `tool.shell` |
 | `tower-agent-plugin-mcp`       | **MCP client 静态插件**：管理多个 MCP server，发现并调用远端工具 |
+| `tower-agent-plugin-skill`     | **Skill / AGENT.md 插件**：本地或 storage 中的全局 / 工作区 skill 读写与动态加载卸载 |
 | `tower-agent-plugin`           | **通用插件宿主**：注册表、解析、生命周期、HostApi、权限和 extension slot；只由 SDK 直接依赖 |
 | `tower-agent-plugin-host`      | **宿主能力中心**：注册表 + 工具目录 + UI + exec + 权限 + Hook + 动态插件桥 + VFS 能力路由；CLI / axum 等宿主共用 |
 | `tower-agent-plugin-sdk`       | **插件能力 SDK**：依赖 plugin 并再导出宿主 API；可选 `provider`/`storage`/`codemode`/`jit`/`wasmtime`/`vfs`/`command`/`dynamic` 能力 |
@@ -107,14 +109,14 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 
 **前置要求**：Rust **nightly**（见 `rust-toolchain.toml`）、edition 2024。
 
-**库嵌入**：facade 默认启用 `dynamic` / `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso`；
+**库嵌入**：facade 默认启用 `dynamic` / `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `skill`；
 `ui` / `observability` 默认关闭。只需要核心能力时关闭默认特性：
 
 ```toml
 tower-agent = { version = "0.1", default-features = false, features = ["codemode"] }
 ```
 
-按需选择 `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui`；
+按需选择 `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui` / `skill`；
 可观测性使用 `observability`，需要 OTLP logs 或 gRPC 时再加 `observability-logs` / `observability-grpc`。
 
 ```sh
@@ -229,6 +231,7 @@ tower-agent/
 - [`docs/extension-limits.md`](docs/extension-limits.md)：动态 / JIT 插件当前能改与不能改的 agent 能力。
 - [`docs/providers.md`](docs/providers.md)：Provider 插件、配置、Sidecar 与动态库。
 - [`docs/mcp.md`](docs/mcp.md)：MCP client 静态插件、storage 配置、工具映射与停机。
+- [`docs/skill.md`](docs/skill.md)：skill 与 `AGENT.md` 的本地/storage 存储、作用域和动态加载卸载。
 - [`docs/sdk.md`](docs/sdk.md)：插件 SDK feature、扩展点和脚本能力。
 - [`docs/storage.md`](docs/storage.md)：Storage 插件、单活跃后端和迁移。
 - [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md)：请求排空、强制取消、资源 Hook 与 Axum 接入。

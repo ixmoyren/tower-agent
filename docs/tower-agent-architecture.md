@@ -39,6 +39,7 @@ tower-agent/                      facade + HostPlugins 装配器（可选导出 
 │  ├─ tower-agent-plugin-tools/    七个静态工具插件（read/edit/write/grep/find/ls/command）
 │  ├─ tower-agent-plugin-providers/ 内置 provider 插件与 OpenAI 兼容 / sidecar / 动态 provider
 │  ├─ tower-agent-plugin-mcp/      MCP client 静态插件
+│  ├─ tower-agent-plugin-skill/    Skill / AGENT.md（本地 / storage，动态加载卸载）
 │  ├─ tower-agent-plugin-shell/    动态 cdylib shell 插件（bashkit + WorkspaceFs）
 │  ├─ tower-agent-plugin-monty/    monty Python 子集 codemode + JIT
 │  ├─ tower-agent-plugin-rquickjs/ rquickjs JavaScript codemode + JIT

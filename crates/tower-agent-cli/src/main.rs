@@ -349,7 +349,7 @@ fn main() -> ExitCode {
         .as_ref()
         .map(|root| root.path().to_path_buf());
 
-    let session = Session::with_workspace_codemode_and_root(
+    let session = Session::with_workspace_codemode_root_and_store(
         workspace.clone(),
         exec_root_path.clone(),
         setup.stream_fn(),
@@ -357,6 +357,7 @@ fn main() -> ExitCode {
         initial_messages,
         Some(Arc::clone(&compactor)),
         !args.no_codemode,
+        store.clone(),
     )
     .with_shutdown(shutdown.clone())
     .with_provider_registry(Arc::new(provider_registry))
@@ -814,8 +815,8 @@ const TOOL_DESCRIPTION_LINES: usize = 4;
 ///
 /// 描述本身可能是单行长文本（例如 `command` 会内联全部命令名），也可能是多段；
 /// 这里统一按空白重新折行，保证终端输出不会出现超宽行。
-fn wrap_description(text: &str) -> Vec<String> {
-    let width = TOOL_LINE_WIDTH.saturating_sub(TOOL_NAME_COLUMN).max(20);
+fn wrap_description_with_width(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(20);
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
     for word in text.split_whitespace() {
@@ -843,26 +844,54 @@ fn wrap_description(text: &str) -> Vec<String> {
     lines
 }
 
-fn print_tools(codemode: bool) {
-    println!(
-        "内置工具（{} 个）：",
-        tower_agent::tools::DEFAULT_TOOL_NAMES.len()
-    );
-    for tool in tower_agent::assembly::HostPlugins::new(PathBuf::from("."))
-        .tools()
-        .expect("内置工具插件应可解析")
-    {
-        let wrapped = wrap_description(&tool.tool_description());
+fn print_tool_group(
+    tools: &[tower_agent::runtime::AgentTool],
+    name_width: usize,
+    continuation_indent: usize,
+    wrap_width: usize,
+) {
+    for tool in tools {
+        let wrapped = wrap_description_with_width(&tool.tool_description(), wrap_width);
         let mut lines = wrapped.into_iter();
         println!(
             "  {:<width$} {}",
             tool.name(),
             lines.next().unwrap_or_default(),
-            width = TOOL_NAME_COLUMN - 2
+            width = name_width
         );
         for line in lines {
-            println!("{}{line}", " ".repeat(TOOL_NAME_COLUMN));
+            println!("{}{line}", " ".repeat(continuation_indent));
         }
+    }
+}
+
+fn print_tools(codemode: bool) {
+    let all_tools = tower_agent::assembly::HostPlugins::new(PathBuf::from("."))
+        .tools()
+        .expect("内置工具插件应可解析");
+    let (builtin, extra): (Vec<_>, Vec<_>) = all_tools.into_iter().partition(|tool| {
+        tower_agent::tools::DEFAULT_TOOL_NAMES.contains(&tool.name())
+    });
+    println!(
+        "内置工具（{} 个）：",
+        tower_agent::tools::DEFAULT_TOOL_NAMES.len()
+    );
+    print_tool_group(&builtin, TOOL_NAME_COLUMN - 2, TOOL_NAME_COLUMN, TOOL_LINE_WIDTH - TOOL_NAME_COLUMN);
+    if !extra.is_empty() {
+        println!("扩展工具（{} 个）：", extra.len());
+        let name_width = extra
+            .iter()
+            .map(|tool| tool.name().chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(TOOL_NAME_COLUMN - 2);
+        let continuation = name_width + 2;
+        print_tool_group(
+            &extra,
+            name_width,
+            continuation,
+            TOOL_LINE_WIDTH.saturating_sub(name_width + 3),
+        );
     }
     // codemode 只在 `--codemode` 打开时才进工具集；这里只列名字与描述，**不构造工具**
     // （构造要编译 7.4 MB 组件，为了列个名字不值）。

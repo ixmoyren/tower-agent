@@ -23,15 +23,15 @@ use tower_agent_core::{
     AgentTool, AgentToolResult, Panel, PanelAnchor, StatusSegment, ToolRenderer, UiState,
 };
 use tower_agent_plugin::{
-    CapabilityId, HostApi, Permission, PermissionPolicy, PluginContext, PluginError, PluginId,
-    PluginKind, PluginRegistry, PluginShutdownFailure, ShadowedPlugin, StaticPlugin,
+    AgentLayer, CapabilityId, HostApi, Permission, PermissionPolicy, PluginContext, PluginError,
+    PluginId, PluginKind, PluginRegistry, PluginShutdownFailure, ShadowedPlugin, StaticPlugin,
 };
 use tower_agent_plugin_sdk::codemode::{
     Capability, CapabilityError, CapabilitySurface, ExecOptions, ScriptHookRegistry,
     ScriptPermissions,
 };
 use tower_agent_provider::{Arguments, ContentBlock, ToolCall};
-use tower_agent_runtime::{ShutdownHook, ToolCallRequest};
+use tower_agent_runtime::{BoxAgentService, ShutdownHook, ToolCallRequest};
 use tower_agent_plugin_sdk::vfs::{
     ScopedWorkspace, TempRoot, VfsLayout, VfsOpenOptions, VfsReader, VfsWriter, Workspace,
     WorkspaceReader, WorkspaceWriter,
@@ -77,6 +77,7 @@ pub struct Host {
     vfs_scopes: Mutex<std::collections::BTreeMap<String, tower_agent_plugin_sdk::vfs::VfsPath>>,
     vfs_known_plugins: Mutex<std::collections::BTreeSet<String>>,
     plugin_shutdown_hooks: Mutex<Vec<Arc<dyn ShutdownHook>>>,
+    agent_layers: Mutex<Vec<Box<dyn AgentLayer>>>,
     #[cfg(feature = "dynamic")]
     plugin_dirs: Mutex<Vec<tempfile::TempDir>>,
     self_weak: std::sync::OnceLock<std::sync::Weak<Host>>,
@@ -125,6 +126,7 @@ impl Host {
             vfs_scopes: Mutex::new(std::collections::BTreeMap::new()),
             vfs_known_plugins: Mutex::new(std::collections::BTreeSet::new()),
             plugin_shutdown_hooks: Mutex::new(Vec::new()),
+            agent_layers: Mutex::new(Vec::new()),
             #[cfg(feature = "dynamic")]
             plugin_dirs: Mutex::new(Vec::new()),
             self_weak: std::sync::OnceLock::new(),
@@ -384,27 +386,31 @@ impl Host {
         &self,
         inspect: impl FnOnce(&PluginContext) -> R,
     ) -> Result<(Vec<AgentTool>, R), PluginError> {
-        let (tools, sources, shadows, protected_plugins, inspected, plugin_hooks) = {
+        let (tools, sources, shadows, protected_plugins, inspected, plugin_hooks, agent_layers) = {
             let registry = self.registry.lock().expect("registry poisoned");
             let resolution = registry.resolve()?;
             let shadows = resolution.shadows().to_vec();
             let protected_plugins: BTreeSet<String> =
                 registry.protected_names().into_iter().collect();
-            let context = resolution.install()?;
+            let mut context = resolution.install()?;
             let hooks = context
                 .extensions::<Arc<dyn ShutdownHook>>()
                 .map(|extension| Arc::clone(extension.value))
                 .collect::<Vec<_>>();
+            let inspected = inspect(&context);
+            let layers = context.take_agent_layers();
             (
                 context.tools().to_vec(),
                 context.tool_sources().to_vec(),
                 shadows,
                 protected_plugins,
-                inspect(&context),
+                inspected,
                 hooks,
+                layers,
             )
         };
         *self.plugin_shutdown_hooks.lock().expect("plugin hooks poisoned") = plugin_hooks;
+        *self.agent_layers.lock().expect("agent layers poisoned") = agent_layers;
         let (catalog, shadowed_tools) = dedupe_tools(&tools, &sources, &protected_plugins);
         self.host.replace_tools(catalog.clone());
         *self.catalog.lock().expect("catalog poisoned") = catalog.clone();
@@ -417,6 +423,19 @@ impl Host {
     #[must_use]
     pub fn tools(&self) -> Vec<AgentTool> {
         self.catalog.lock().expect("catalog poisoned").clone()
+    }
+
+    /// 把静态插件登记的 agent 级中间件应用到运行时服务上。
+    ///
+    /// 先登记的层位于最外层；适合在 `stack::assemble` 之后、保存 `BoxAgentService`
+    /// 之前调用。
+    #[must_use]
+    pub fn apply_agent_layers(&self, inner: BoxAgentService) -> BoxAgentService {
+        let layers = self.agent_layers.lock().expect("agent layers poisoned");
+        layers
+            .iter()
+            .rev()
+            .fold(inner, |service, layer| layer.apply(service))
     }
 
     /// 当前解析产生的插件级遮蔽记录（诊断用）。

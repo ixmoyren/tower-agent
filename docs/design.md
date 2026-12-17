@@ -200,6 +200,7 @@ tower-agent-plugin-sdk/           插件作者 API 与可选能力 feature
 tower-agent-plugin-tools/         七个 agent 工具插件（JSON→ToolResultStream）
 tower-agent-plugin-shell/         动态 shell 插件
 tower-agent-plugin-mcp/           MCP client 静态插件
+tower-agent-plugin-skill/         Skill / AGENT.md 本地与 storage 插件
 tower-agent-plugin-providers/     具体 Provider 插件
 tower-agent-plugin-ui/            前端无关 UI 后端
 tower-agent-plugin-rquickjs/      JavaScript codemode/JIT 实现

@@ -16,6 +16,7 @@
 | [`mcp.md`](./mcp.md) | MCP client 静态插件、storage 配置和远端工具适配 |
 | [`sdk.md`](./sdk.md) | `tower-agent-plugin-sdk` 的 feature、扩展点和脚本能力 |
 | [`codemode.md`](./codemode.md) | codemode 与 JIT 的统一定位、解释器路由、能力面与脚本存储 |
+| [`skill.md`](./skill.md) | `tower-agent-plugin-skill`：skill 与 `AGENT.md` 的本地/storage 读写、全局/工作区作用域和动态加载卸载 |
 | [`storage.md`](./storage.md) | Storage 插件、命名空间、单活动后端与迁移 |
 | [`observability.md`](./observability.md) | 结构化日志、OpenTelemetry trace/metrics、传播与配置 |
 | [`graceful-shutdown.md`](./graceful-shutdown.md) | 请求排空、强制取消、资源 Hook 与 Axum 接入 |
@@ -24,6 +25,12 @@
 | [`vfs-concurrency.md`](./vfs-concurrency.md) | 进程内路径锁、跨进程 `flock` 与 ETag/条件写 |
 | [`sandbox-design.md`](./sandbox-design.md) | `tower-agent-vfs` / `tower-agent-sandbox` 的分层、WASI VFS 与 wasmtime 沙箱 |
 | [`roadmap.md`](./roadmap.md) | 尚未完成的能力和后续优先级 |
+
+## 后续规划（暂缓）
+
+| 文档 | 内容 |
+|------|------|
+| [`module-deployment.md`](./module-deployment.md) | 模块独立部署、IPC/tonic/xDS 与运行期切换决策；当前暂缓，等 axum / CLI 成熟后再实施 |
 
 ## 组件说明
 

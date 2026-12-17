@@ -304,6 +304,7 @@ impl Session {
             messages,
             compactor,
             codemode_enabled,
+            None,
         )
     }
 
@@ -328,6 +329,31 @@ impl Session {
             messages,
             compactor,
             codemode_enabled,
+            None,
+        )
+    }
+
+    /// 同 [`Self::with_workspace_codemode_and_root`]，并把 CLI storage 注入静态插件
+    /// （skill 插件的 `backend="storage"` 需要它）。
+    pub fn with_workspace_codemode_root_and_store(
+        workspace: Workspace,
+        exec_root: Option<PathBuf>,
+        stream: BoxStreamService,
+        model: Model,
+        messages: Vec<AgentMessage>,
+        compactor: Option<Arc<Compactor>>,
+        codemode_enabled: bool,
+        store: Option<Arc<CliStore>>,
+    ) -> Self {
+        Self::build_with_workspace(
+            workspace,
+            exec_root,
+            stream,
+            model,
+            messages,
+            compactor,
+            codemode_enabled,
+            store,
         )
     }
 
@@ -349,6 +375,7 @@ impl Session {
             messages,
             compactor,
             codemode_enabled,
+            None,
         )
     }
 
@@ -360,6 +387,7 @@ impl Session {
         messages: Vec<AgentMessage>,
         compactor: Option<Arc<Compactor>>,
         codemode_enabled: bool,
+        store: Option<Arc<CliStore>>,
     ) -> Self {
         let cwd = workspace
             .host_root()
@@ -368,10 +396,16 @@ impl Session {
         let host_plugins = || {
             let plugins = tower_agent::assembly::HostPlugins::with_workspace(workspace.clone())
                 .expect("宿主插件应可装配");
-            match &exec_root {
+            let plugins = match &exec_root {
                 Some(root) => plugins.with_exec_root(root.clone()),
                 None => plugins,
-            }
+            };
+            #[cfg(feature = "skill")]
+            let plugins = match &store {
+                Some(store) => plugins.with_skill_storage(store.script_store()),
+                None => plugins,
+            };
+            plugins
         };
         #[cfg(feature = "jit")]
         let script_catalog = host_plugins()
@@ -446,6 +480,7 @@ impl Session {
         options.before_tool_call = Some(script_before_tool_call(Arc::clone(&script_hooks)));
         options.after_tool_call = Some(script_after_tool_result(Arc::clone(&script_hooks)));
         let (service, control) = crate::stack::assemble(options);
+        let service = host.apply_agent_layers(service);
         let providers = Arc::new(
             host_plugins()
                 .providers()
@@ -462,7 +497,7 @@ impl Session {
             tool_filter: Mutex::new(ToolFilter::default()),
             codemode_engine: Mutex::new(ScriptLanguage::JavaScript),
             script_hooks,
-            store: None,
+            store,
             transcript: None,
             compactor,
             providers,

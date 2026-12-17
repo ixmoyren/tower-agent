@@ -779,6 +779,47 @@ impl Agent {
         .await;
     }
 
+    /// 设置/替换 system prompt 中的一个具名段（`None` 表示移除）。
+    ///
+    /// 段落在 provider 侧会作为 system prompt 的一部分拼接；与追加新的 system 消息
+    /// 不同，它只会更新首个 system 消息，不会在 transcript 中留下历史副本。插件可用
+    /// [`tower_agent_core::AgentRequest::system_prompt_sections`] 在每次请求前更新当前
+    /// 上下文（例如动态加载的 skill）。
+    pub fn set_system_prompt_section(&self, name: &str, value: Option<&str>) {
+        let mut core = lock(&self.core);
+        let needs_system = !matches!(
+            core.messages.first(),
+            Some(AgentMessage::Message(Message::System(_)))
+        );
+        if needs_system {
+            if value.is_none() {
+                return;
+            }
+            let system = agent_loop::create_initial_system_message(None, &core.tools)
+                .unwrap_or_else(|| {
+                    tower_agent_provider::SystemMessage {
+                        content: Vec::new(),
+                        sections: std::collections::BTreeMap::new(),
+                        tools_added: Vec::new(),
+                        tools_removed: Vec::new(),
+                        timestamp: 0,
+                    }
+                });
+            core.messages
+                .insert(0, AgentMessage::Message(Message::System(system)));
+        }
+        if let Some(AgentMessage::Message(Message::System(system))) = core.messages.first_mut() {
+            match value {
+                Some(text) => {
+                    system.sections.insert(name.to_owned(), Some(text.to_owned()));
+                }
+                None => {
+                    system.sections.insert(name.to_owned(), None);
+                }
+            }
+        }
+    }
+
     /// 设置/替换 system prompt（`None` 表示移除）。
     pub fn set_system_prompt(&self, prompt: Option<&str>) {
         let mut core = lock(&self.core);
@@ -805,6 +846,9 @@ impl Agent {
         }
         if let Some(system_prompt) = request.system_prompt.clone() {
             self.set_system_prompt(Some(&system_prompt));
+        }
+        for (name, value) in &request.system_prompt_sections {
+            self.set_system_prompt_section(name, value.as_deref());
         }
 
         let before = lock(&self.core).messages.len();

@@ -52,6 +52,7 @@ tower-agent-plugin-ui = { path = "crates/tower-agent-plugin-ui" }
 tower-agent-plugin-monty = { path = "crates/tower-agent-plugin-monty" }
 tower-agent-plugin-mcp = { path = "crates/tower-agent-plugin-mcp" }
 tower-agent-plugin-rquickjs = { path = "crates/tower-agent-plugin-rquickjs" }
+tower-agent-plugin-skill = { path = "crates/tower-agent-plugin-skill" }
 tower-agent-plugin-turso = { path = "crates/tower-agent-plugin-turso" }
 tower-agent-observability = { path = "crates/tower-agent-observability" }
 tower-agent-tui = { path = "crates/tower-agent-tui" }

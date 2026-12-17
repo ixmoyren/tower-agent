@@ -13,11 +13,12 @@ path = "src/main.rs"
 workspace = true
 
 [features]
-default = ["codemode", "jit", "mcp", "monty", "rquickjs", "dynamic", "ui", "storage-turso"]
+default = ["codemode", "jit", "mcp", "monty", "rquickjs", "dynamic", "ui", "storage-turso", "skill"]
 # codemode 解释器（wasmtime guest 通过 WASI VFS 访问工作区）。
 codemode = ["tower-agent/codemode"]
 jit = ["tower-agent/jit"]
 mcp = ["tower-agent/mcp"]
+skill = ["tower-agent/skill"]
 monty = [
     "codemode",
     "jit",

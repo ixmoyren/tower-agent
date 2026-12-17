@@ -109,6 +109,7 @@ WASI VFS 端到端测试夹具。
 - ◐ **CI**：`.github/workflows/ci.yml` 已运行 `cargo xtask check-deps`、Linux workspace 测试与
   Windows `cargo check`；尚未覆盖 `fmt`、`clippy`、observability feature 组合与文档检查。 **P2**
 - ❌ **压测 / 长会话**：compaction 与 transcript 的边界（几千轮之后）没有基准。 **P2**
+- ❌ **模块独立部署 / IPC 演进**：模块拆分、tonic/gRPC、xDS proxyless 服务发现与运行期切换决策已整理到 [`module-deployment.md`](./module-deployment.md)；当前**暂缓**，等 axum / 云端宿主和 CLI 完善后再启动。 **P2**
 
 ---
 
