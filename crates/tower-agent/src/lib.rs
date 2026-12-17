@@ -40,8 +40,6 @@ pub use tower_agent_plugin_sdk as plugin_sdk;
 pub use tower_agent_plugin_turso as turso;
 #[cfg(feature = "ui")]
 pub use tower_agent_plugin_ui as ui;
-#[cfg(feature = "protocol")]
-pub use tower_agent_protocol as protocol;
 
 pub use tower_agent_core::{
     AfterToolResultLayer, AgentError, AgentEvent, AgentEventStream, AgentMessage, AgentRequest,

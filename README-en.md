@@ -66,7 +66,6 @@ pull no OTel dependencies.
 - **Two response shapes**: non-streaming `AgentResponse` (a fold of the stream) and the
   streaming `AgentEventStream` (`BoxStream<AgentEvent>`) — ready for TUI, SSE, and other
   event consumers.
-- **Stable protocol**: framing, a strict CBOR subset, and RPC envelopes (`tower-agent-protocol`).
 
 ## Architecture
 
@@ -75,7 +74,7 @@ dependencies are declared once through workspace dependencies.
 
 | Crate                          | Responsibility                                                                                                                                    |
 |--------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
-| `tower-agent`                  | **Facade and assembly layer**: re-exports core / runtime / provider / command / vfs / sandbox / storage / tools / plugin, and assembles host plugins (optional ui/protocol/mcp/observability) |
+| `tower-agent`                  | **Facade and assembly layer**: re-exports core / runtime / provider / command / vfs / sandbox / storage / tools / plugin, and assembles host plugins (optional ui/mcp/observability) |
 | `tower-agent-core`             | **Contracts**: `AgentRequest`/`AgentResponse`/`AgentEventStream`, messages & events, tool boundary, layer extension points, errors                |
 | `tower-agent-runtime`          | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                                           |
 | `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
@@ -95,7 +94,6 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-plugin-rquickjs`  | **rquickjs interpreter plugin**: JavaScript implementations of codemode and JIT |
 | `tower-agent-plugin-monty`     | **monty interpreter plugin**: Python-subset implementations of codemode and JIT |
 | `tower-agent-observability`    | **Optional observability**: structured logs, OTLP trace/metrics/logs, W3C propagation, `TraceTransport`, and `McpTraceTransport` (not compiled by default) |
-| `tower-agent-protocol`         | **Protocol**: framing, strict CBOR subset, RPC envelopes |
 | `tower-agent-tui`              | **Terminal frontend**: consumes `tower-agent-plugin-ui` and owns ratatui rendering, editor, and terminal input |
 | `tower-agent-cli`              | **CLI host**: binary named `tower-agent`, assembling the session via `Service` / `Layer` |
 
@@ -131,14 +129,14 @@ host process.
 **Prerequisites**: Rust **nightly** (see `rust-toolchain.toml`), edition 2024.
 
 **Library embedding**: the facade enables `dynamic` / `codemode` / `jit` / `mcp` / `monty` /
-`rquickjs` / `storage-turso` by default; `ui` / `protocol` / `observability` are opt-in. Disable
+`rquickjs` / `storage-turso` by default; `ui` / `observability` are opt-in. Disable
 defaults for a smaller graph:
 
 ```toml
 tower-agent = { version = "0.1", default-features = false, features = ["codemode"] }
 ```
 
-Pick `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui` / `protocol`
+Pick `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui`
 as needed. For observability use `observability`, plus `observability-logs` / `observability-grpc`
 for OTLP logs or gRPC.
 

@@ -16,7 +16,7 @@
 ## 2. 当前分层
 
 ```text
-契约层      tower-agent-core        tower-agent-protocol
+契约层      tower-agent-core
 运行时      tower-agent-runtime     tower-agent-provider
 资源层      tower-agent-vfs         tower-agent-storage       tower-agent-sandbox
 命令/工具   tower-agent-command     tower-agent-plugin-tools
@@ -34,7 +34,6 @@
 | `tower-agent-core` | 契约与类型：`AgentRequest/Response`、事件流、消息、工具边界、`before/afterToolCall` 层、typed 注册、取消、UI 贡献类型 | 不放编排与状态 |
 | `tower-agent-runtime` | 运行时：`Agent` 编排循环、事件总线、工具路由、`AgentService`/`AgentStreamService`/`AgentPool`、`SessionStore`、压缩、`ShutdownCoordinator`、钩子 | 管一次会话/一次 run，不管工作区与插件安装 |
 | `tower-agent-provider` | 大模型抽象：Provider `Service`、`Model`/计价类型、消息/内容块、流式事件、usage、HTTP/SSE、插件契约 | 具体厂商在 `plugin-providers` |
-| `tower-agent-protocol` | 线协议：4 字节长度帧、严格 CBOR 子集、RPC 信封（hello/request/cancel/response/service_update）、版本握手 | 编码层，不含路由 |
 | `tower-agent-vfs` | 工作区 VFS：`VfsPath` / `MountTable` / `Workspace` / `StdFsBackend` / `OpenDalBackend` / 配额 / 审计 / 锁 / 执行根 / materializer | **不是**租户/项目业务层；叶子 crate |
 | `tower-agent-storage` | 命名空间 KV 核心：`Storage`/`Namespace`、config/provider/session/history/memory 适配器、`StorageManager` | 不依赖 plugin；`StoragePlugin` 留在 SDK |
 | `tower-agent-sandbox` | WASI 文件系统（`wasi`）、wasmtime 引擎/实例池（`wasmtime`）、命令宿主 `tools::ToolHost` | 依赖 VFS/command；不反向 |

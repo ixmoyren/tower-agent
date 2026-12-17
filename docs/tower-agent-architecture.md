@@ -22,12 +22,11 @@
 ## 2. 当前 crate 布局
 
 ```text
-tower-agent/                      facade + HostPlugins 装配器（可选导出 ui/protocol/mcp/observability 等）
+tower-agent/                      facade + HostPlugins 装配器（可选导出 ui/mcp/observability 等）
 ├─ 契约与运行时
 │  ├─ tower-agent-core/            AgentRequest/Response、事件、工具边界、Layer 扩展点、错误
 │  ├─ tower-agent-runtime/         有状态 Agent、编排循环、队列/事件总线、无状态/流式/池化 Service、压缩、优雅停机
 │  ├─ tower-agent-provider/        Provider 协议：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约
-│  └─ tower-agent-protocol/        帧 / 严格 CBOR 子集 / RPC 信封
 ├─ 资源与沙箱
 │  ├─ tower-agent-vfs/             工作区 VFS：路径、挂载、StdFs/OpenDAL 后端、配额、审计、锁、执行根、materializer
 │  ├─ tower-agent-sandbox/         WASI VFS（wasi）、wasmtime 引擎/实例池（wasmtime）、命令宿主 ToolHost

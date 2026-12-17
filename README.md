@@ -47,7 +47,6 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
   超时强制取消、插件卸载和 storage 刷新，可直接接入 Axum 的 graceful shutdown。
 - **双响应形态**：非流式 `AgentResponse`（流式事件的 fold）与流式 `AgentEventStream`
   （`BoxStream<AgentEvent>`），可直接对接 TUI、SSE 或其他事件消费者。
-- **稳定协议**：帧格式 / 严格 CBOR 子集 / RPC 信封（`tower-agent-protocol`）。
 - **可选可观测性**：`observability` feature 提供结构化日志、OpenTelemetry trace/metrics 与 Provider HTTP / MCP / WASM guest 的 W3C trace context 传播；`observability-logs` / `observability-grpc` 可按需扩展 OTLP logs 与 gRPC。默认构建不引入 OTel 依赖。
 
 ## 架构
@@ -56,7 +55,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 
 | Crate                          | 职责                                                                                                               |
 |--------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| `tower-agent`                  | **门面与装配层**：再导出 core / runtime / provider / command / vfs / sandbox / storage / tools / plugin 等，并装配宿主插件（可选 ui/protocol/mcp/observability） |
+| `tower-agent`                  | **门面与装配层**：再导出 core / runtime / provider / command / vfs / sandbox / storage / tools / plugin 等，并装配宿主插件（可选 ui/mcp/observability） |
 | `tower-agent-core`             | **契约**：`AgentRequest`/`AgentResponse`/`AgentEventStream`、消息与事件、工具边界、Layer 扩展点、错误              |
 | `tower-agent-runtime`          | **运行时**：`Agent` 编排循环、队列、事件总线；无状态 / 池化 Service 适配                                           |
 | `tower-agent-provider`         | **Provider 协议**：消息/模型/请求/事件、Stream Service、Models、HTTP/SSE、插件契约；不含具体厂商实现               |
@@ -76,7 +75,6 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-plugin-rquickjs`  | **rquickjs 解释器插件**：JavaScript 的 codemode 与 JIT 实现                                                        |
 | `tower-agent-plugin-monty`     | **monty 解释器插件**：Python 子集的 codemode 与 JIT 实现                                                           |
 | `tower-agent-observability`    | **可选可观测性**：结构化日志、OTLP trace/metrics/logs、W3C 传播、`TraceTransport` 与 `McpTraceTransport`（默认不编译） |
-| `tower-agent-protocol`         | **协议**：帧、严格 CBOR 子集、RPC 信封                                                                             |
 | `tower-agent-tui`              | **终端渲染前端**：消费 `tower-agent-plugin-ui`，负责 ratatui 页面、编辑器与终端事件循环                            |
 | `tower-agent-cli`              | **CLI 宿主**：二进制名 `tower-agent`，以 `Service` / `Layer` 组合装配会话                                          |
 
@@ -110,13 +108,13 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 **前置要求**：Rust **nightly**（见 `rust-toolchain.toml`）、edition 2024。
 
 **库嵌入**：facade 默认启用 `dynamic` / `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso`；
-`ui` / `protocol` / `observability` 默认关闭。只需要核心能力时关闭默认特性：
+`ui` / `observability` 默认关闭。只需要核心能力时关闭默认特性：
 
 ```toml
 tower-agent = { version = "0.1", default-features = false, features = ["codemode"] }
 ```
 
-按需选择 `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui` / `protocol`；
+按需选择 `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui`；
 可观测性使用 `observability`，需要 OTLP logs 或 gRPC 时再加 `observability-logs` / `observability-grpc`。
 
 ```sh

@@ -80,7 +80,6 @@ pi 是 TypeScript monorepo，与本次重写相关的是 `packages/` 下这些�
 
 | pi 包                                                                        | 职责                                                                                                                        | 与本次重写的关系      |
 |------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------|-----------------------|
-| `protocol`                                                                   | RPC 帧格式（hello/request/cancel/response/service_update）、CBOR/框架编解码，`PROTOCOL_VERSION = 8`                         | 直接对应              |
 | `ai`                                                                         | 统一多 provider LLM API：`Models` 注册表、`Provider`、`StreamFn`、`AssistantMessageEventStream`、认证、模型目录、token/cost | 第一阶段重点          |
 | `agent`（`pi-agent-core`）                                                   | `Agent` 编排循环、工具执行、状态与事件（`AgentEvent`）                                                                      | 第二阶段重点          |
 | `tui`                                                                        | 差分渲染的终端 UI 库                                                                                                        | 需要，但与 tower 无关 |
@@ -157,7 +156,6 @@ interface AgentTool {
 | `convertToLlm` / `transformContext`                                                   | 消息变换（纯函数，不得抛错）                              | 普通函数，在编排层调用                                                                   | 不建模为 Service，避免污染 tower 语义                                                                                          |
 | `Agent.subscribe` 事件                                                                | 多订阅者 push                                             | `tokio::sync::broadcast`/`mpsc` + `Stream`                                               | 与 tower 无关；背压策略需与 pi 的"await 所有 listener"对齐（Q6）                                                               |
 | `steer` / `followUp` 队列                                                             | 输入消息队列                                              | 编排层内部队列（可用 `tower::buffer` 串行化注入）                                        | ⚠️ 名字与 `tower::steer::Steer`（请求路由）无关，不要混淆                                                                      |
-| RPC（`protocol`）                                                                     | request/cancel → response，另有 service_update 订阅       | `Service<RpcRequest, RpcResponse>` + 订阅 `Stream`                                       | 要按 target（server / session+attachment）路由                                                                                 |
 | 会话 / 持久化（`durable`、session-manager）                                           | 有状态存储                                                | 仓储 `Service`；写入路径可用 `tower::buffer` 做单写者串行化                              | 状态本身不是中间件                                                                                                             |
 | 遥测（`pi-telemetry`）                                                                | 请求级遥测上下文                                          | `tracing` + 中间件；`telemetryContext` 进 Request                                        | tower 各中间件自带 tracing 语义                                                                                                |
 | 多端点 / 动态 provider（cache-warmer、remote catalog）                                | 端点池与健康                                              | `discover` + `load` + `ready-cache` + `balance::p2c`                                     | 阶段 2；当前 feature 未启用                                                                                                    |
@@ -209,7 +207,6 @@ tower-agent-plugin-monty/         Python 子集 codemode/JIT 实现
 tower-agent-plugin-turso/         默认 Turso 存储插件
 tower-agent-observability/        可选日志 / OTLP trace、metrics、logs
 tower-agent-tui/                  ratatui 终端渲染
-tower-agent-protocol/             帧、CBOR 与 RPC 信封
 tower-agent-cli/                  CLI 宿主
 tower-agent/                      facade 与宿主装配层
 ```
@@ -249,12 +246,6 @@ Provider 协议层（`tower-agent-provider`）与具体实现层（`tower-agent-
 
 尚未移植的 provider 相关部分：bedrock-converse / vertex / mistral-conversations / pi-messages / cloudflare 等（其中 bedrock 还需要 SigV4 与事件流签名）。CLI 已接上真实 provider：`--provider`（`anthropic` / `openai` / `openai-responses` / `google` / `deepseek`）+ `--model` 组装 `timeout → retry → provider` 的栈（`deepseek` 复用 OpenAI 兼容的 `/chat/completions`，base URL 指向 `api.deepseek.com`），凭据来自各家的环境变量（`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `DEEPSEEK_API_KEY`）。TUI 下缺凭据会直接进入界面并用
 `/login <provider> <api-key>` 配置；print 模式缺凭据则明确报错。
-
-`protocol` 已落地的内容（`crates/tower-agent-protocol`）：
-
-- `framing`：4 字节大端长度前缀的帧编解码，增量式（任意切分/粘包）、支持零长度帧，带单帧上限与截断检测；失败或结束后再次使用会报错。
-- `cbor`：pi 的 **严格 CBOR 子集**自研实现（不使用通用 CBOR 库）：definite-length only、无 tag / indefinite-length / break、map 键必须是字符串且不得重复、整数与长度受 JS 安全整数范围约束；字节数 / 容器长度 / 嵌套深度上限的默认值与 pi 一致。`CborValue ↔ serde_json::Value` 互转用于协议载荷。
-- `protocol` / `codec`：`hello` / `request` / `cancel` / `response` / `service_update` / `attachment` 信封的严格校验（对象多字段即非法、`serverId` 必须是规范 UUID v4、`call` / `result` / `update` 必须是不透明 JSON）+ 带帧编解码与增量解码器。`PROTOCOL_VERSION = 8`；`ClientHandshake` 落实「客户端第一条帧必须是 hello」。
 
 `agent` 已落地的内容：工具元数据 + 工具 Service（`AgentTool`、`ToolRouter`）、`AgentEvent` / `AgentMessage` 事件类型、agent 编排循环（`agent_loop::run_agent_loop` / `run_agent_loop_continue`）、顺序与并行工具执行、`beforeToolCall` / `afterToolCall` / `finishTurn` 钩子、steer / follow-up 队列，以及带逐订阅者 mpsc 背压的有状态 `Agent`。
 
@@ -331,7 +322,6 @@ Provider 协议层（`tower-agent-provider`）与具体实现层（`tower-agent-
 5. `steer` / `followUp` 的 `QueueMode`：`all` 与 `one-at-a-time` 的 drain 行为不同。
 6. `Agent` 在所有被 await 的 listener 完成后才进入 idle；`agent_end` 是最后一个事件，但不是 idle 的判定点。
 7. 重试语义：服务器要求的长延迟超过 `maxRetryDelayMs` 时立即失败，而不是等待或静默截断。
-8. RPC 协议：`PROTOCOL_VERSION = 8`，第一条客户端帧必须是 `hello`；帧格式与 CBOR 编码要与 `protocol` 包一致。
 
 对齐测试的两个现成抓手：
 

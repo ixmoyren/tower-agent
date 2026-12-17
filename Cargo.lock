@@ -596,15 +596,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cbor4ii"
-version = "1.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdf8ceac45b2b267e889b7210129e47d3b82f3020877f24473ea0fc055488ffa"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "cc"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5113,7 +5104,6 @@ dependencies = [
  "tower-agent-plugin-tools",
  "tower-agent-plugin-turso",
  "tower-agent-plugin-ui",
- "tower-agent-protocol",
  "tower-agent-provider",
  "tower-agent-runtime",
  "tower-agent-sandbox",
@@ -5417,15 +5407,6 @@ dependencies = [
  "tower-agent-plugin-sdk",
  "tower-agent-provider",
  "tower-agent-runtime",
-]
-
-[[package]]
-name = "tower-agent-protocol"
-version = "0.1.0"
-dependencies = [
- "cbor4ii",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]
