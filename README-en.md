@@ -52,8 +52,10 @@ used directly as a library.
   `tower-agent-plugin-shell` dynamic plugin embeds
   [bashkit](https://github.com/everruns/bashkit) over the workspace VFS and exposes `tool.shell`.
 - **Skills and AGENT.md**: the built-in `tower-agent-plugin-skill` plugin manages global/workspace skills across local workspace files or storage, supports CRUD plus runtime load/unload, and injects AGENT.md instructions into agent context.
-- **MCP client**: the built-in static `tower-agent-plugin-mcp` plugin uses `tower-mcp` to
-  connect to stdio or Streamable HTTP MCP servers and adapts remote tools as `AgentTool`s.
+- **MCP client**: the built-in static `tower-agent-plugin-mcp` plugin enables the latest
+  2026-07-28 MCP features, supports `server/discover` discovery over stdio or Streamable HTTP,
+  lazy connections (connect only on first use), active heartbeat, and automatic idle release;
+  remote tools are discovered and invoked on demand via `mcp_discover` / `mcp_call`.
 - **Frontend separation**: `tower-agent-plugin-ui` owns rendering-independent state reduction,
   commands, and host interfaces; `tower-agent-tui` handles only ratatui and terminal
   integration. GUIs and axum services can consume the UI backend directly.
@@ -86,7 +88,7 @@ dependencies are declared once through workspace dependencies.
 | `tower-agent-sandbox`          | **Wasm execution sandbox**: WASI filesystem (`wasi`), wasmtime engine/pool (`wasmtime`), and `tools::ToolHost` that registers commands as host capabilities; depends on `tower-agent-vfs` / `tower-agent-command` |
 | `tower-agent-storage`          | **Storage core**: namespaced KV, config/history/memory/provider/session adapters, `StorageManager`; no plugin dependency |
 | `tower-agent-plugin-shell`     | **Dynamic shell plugin**: persistent bashkit session over `WorkspaceFs` and the workspace VFS, exposing `tool.shell` through the stabby `cdylib` ABI |
-| `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools |
+| `tower-agent-plugin-mcp`       | **MCP client static plugin**: service discovery, lazy connections, heartbeat, and idle release for remote MCP tools |
 | `tower-agent-plugin-skill`     | **Skill / AGENT.md plugin**: global/workspace skill CRUD over local files or storage, with dynamic load/unload |
 | `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK |
 | `tower-agent-plugin-host`      | **Host capability hub**: registry + tool catalog + UI + exec + permissions + hooks + dynamic-plugin bridge + VFS capability routing; shared by CLI, axum, and other hosts |

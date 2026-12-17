@@ -13,7 +13,7 @@
 | [`plugins.md`](./plugins.md) | 静态、动态与 JIT 插件的注册、解析、生命周期和 SDK 边界 |
 | [`extension-limits.md`](./extension-limits.md) | 动态插件与 JIT 插件当前能改 / 不能改哪些 agent 能力及执行点 |
 | [`providers.md`](./providers.md) | 内置 Provider、配置发现、Sidecar 与动态 Provider |
-| [`mcp.md`](./mcp.md) | MCP client 静态插件、storage 配置和远端工具适配 |
+| [`mcp.md`](./mcp.md) | MCP client 静态插件：最新协议、服务发现、懒连接、心跳、空闲释放与远端工具调用 |
 | [`sdk.md`](./sdk.md) | `tower-agent-plugin-sdk` 的 feature、扩展点和脚本能力 |
 | [`codemode.md`](./codemode.md) | codemode 与 JIT 的统一定位、解释器路由、能力面与脚本存储 |
 | [`skill.md`](./skill.md) | `tower-agent-plugin-skill`：skill 与 `AGENT.md` 的本地/storage 读写、全局/工作区作用域和动态加载卸载 |

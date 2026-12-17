@@ -1,17 +1,18 @@
 //! CLI 的 MCP 配置发现。
 
-use tower_agent::mcp::McpPlugin;
-use tower_agent::plugin_sdk::storage::ConfigStore;
+use std::sync::Arc;
 
-/// 从 SDK storage 加载配置并构造尽力连接的 MCP 插件。
+use tower_agent::{mcp::McpPlugin, plugin_sdk::storage::ConfigStore};
+
+/// 从 SDK storage 发现 MCP server 配置并构造懒连接插件（保留 storage 引用以支持运行期刷新）。
 pub async fn load_plugin(
-    store: Option<&dyn ConfigStore>,
+    store: Option<Arc<dyn ConfigStore>>,
     project: &str,
 ) -> Result<Option<McpPlugin>, String> {
     let Some(store) = store else {
         return Ok(None);
     };
-    McpPlugin::connect_from_store_best_effort(store, project)
+    McpPlugin::from_store_best_effort(store, project)
         .await
         .map_err(|error| error.to_string())
 }
@@ -24,7 +25,7 @@ mod tests {
     #[test]
     fn loads_mcp_servers_from_effective_storage_config() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let store = CliStore::in_memory(&runtime).expect("store");
+        let store = Arc::new(CliStore::in_memory(&runtime).expect("store"));
         runtime.block_on(async {
             store
                 .set_config(
@@ -41,13 +42,22 @@ mod tests {
                 .expect("write config");
             store.flush().await.expect("flush config");
 
-            let plugin = load_plugin(Some(&store as &dyn ConfigStore), "/work/demo")
+            let config_store: Arc<dyn ConfigStore> = store.clone();
+            let plugin = load_plugin(Some(config_store), "/work/demo")
                 .await
                 .expect("load")
                 .expect("plugin");
-            assert_eq!(plugin.failures().len(), 1);
-            assert_eq!(plugin.failures()[0].server, "demo");
-            assert!(plugin.tool_names().is_empty());
+            assert!(plugin.failures().is_empty());
+            assert_eq!(plugin.server_names(), ["demo"]);
+            assert_eq!(plugin.tool_names(), tower_agent::mcp::META_TOOL_NAMES);
+            let status = plugin.status("demo").expect("status");
+            assert_eq!(
+                status.state,
+                tower_agent::mcp::McpConnectionState::Disconnected
+            );
+            assert!(plugin.connections().iter().all(|connection| {
+                connection.status().state == tower_agent::mcp::McpConnectionState::Disconnected
+            }));
         });
     }
 }

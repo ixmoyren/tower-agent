@@ -148,7 +148,7 @@ fn main() -> ExitCode {
     };
     let project = store::project_id(&cwd);
     #[cfg(feature = "mcp")]
-    let mcp_plugin = match load_mcp_plugin(&runtime, &args, store.as_deref(), &project) {
+    let mcp_plugin = match load_mcp_plugin(&runtime, &args, store.as_ref(), &project) {
         Ok(plugin) => plugin,
         Err(error) => {
             eprintln!("MCP 配置加载失败：{error}");
@@ -467,16 +467,22 @@ fn main() -> ExitCode {
 fn load_mcp_plugin(
     runtime: &tokio::runtime::Runtime,
     args: &CliArgs,
-    store: Option<&store::CliStore>,
+    store: Option<&Arc<store::CliStore>>,
     project: &str,
 ) -> Result<Option<Arc<tower_agent::mcp::McpPlugin>>, String> {
     if args.no_mcp {
         return Ok(None);
     }
-    let plugin = runtime.block_on(mcp::load_plugin(
-        store.map(|store| store as &dyn tower_agent::plugin_sdk::storage::ConfigStore),
-        project,
-    ))?;
+    let config_store: Option<Arc<dyn tower_agent::plugin_sdk::storage::ConfigStore>> =
+        match store {
+            Some(store) => {
+                let cloned: Arc<store::CliStore> = Arc::clone(store);
+                let trait_store: Arc<dyn tower_agent::plugin_sdk::storage::ConfigStore> = cloned;
+                Some(trait_store)
+            }
+            None => None,
+        };
+    let plugin = runtime.block_on(mcp::load_plugin(config_store, project))?;
     let Some(plugin) = plugin else {
         return Ok(None);
     };

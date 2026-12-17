@@ -318,10 +318,13 @@ stabby::export! {
 
 - `tower-agent-plugin-mcp` 是静态内置插件，基于 `tower-mcp` 的 `McpClient` 连接外部 MCP
   server；它不是 plugin SDK feature。
-- 一个 `mcp` 插件可以管理多个 server 连接，并把 `tools/list` 返回的远端工具注册为标准
-  `AgentTool`；工具名形如 `mcp__<server>__<tool>`。
-- server 配置通过 SDK 的 `storage` 契约读取，storage key 为 `mcp.servers`。
-- 支持 stdio 与 Streamable HTTP。tower-agent 作为 MCP server 尚未实现；将来应与 CLI 一样
+- 一个 `mcp` 插件可以管理多个 server 连接；配置驱动插件暴露 `mcp_discover` /
+  `mcp_call` / `mcp_status` / `mcp_disconnect` 四个标准 `AgentTool`，`from_client` /
+  `from_servers` 直接工具模式仍保留 `mcp__<server>__<tool>` 命名。
+- server 配置通过 SDK 的 `storage` 契约读取，storage key 为 `mcp.servers`；支持运行期重新
+  发现与增删 server。
+- 支持 stdio 与 Streamable HTTP、连接期心跳和空闲自动释放（`heartbeatIntervalMs` /
+  `idleTimeoutMs`）。tower-agent 作为 MCP server 尚未实现；将来应与 CLI 一样
   属于宿主/门面适配层。
 
 ## 10. crate 划分

@@ -40,8 +40,9 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
   `shell` 插件；七个静态工具本身都是可组合的 tower `Layer`。`shell` 插件内嵌
   [bashkit](https://github.com/everruns/bashkit)，文件系统走 `tower-agent-vfs` 的工作区 VFS，通过动态插件 ABI 提供 `tool.shell`。
 - **Skill 与 AGENT.md**：内置 `tower-agent-plugin-skill` 支持全局 / 工作区 skill 的读取、写入、编辑、删除，可落在工作区 VFS 或 storage，并支持 skill 动态加载 / 卸载和 `AGENT.md` 自动上下文注入。
-- **MCP client**：静态内置插件 `tower-agent-plugin-mcp` 基于 `tower-mcp` 连接 stdio 或
-  Streamable HTTP MCP server，把远端工具适配成标准 `AgentTool`。
+- **MCP client**：静态内置插件 `tower-agent-plugin-mcp` 基于 `tower-mcp` 启用 2026-07-28
+  最新协议特性，支持 `server/discover` 服务发现、stdio / Streamable HTTP、懒连接（首次使用才
+  连接）、连接期心跳与空闲自动释放；通过 `mcp_discover` / `mcp_call` 按需发现和调用远端工具。
 - **前后端解耦**：`tower-agent-plugin-ui` 提供与渲染无关的状态归约、命令和宿主接口；
   `tower-agent-tui` 只负责 ratatui/终端，GUI 与 axum 服务可以直接消费 UI 后端。
 - **可嵌入的优雅停机**：`ShutdownCoordinator` 统一处理停止接收新请求、在途请求排空、
@@ -67,7 +68,7 @@ codemode 和 Wasmtime 沙箱共同构成一套可扩展运行时，让宿主和 
 | `tower-agent-sandbox`          | **wasm 执行沙箱**：WASI 文件系统（`wasi`）、wasmtime 引擎与实例池（`wasmtime`）、以及把命令注册成宿主能力的 `tools::ToolHost`；依赖 `tower-agent-vfs` / `tower-agent-command` |
 | `tower-agent-storage`          | **存储核心**：命名空间 KV、config/history/memory/provider/session 适配器、StorageManager；不依赖 plugin |
 | `tower-agent-plugin-shell`     | **动态 shell 插件**：bashkit 持久会话 + `WorkspaceFs` 工作区 VFS，通过 stabby `cdylib` ABI 提供 `tool.shell` |
-| `tower-agent-plugin-mcp`       | **MCP client 静态插件**：管理多个 MCP server，发现并调用远端工具 |
+| `tower-agent-plugin-mcp`       | **MCP client 静态插件**：服务发现、懒连接、心跳与空闲释放，按需调用远端 MCP 工具 |
 | `tower-agent-plugin-skill`     | **Skill / AGENT.md 插件**：本地或 storage 中的全局 / 工作区 skill 读写与动态加载卸载 |
 | `tower-agent-plugin`           | **通用插件宿主**：注册表、解析、生命周期、HostApi、权限和 extension slot；只由 SDK 直接依赖 |
 | `tower-agent-plugin-host`      | **宿主能力中心**：注册表 + 工具目录 + UI + exec + 权限 + Hook + 动态插件桥 + VFS 能力路由；CLI / axum 等宿主共用 |

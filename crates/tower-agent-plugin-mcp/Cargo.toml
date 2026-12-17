@@ -15,17 +15,20 @@ observability = ["dep:tower-agent-observability", "tower-agent-observability/mcp
 [dependencies]
 futures-util.workspace = true
 semver.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tower.workspace = true
 tower-agent-plugin-sdk = { workspace = true, features = ["storage"] }
 tower-agent-provider.workspace = true
 tower-agent-runtime.workspace = true
 tower-agent-observability = { workspace = true, optional = true }
 tracing = { workspace = true }
-tower-mcp = { workspace = true, features = ["http-client"] }
+tower-mcp = { workspace = true, features = ["http-client", "protocol-2026-07-28"] }
+
 
 [dev-dependencies]
-schemars.workspace = true
+async-trait.workspace = true

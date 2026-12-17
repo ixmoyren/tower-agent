@@ -1,53 +1,75 @@
-//! MCP client 集成：连接 MCP 服务器，并把远端工具适配为本地 [`AgentTool`]。
+//! MCP client 集成：按需连接与发现 MCP server，并把远端工具适配为本地 [`AgentTool`]。
 //!
 //! 本插件只实现 client。tower-agent 作为 MCP server 的入口属于宿主/门面层，
 //! 不进入 agent runtime 或通用插件 SDK。
+//!
+//! 运行时行为：
+//!
+//! - **服务发现**：配置中的 server 可以先只登记不连接；`mcp_discover` 可列出全部已发现
+//!   server，或在指定 server 时按需连接并执行 2026-07-28 `server/discover`（失败自动
+//!   回退 `initialize`）与 `tools/list`。
+//! - **懒连接**：`connect*` / `from_config` 不连接任何 server；只有工具调用或显式
+//!   `mcp_discover(server=...)` 才建立连接。
+//! - **心跳与空闲释放**：连接活跃期间后台任务按心跳间隔维持连接（旧协议用 `ping`，
+//!   2026-07-28 用轻量列表请求 / 连接状态检查）；超过空闲时间无调用时自动断开并释放
+//!   子进程 / HTTP 连接，下一次使用时再重连。
+//! - **兼容直接工具模式**：`from_client` / `from_servers` 用于已经持有连接的宿主/测试，
+//!   仍直接暴露 `mcp__<server>__<tool>` 工具。
 
 mod config;
+mod server;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
 
 use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use semver::Version;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
-use tracing::Instrument as _;
-use tokio::sync::RwLock;
 use tower::Service;
 use tower_agent_provider::{ContentBlock, ImageContent, TextContent};
 use tower_agent_runtime::{
-    AgentError, AgentTool, AgentToolResult, ShutdownHook, ToolCallRequest, ToolResultStream,
+    AgentError, AgentTool, AgentToolResult, ShutdownHook, ToolCallRequest, ToolRegistration,
+    ToolResultStream,
 };
-use tower_mcp::{
-    CallToolResult, Content, ResourceContent, ToolDefinition,
-    client::{HttpClientTransport, McpClient, StdioClientTransport},
-};
+use tower_mcp::{CallToolResult, Content, ResourceContent, client::McpClient};
+use tracing::Instrument as _;
 
 use tower_agent_plugin_sdk::{
     CapabilityId, PluginContext, PluginError, PluginKind, PluginManifest, StaticPlugin,
-    ToolAnnotations, ToolDescriptor as PluginToolDescriptor, ToolNamespace,
+    ToolAnnotations, ToolDescriptor as PluginToolDescriptor, ToolNamespace, storage::ConfigStore,
 };
+
+use server::{McpServer, ServerMap};
 
 pub use config::{
-    CONFIG_KEY, DEFAULT_CALL_TIMEOUT, McpConfig, McpHttpConfig, McpServerConfig, McpStdioConfig,
+    CONFIG_KEY, DEFAULT_CALL_TIMEOUT, DEFAULT_CONNECT_TIMEOUT, DEFAULT_HEARTBEAT_INTERVAL,
+    DEFAULT_IDLE_TIMEOUT, McpConfig, McpHttpConfig, McpProtocolMode, McpServerConfig,
+    McpStdioConfig,
 };
+pub use server::{McpConnectionState, McpDiscovery, McpLifecycle, McpServerStatus, McpToolSummary};
 
-/// Wrap an MCP transport with trace-context injection when observability is on.
-#[cfg(feature = "observability")]
-fn trace_transport<T: tower_mcp::client::ClientTransport>(
-    transport: T,
-) -> tower_agent_observability::McpTraceTransport<T> {
-    tower_agent_observability::McpTraceTransport::new(transport)
-}
+/// `mcp_discover` 工具名。
+pub const MCP_DISCOVER_TOOL: &str = "mcp_discover";
+/// `mcp_call` 工具名。
+pub const MCP_CALL_TOOL: &str = "mcp_call";
+/// `mcp_status` 工具名。
+pub const MCP_STATUS_TOOL: &str = "mcp_status";
+/// `mcp_disconnect` 工具名。
+pub const MCP_DISCONNECT_TOOL: &str = "mcp_disconnect";
 
-#[cfg(not(feature = "observability"))]
-fn trace_transport<T>(transport: T) -> T {
-    transport
-}
+/// 懒连接模式暴露的全部 MCP 管理工具名。
+pub const META_TOOL_NAMES: [&str; 4] = [
+    MCP_DISCOVER_TOOL,
+    MCP_CALL_TOOL,
+    MCP_STATUS_TOOL,
+    MCP_DISCONNECT_TOOL,
+];
 
 /// MCP client 初始化、连接或调用错误。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -59,6 +81,15 @@ pub enum McpError {
     /// 某个 MCP 服务器连接失败。
     #[error("MCP 服务器 `{server}` 连接失败：{message}")]
     Connect {
+        /// 服务器名。
+        server: String,
+        /// 失败详情。
+        message: String,
+    },
+
+    /// MCP `server/discover` 服务发现失败。
+    #[error("MCP 服务器 `{server}` 服务发现失败：{message}")]
+    Discover {
         /// 服务器名。
         server: String,
         /// 失败详情。
@@ -105,23 +136,47 @@ pub enum McpError {
         timeout_ms: u64,
     },
 
-    /// 连接已经关闭。
+    /// MCP 心跳失败。
+    #[error("MCP 服务器 `{server}` 心跳失败：{message}")]
+    Heartbeat {
+        /// 服务器名。
+        server: String,
+        /// 失败详情。
+        message: String,
+    },
+
+    /// 配置中没有发现该服务器。
+    #[error("MCP 服务器 `{0}` 未在配置中发现")]
+    UnknownServer(String),
+
+    /// 服务器在配置中被禁用。
+    #[error("MCP 服务器 `{server}` 已被禁用")]
+    Disabled {
+        /// 服务器名。
+        server: String,
+    },
+
+    /// 连接已经关闭，且该来源不可重连。
     #[error("MCP 服务器 `{0}` 的连接已关闭")]
     Closed(String),
 }
 
-/// 一个 MCP 服务器连接。
+/// 一个 MCP 服务器连接（对 [`McpServer`] 的公开弱包装）。
+#[derive(Clone)]
 pub struct McpConnection {
-    server: String,
-    client: RwLock<Option<McpClient>>,
-    call_timeout: Duration,
+    inner: Arc<McpServer>,
 }
 
 impl McpConnection {
     /// 服务器名。
     #[must_use]
     pub fn server(&self) -> &str {
-        &self.server
+        self.inner.name()
+    }
+
+    /// 按需连接并返回服务发现信息（协议、能力、工具）。
+    pub async fn discover(&self) -> Result<McpDiscovery, McpError> {
+        self.inner.discover().await
     }
 
     /// 调用远端 MCP 工具。
@@ -130,166 +185,127 @@ impl McpConnection {
         tool: &str,
         arguments: Value,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.client.read().await;
-        let client = guard
-            .as_ref()
-            .ok_or_else(|| McpError::Closed(self.server.clone()))?;
-        tokio::time::timeout(self.call_timeout, client.call_tool(tool, arguments))
-            .await
-            .map_err(|_| McpError::Timeout {
-                server: self.server.clone(),
-                tool: tool.to_owned(),
-                timeout_ms: self.call_timeout.as_millis() as u64,
-            })?
-            .map_err(|error| McpError::CallTool {
-                server: self.server.clone(),
-                tool: tool.to_owned(),
-                message: error.to_string(),
-            })
+        self.inner.call_tool(tool, arguments).await
     }
 
-    /// 关闭 MCP 客户端的后台连接。
+    /// 关闭 MCP 连接并释放资源。
     pub async fn shutdown(&self) -> Result<(), McpError> {
-        let client = self.client.write().await.take();
-        if let Some(client) = client {
-            client.shutdown().await.map_err(|error| McpError::Connect {
-                server: self.server.clone(),
-                message: error.to_string(),
-            })?;
+        self.inner.shutdown().await
+    }
+
+    /// 当前状态快照（不触发连接）。
+    #[must_use]
+    pub fn status(&self) -> McpServerStatus {
+        self.inner.status()
+    }
+}
+
+/// 服务器注册表：保存已发现的配置（以及可选配置源用于动态刷新）。
+struct McpRegistry {
+    servers: StdMutex<ServerMap>,
+    store: Option<Arc<dyn ConfigStore>>,
+    project: Option<String>,
+    refresh_lock: tokio::sync::Mutex<()>,
+}
+
+impl McpRegistry {
+    fn from_servers(
+        servers: ServerMap,
+        store: Option<Arc<dyn ConfigStore>>,
+        project: Option<String>,
+    ) -> Self {
+        Self {
+            servers: StdMutex::new(servers),
+            store,
+            project,
+            refresh_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn snapshot(&self) -> Vec<Arc<McpServer>> {
+        self.servers
+            .lock()
+            .expect("MCP server registry poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn get(&self, name: &str) -> Option<Arc<McpServer>> {
+        self.servers
+            .lock()
+            .expect("MCP server registry poisoned")
+            .get(name)
+            .cloned()
+    }
+
+    async fn refresh(&self) -> Result<(), McpError> {
+        let Some(store) = self.store.clone() else {
+            return Ok(());
+        };
+        let _guard = self.refresh_lock.lock().await;
+        let project = self
+            .project
+            .as_deref()
+            .ok_or_else(|| McpError::Configuration("MCP storage 刷新缺少项目作用域".to_owned()))?;
+        let config = McpConfig::load_from_store(store.as_ref(), project).await?;
+        let configured: BTreeMap<String, McpServerConfig> = match config {
+            Some(config) => {
+                config.validate()?;
+                config.mcp_servers
+            }
+            None => BTreeMap::new(),
+        };
+
+        let existing = self
+            .servers
+            .lock()
+            .expect("MCP server registry poisoned")
+            .clone();
+        let mut next = BTreeMap::new();
+        let mut to_shutdown = Vec::new();
+        for (name, config) in &configured {
+            if let Some(old) = existing.get(name) {
+                if old.matches_config(config) {
+                    next.insert(name.clone(), Arc::clone(old));
+                    continue;
+                }
+                to_shutdown.push(Arc::clone(old));
+            }
+            next.insert(
+                name.clone(),
+                Arc::new(McpServer::new_config(name.clone(), config.clone())),
+            );
+        }
+        for (name, old) in existing {
+            if !configured.contains_key(&name) {
+                to_shutdown.push(old);
+            }
+        }
+        *self.servers.lock().expect("MCP server registry poisoned") = next;
+        for old in to_shutdown {
+            old.shutdown().await?;
         }
         Ok(())
     }
-}
 
-/// 单个 MCP 服务器的运行状态；最终统一挂到 [`McpPlugin`] 下。
-struct McpServerAdapter {
-    server: String,
-    connection: Arc<McpConnection>,
-    tools: StdMutex<Vec<AgentTool>>,
-    tool_names: Vec<String>,
-    descriptors: Vec<PluginToolDescriptor>,
-}
-
-impl std::fmt::Debug for McpServerAdapter {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("McpServerAdapter")
-            .field("server", &self.server)
-            .field("tools", &self.tool_names)
-            .finish_non_exhaustive()
-    }
-}
-
-impl McpServerAdapter {
-    /// 初始化 MCP 客户端并发现全部工具。
-    pub async fn connect(
-        server: impl Into<String>,
-        client: McpClient,
-        call_timeout: Duration,
-    ) -> Result<Self, McpError> {
-        let server = server.into();
-        tokio::time::timeout(
-            call_timeout,
-            client.initialize("tower-agent", env!("CARGO_PKG_VERSION")),
-        )
-        .await
-        .map_err(|_| McpError::Initialize {
-            server: server.clone(),
-            message: format!("握手超过 {} ms", call_timeout.as_millis()),
-        })?
-        .map_err(|error| McpError::Initialize {
-            server: server.clone(),
-            message: error.to_string(),
-        })?;
-        let definitions = tokio::time::timeout(call_timeout, client.list_all_tools())
-            .await
-            .map_err(|_| McpError::ListTools {
-                server: server.clone(),
-                message: format!("工具发现超过 {} ms", call_timeout.as_millis()),
-            })?
-            .map_err(|error| McpError::ListTools {
-                server: server.clone(),
-                message: error.to_string(),
-            })?;
-        let connection = Arc::new(McpConnection {
-            server: server.clone(),
-            client: RwLock::new(Some(client)),
-            call_timeout,
-        });
-        Self::from_definitions(server, connection, definitions)
-    }
-
-    /// MCP 服务器名。
-    #[must_use]
-    pub fn server(&self) -> &str {
-        &self.server
-    }
-
-    fn from_definitions(
-        server: String,
-        connection: Arc<McpConnection>,
-        definitions: Vec<ToolDefinition>,
-    ) -> Result<Self, McpError> {
-        let mut exposed = BTreeSet::new();
-        let mut tools = Vec::with_capacity(definitions.len());
-        let mut descriptors = Vec::with_capacity(definitions.len());
-
-        for definition in definitions {
-            let base = exposed_tool_name(&server, &definition.name);
-            let name = unique_tool_name(base, &mut exposed);
-            let description = definition.description.clone().unwrap_or_else(|| {
-                format!("MCP 工具 `{}`，来自服务器 `{server}`。", definition.name)
-            });
-            let label = definition
-                .title
-                .clone()
-                .unwrap_or_else(|| definition.name.clone());
-            let service = McpToolService {
-                connection: Arc::clone(&connection),
-                remote_name: definition.name.clone(),
-            };
-            let mut tool = AgentTool::new(name.clone(), service)
-                .label(label)
-                .description(description)
-                .parameters(definition.input_schema.clone())
-                .namespace(ToolNamespace::new(server.clone()));
-            if let Some(schema) = definition.output_schema.clone() {
-                tool = tool.output_schema(schema);
-            }
-            if let Some(annotations) = &definition.annotations {
-                tool = tool.annotations(ToolAnnotations {
-                    read_only_hint: Some(annotations.read_only_hint),
-                    destructive_hint: Some(annotations.destructive_hint),
-                    idempotent_hint: Some(annotations.idempotent_hint),
-                    open_world_hint: Some(annotations.open_world_hint),
-                });
-            }
-            descriptors.push(PluginToolDescriptor {
-                name: name.clone(),
-                description: tool.tool_description().to_owned(),
-                parameters_json: definition.input_schema.to_string(),
-                output_schema_json: definition.output_schema.as_ref().map(Value::to_string),
-            });
-            tools.push(tool);
+    async fn get_or_refresh(&self, name: &str) -> Result<Arc<McpServer>, McpError> {
+        if let Some(server) = self.get(name) {
+            return Ok(server);
         }
-
-        let tool_names = tools.iter().map(|tool| tool.name().to_owned()).collect();
-        Ok(Self {
-            server,
-            connection,
-            tools: StdMutex::new(tools),
-            tool_names,
-            descriptors,
-        })
+        self.refresh().await?;
+        self.get(name)
+            .ok_or_else(|| McpError::UnknownServer(name.to_owned()))
     }
 }
 
 /// tower-agent 的静态内置 MCP client 插件。
 ///
-/// 一个插件可以同时连接多个 MCP server，但只声明一个名为 `mcp` 的插件清单。
+/// 配置驱动构造的插件默认懒连接，只暴露 [`META_TOOL_NAMES`] 管理工具；
+/// `from_client` / `from_servers` 保留直接 `mcp__<server>__<tool>` 工具模式。
 pub struct McpPlugin {
     version: Version,
-    servers: Arc<Vec<Arc<McpServerAdapter>>>,
+    registry: Arc<McpRegistry>,
     tools: StdMutex<Vec<AgentTool>>,
     tool_names: Vec<String>,
     descriptors: Vec<PluginToolDescriptor>,
@@ -308,77 +324,155 @@ impl std::fmt::Debug for McpPlugin {
 }
 
 impl McpPlugin {
-    /// 从 SDK storage 读取配置并严格连接全部服务器。
-    pub async fn connect_from_store(
-        store: &dyn tower_agent_plugin_sdk::storage::ConfigStore,
-        project: &str,
-    ) -> Result<Option<Self>, McpError> {
-        let Some(config) = McpConfig::load_from_store(store, project).await? else {
-            return Ok(None);
-        };
-        Self::connect(&config).await.map(Some)
-    }
-
-    /// 从 SDK storage 读取配置，并尽力连接可用的服务器。
-    pub async fn connect_from_store_best_effort(
-        store: &dyn tower_agent_plugin_sdk::storage::ConfigStore,
-        project: &str,
-    ) -> Result<Option<Self>, McpError> {
-        let Some(config) = McpConfig::load_from_store(store, project).await? else {
-            return Ok(None);
-        };
-        Ok(Some(Self::connect_best_effort(&config).await))
-    }
-
-    /// 按配置连接全部已启用服务器；任一服务器失败时返回错误。
-    pub async fn connect(config: &McpConfig) -> Result<Self, McpError> {
+    /// 从配置构造懒连接插件（只校验配置，不建立任何连接）。
+    pub fn from_config(config: &McpConfig) -> Result<Self, McpError> {
         config.validate()?;
-        let mut servers = Vec::new();
-        for (server, server_config) in config.enabled_servers() {
-            servers.push(Arc::new(connect_server(server, server_config).await?));
-        }
-        Ok(Self::from_servers(servers, Vec::new()))
+        let servers = config
+            .mcp_servers
+            .iter()
+            .map(|(name, server_config)| {
+                (
+                    name.clone(),
+                    Arc::new(McpServer::new_config(name.clone(), server_config.clone())),
+                )
+            })
+            .collect();
+        Ok(Self::from_registry(
+            Arc::new(McpRegistry::from_servers(servers, None, None)),
+            Vec::new(),
+        ))
     }
 
-    /// 尽力连接全部服务器；失败项保存在插件中，不影响其他服务器。
-    pub async fn connect_best_effort(config: &McpConfig) -> Self {
-        let mut servers = Vec::new();
-        let mut failures = Vec::new();
+    /// 从 SDK storage 读取配置并构造带动态刷新能力的懒连接插件。
+    pub async fn from_store(
+        store: Arc<dyn ConfigStore>,
+        project: impl Into<String>,
+    ) -> Result<Option<Self>, McpError> {
+        let project = project.into();
+        let Some(config) = McpConfig::load_from_store(store.as_ref(), &project).await? else {
+            return Ok(None);
+        };
+        config.validate()?;
+        let servers = config
+            .mcp_servers
+            .iter()
+            .map(|(name, server_config)| {
+                (
+                    name.clone(),
+                    Arc::new(McpServer::new_config(name.clone(), server_config.clone())),
+                )
+            })
+            .collect();
+        Ok(Some(Self::from_registry(
+            Arc::new(McpRegistry::from_servers(
+                servers,
+                Some(store),
+                Some(project),
+            )),
+            Vec::new(),
+        )))
+    }
+
+    /// 从 SDK storage 读取配置并构造带动态刷新能力的懒连接插件；配置错误记录在 failures 中。
+    pub async fn from_store_best_effort(
+        store: Arc<dyn ConfigStore>,
+        project: impl Into<String>,
+    ) -> Result<Option<Self>, McpError> {
+        let project = project.into();
+        let Some(config) = McpConfig::load_from_store(store.as_ref(), &project).await? else {
+            return Ok(None);
+        };
         if let Err(error) = config.validate() {
-            failures.push(McpServerFailure {
+            return Ok(Some(Self::empty(vec![McpServerFailure {
                 server: "<config>".to_owned(),
                 message: error.to_string(),
-            });
-            return Self::empty(failures);
+            }])));
         }
-        for (server, server_config) in config.enabled_servers() {
-            match connect_server(server, server_config).await {
-                Ok(server) => servers.push(Arc::new(server)),
-                Err(error) => failures.push(McpServerFailure {
-                    server: server.to_owned(),
-                    message: error.to_string(),
-                }),
-            }
-        }
-        Self::from_servers(servers, failures)
+        let servers = config
+            .mcp_servers
+            .iter()
+            .map(|(name, server_config)| {
+                (
+                    name.clone(),
+                    Arc::new(McpServer::new_config(name.clone(), server_config.clone())),
+                )
+            })
+            .collect();
+        Ok(Some(Self::from_registry(
+            Arc::new(McpRegistry::from_servers(
+                servers,
+                Some(store),
+                Some(project),
+            )),
+            Vec::new(),
+        )))
     }
 
-    /// 使用一个已经连接并初始化的 MCP 客户端构造插件。
+    /// 从 SDK storage 读取配置并严格校验（懒连接，不主动连接服务器）。
+    pub async fn connect_from_store(
+        store: &dyn ConfigStore,
+        project: &str,
+    ) -> Result<Option<Self>, McpError> {
+        let Some(config) = McpConfig::load_from_store(store, project).await? else {
+            return Ok(None);
+        };
+        Self::from_config(&config).map(Some)
+    }
+
+    /// 从 SDK storage 读取配置并尽力构造（懒连接，不主动连接服务器）。
+    pub async fn connect_from_store_best_effort(
+        store: &dyn ConfigStore,
+        project: &str,
+    ) -> Result<Option<Self>, McpError> {
+        let Some(config) = McpConfig::load_from_store(store, project).await? else {
+            return Ok(None);
+        };
+        Ok(Some(Self::from_config_best_effort(&config)))
+    }
+
+    /// 按配置构造懒连接插件（只校验配置，不立即连接服务器）。
+    pub async fn connect(config: &McpConfig) -> Result<Self, McpError> {
+        Self::from_config(config)
+    }
+
+    /// 尽力校验配置并构造懒连接插件；配置错误保存在插件中。
+    pub async fn connect_best_effort(config: &McpConfig) -> Self {
+        Self::from_config_best_effort(config)
+    }
+
+    fn from_config_best_effort(config: &McpConfig) -> Self {
+        if let Err(error) = config.validate() {
+            return Self::empty(vec![McpServerFailure {
+                server: "<config>".to_owned(),
+                message: error.to_string(),
+            }]);
+        }
+        Self::from_config(config).unwrap_or_else(|error| {
+            Self::empty(vec![McpServerFailure {
+                server: "<config>".to_owned(),
+                message: error.to_string(),
+            }])
+        })
+    }
+
+    /// 使用一个已经连接并初始化的 MCP 客户端构造直接工具插件。
     pub async fn from_client(
         server: impl Into<String>,
         client: McpClient,
         call_timeout: Duration,
     ) -> Result<Self, McpError> {
-        let server = McpServerAdapter::connect(server, client, call_timeout).await?;
-        Ok(Self::from_servers(vec![Arc::new(server)], Vec::new()))
+        let server = Arc::new(McpServer::new_prebuilt(server, client, call_timeout));
+        server.discover().await?;
+        Ok(Self::from_servers(vec![server], Vec::new()))
     }
 
-    /// 已成功连接的 MCP 服务器名。
+    /// 已发现的 MCP 服务器名（含未连接或禁用服务器）。
     #[must_use]
     pub fn server_names(&self) -> Vec<String> {
-        self.servers
-            .iter()
-            .map(|server| server.server().to_owned())
+        self.registry
+            .snapshot()
+            .into_iter()
+            .map(|server| server.name().to_owned())
             .collect()
     }
 
@@ -388,62 +482,90 @@ impl McpPlugin {
         &self.tool_names
     }
 
-    /// 启动阶段未能连接的服务器。
+    /// 启动阶段未能加载的配置错误。
     #[must_use]
     pub fn failures(&self) -> &[McpServerFailure] {
         &self.failures
     }
 
-    /// 关闭全部 MCP 客户端连接。
-    pub async fn shutdown(&self) -> Vec<McpServerFailure> {
-        shutdown_servers(&self.servers).await
+    /// 全部 MCP 服务器状态快照（不触发连接）。
+    #[must_use]
+    pub fn statuses(&self) -> Vec<McpServerStatus> {
+        self.registry
+            .snapshot()
+            .into_iter()
+            .map(|server| server.status())
+            .collect()
     }
 
-    fn from_servers(servers: Vec<Arc<McpServerAdapter>>, failures: Vec<McpServerFailure>) -> Self {
-        let mut used_names = BTreeSet::new();
-        let mut tools = Vec::new();
-        let mut descriptors = Vec::new();
+    /// 单个 MCP 服务器状态（不触发连接）。
+    #[must_use]
+    pub fn status(&self, server: &str) -> Option<McpServerStatus> {
+        self.registry.get(server).map(|server| server.status())
+    }
+
+    /// 获取某个 MCP 服务器的连接包装。
+    #[must_use]
+    pub fn connection(&self, server: &str) -> Option<McpConnection> {
+        self.registry
+            .get(server)
+            .map(|inner| McpConnection { inner })
+    }
+
+    /// 全部 MCP 服务器的连接包装（不触发连接）。
+    #[must_use]
+    pub fn connections(&self) -> Vec<McpConnection> {
+        self.registry
+            .snapshot()
+            .into_iter()
+            .map(|inner| McpConnection { inner })
+            .collect()
+    }
+
+    /// 从已配置的 storage 重新发现 MCP 服务器配置并协调连接。
+    pub async fn refresh_servers(&self) -> Result<(), McpError> {
+        self.registry.refresh().await
+    }
+
+    /// 关闭全部 MCP 客户端连接。
+    pub async fn shutdown(&self) -> Vec<McpServerFailure> {
+        shutdown_servers(&self.registry.snapshot()).await
+    }
+
+    fn from_registry(registry: Arc<McpRegistry>, failures: Vec<McpServerFailure>) -> Self {
+        let tools = meta_tools(Arc::clone(&registry));
+        Self::finish(registry, tools, failures)
+    }
+
+    fn from_servers(servers: Vec<Arc<McpServer>>, failures: Vec<McpServerFailure>) -> Self {
+        let mut map = BTreeMap::new();
         for server in &servers {
-            let server_tools = server.tools.lock().expect("MCP server tools poisoned");
-            for (index, tool) in server_tools.iter().enumerate() {
-                let name = unique_tool_name(tool.name().to_owned(), &mut used_names);
-                let mut tool = tool.clone();
-                if tool.name() != name {
-                    tool = tool.with_name(name.clone());
-                }
-                let mut descriptor = server.descriptors.get(index).cloned().unwrap_or_else(|| {
-                    PluginToolDescriptor {
-                        name: name.clone(),
-                        description: tool.tool_description().to_owned(),
-                        parameters_json: tool.tool_parameters().to_string(),
-                        output_schema_json: tool.declared_output_schema().map(Value::to_string),
-                    }
-                });
-                descriptor.name = name;
-                tools.push(tool);
-                descriptors.push(descriptor);
-            }
+            map.insert(server.name().to_owned(), Arc::clone(server));
         }
-        let tool_names = tools.iter().map(|tool| tool.name().to_owned()).collect();
-        Self {
-            version: Version::parse(env!("CARGO_PKG_VERSION"))
-                .expect("workspace package version must be semver"),
-            servers: Arc::new(servers),
-            tools: StdMutex::new(tools),
-            tool_names,
-            descriptors,
-            failures,
-        }
+        let registry = Arc::new(McpRegistry::from_servers(map, None, None));
+        let tools = direct_tools(&servers);
+        Self::finish(registry, tools, failures)
     }
 
     fn empty(failures: Vec<McpServerFailure>) -> Self {
+        let registry = Arc::new(McpRegistry::from_servers(BTreeMap::new(), None, None));
+        Self::finish(registry, Vec::new(), failures)
+    }
+
+    fn finish(
+        registry: Arc<McpRegistry>,
+        tools: Vec<AgentTool>,
+        failures: Vec<McpServerFailure>,
+    ) -> Self {
+        let tool_names = tools.iter().map(|tool| tool.name().to_owned()).collect();
+        let descriptors = tools.iter().map(tool_descriptor).collect();
         Self {
             version: Version::parse(env!("CARGO_PKG_VERSION"))
                 .expect("workspace package version must be semver"),
-            servers: Arc::new(Vec::new()),
-            tools: StdMutex::new(Vec::new()),
-            tool_names: Vec::new(),
-            descriptors: Vec::new(),
+            registry,
+            tools: StdMutex::new(tools),
+            tool_names,
+            descriptors,
             failures,
         }
     }
@@ -469,7 +591,7 @@ impl StaticPlugin for McpPlugin {
         // 让 Host::shutdown_async 统一 await MCP server 关闭，而不是依赖每个宿主
         // 单独把本插件注册到 ShutdownCoordinator。
         let hook: Arc<dyn ShutdownHook> = Arc::new(McpServerShutdownHook {
-            servers: Arc::clone(&self.servers),
+            registry: Arc::clone(&self.registry),
         });
         context.register_extension(hook);
         Ok(())
@@ -479,9 +601,9 @@ impl StaticPlugin for McpPlugin {
         // 同步注册表停机接口无法 await；有 Tokio 时先启动异步关闭，异步宿主应同时把
         // 本插件注册为 ShutdownHook，以获得关闭完成点。
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let servers = Arc::clone(&self.servers);
+            let registry = Arc::clone(&self.registry);
             handle.spawn(async move {
-                let _ = shutdown_servers(&servers).await;
+                let _ = shutdown_servers(&registry.snapshot()).await;
             });
         }
         Ok(())
@@ -490,14 +612,14 @@ impl StaticPlugin for McpPlugin {
 
 /// 供插件扩展点注册的 MCP server 关闭 Hook。
 struct McpServerShutdownHook {
-    servers: Arc<Vec<Arc<McpServerAdapter>>>,
+    registry: Arc<McpRegistry>,
 }
 
 impl ShutdownHook for McpServerShutdownHook {
     fn shutdown(&self) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
-        let servers = Arc::clone(&self.servers);
+        let registry = Arc::clone(&self.registry);
         Box::pin(async move {
-            let failures = shutdown_servers(&servers).await;
+            let failures = shutdown_servers(&registry.snapshot()).await;
             if failures.is_empty() {
                 Ok(())
             } else {
@@ -513,9 +635,9 @@ impl ShutdownHook for McpServerShutdownHook {
 
 impl ShutdownHook for McpPlugin {
     fn shutdown(&self) -> BoxFuture<'static, Result<(), String>> {
-        let plugin = self.servers.clone();
+        let registry = Arc::clone(&self.registry);
         Box::pin(async move {
-            let failures = shutdown_servers(&plugin).await;
+            let failures = shutdown_servers(&registry.snapshot()).await;
             if failures.is_empty() {
                 Ok(())
             } else {
@@ -538,12 +660,12 @@ pub struct McpServerFailure {
     pub message: String,
 }
 
-async fn shutdown_servers(servers: &[Arc<McpServerAdapter>]) -> Vec<McpServerFailure> {
+async fn shutdown_servers(servers: &[Arc<McpServer>]) -> Vec<McpServerFailure> {
     let mut failures = Vec::new();
     for server in servers {
-        if let Err(error) = server.connection.shutdown().await {
+        if let Err(error) = server.shutdown().await {
             failures.push(McpServerFailure {
-                server: server.server().to_owned(),
+                server: server.name().to_owned(),
                 message: error.to_string(),
             });
         }
@@ -551,51 +673,362 @@ async fn shutdown_servers(servers: &[Arc<McpServerAdapter>]) -> Vec<McpServerFai
     failures
 }
 
-async fn connect_server(
-    server: &str,
-    config: &McpServerConfig,
-) -> Result<McpServerAdapter, McpError> {
-    let call_timeout = config.call_timeout();
-    let client = match config {
-        McpServerConfig::Stdio(config) => {
-            let mut command = tokio::process::Command::new(&config.command);
-            command.args(&config.args).envs(&config.env);
-            if let Some(cwd) = &config.cwd {
-                command.current_dir(cwd);
+fn tool_descriptor(tool: &AgentTool) -> PluginToolDescriptor {
+    PluginToolDescriptor {
+        name: tool.name().to_owned(),
+        description: tool.tool_description().to_owned(),
+        parameters_json: tool.tool_parameters().to_string(),
+        output_schema_json: tool.declared_output_schema().map(Value::to_string),
+    }
+}
+
+fn direct_tools(servers: &[Arc<McpServer>]) -> Vec<AgentTool> {
+    let mut used_names = BTreeSet::new();
+    let mut tools = Vec::new();
+    for server in servers {
+        let server_name = server.name().to_owned();
+        for definition in server.tools_snapshot() {
+            let base = exposed_tool_name(&server_name, &definition.name);
+            let name = unique_tool_name(base, &mut used_names);
+            let description = definition.description.clone().unwrap_or_else(|| {
+                format!(
+                    "MCP 工具 `{}`，来自服务器 `{server_name}`。",
+                    definition.name
+                )
+            });
+            let label = definition
+                .title
+                .clone()
+                .unwrap_or_else(|| definition.name.clone());
+            let service = McpToolService {
+                server: Arc::clone(server),
+                remote_name: definition.name.clone(),
+            };
+            let mut tool = AgentTool::new(name, service)
+                .label(label)
+                .description(description)
+                .parameters(definition.input_schema.clone())
+                .namespace(ToolNamespace::new(server_name.clone()));
+            if let Some(schema) = definition.output_schema.clone() {
+                tool = tool.output_schema(schema);
             }
-            let transport = StdioClientTransport::spawn_command(&mut command)
-                .await
-                .map_err(|error| McpError::Connect {
-                    server: server.to_owned(),
-                    message: error.to_string(),
-                })?;
-            McpClient::connect(trace_transport(transport))
-                .await
-                .map_err(|error| McpError::Connect {
-                    server: server.to_owned(),
-                    message: error.to_string(),
-                })?
+            if let Some(annotations) = &definition.annotations {
+                tool = tool.annotations(ToolAnnotations {
+                    read_only_hint: Some(annotations.read_only_hint),
+                    destructive_hint: Some(annotations.destructive_hint),
+                    idempotent_hint: Some(annotations.idempotent_hint),
+                    open_world_hint: Some(annotations.open_world_hint),
+                });
+            }
+            tools.push(tool);
         }
-        McpServerConfig::Http(config) => {
-            let mut transport = HttpClientTransport::new(&config.url);
-            for (name, value) in &config.headers {
-                transport = transport.header(name, value);
+    }
+    tools
+}
+
+fn meta_tools(registry: Arc<McpRegistry>) -> Vec<AgentTool> {
+    let namespace = ToolNamespace::new("mcp");
+    [
+        tool_discover(Arc::clone(&registry)),
+        tool_call(registry.clone()),
+        tool_status(Arc::clone(&registry)),
+        tool_disconnect(registry),
+    ]
+    .into_iter()
+    .map(|tool| tool.namespace(namespace.clone()))
+    .collect()
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DiscoverToolParams {
+    /// Optional server name. Omit to list discovered/configured servers without connecting;
+    /// set it to lazily connect to that server and discover its protocol, capabilities and tools.
+    #[serde(default)]
+    server: Option<String>,
+    /// Refresh server configuration from storage before discovery (default true).
+    #[serde(default)]
+    refresh: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CallToolParams {
+    /// MCP server name.
+    server: String,
+    /// Remote MCP tool name.
+    tool: String,
+    /// Tool arguments as a JSON object (or a JSON string containing an object).
+    #[serde(default)]
+    arguments: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct StatusToolParams {
+    /// Optional server name filter.
+    #[serde(default)]
+    server: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DisconnectToolParams {
+    /// Optional server name; omit to disconnect every connected MCP server.
+    #[serde(default)]
+    server: Option<String>,
+}
+
+fn tool_error(message: impl Into<String>) -> AgentToolResult {
+    AgentToolResult::error(message)
+}
+
+fn result_with_json(text: impl Into<String>, value: Value) -> AgentToolResult {
+    AgentToolResult {
+        structured_content: Some(value),
+        ..AgentToolResult::text(text)
+    }
+}
+
+fn format_statuses(statuses: &[McpServerStatus]) -> String {
+    if statuses.is_empty() {
+        return "No MCP servers discovered.".to_owned();
+    }
+    statuses
+        .iter()
+        .map(|status| {
+            let protocol = status
+                .protocol_version
+                .as_deref()
+                .map(|version| format!(" protocol={version}"))
+                .unwrap_or_default();
+            let error = status
+                .last_error
+                .as_deref()
+                .map(|error| format!(" error={error}"))
+                .unwrap_or_default();
+            format!(
+                "- {} [{}] state={:?}{protocol} tools={}{error}",
+                status.server,
+                status.transport,
+                status.state,
+                status.tools.len()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn normalize_arguments(value: Option<Value>) -> Result<Value, String> {
+    match value {
+        None | Some(Value::Null) => Ok(json!({})),
+        Some(Value::Object(_)) => Ok(value.unwrap_or_else(|| json!({}))),
+        Some(Value::String(text)) => {
+            let parsed: Value = serde_json::from_str(&text)
+                .map_err(|error| format!("arguments JSON 无效：{error}"))?;
+            if parsed.is_object() {
+                Ok(parsed)
+            } else {
+                Err("arguments 必须是 JSON 对象".to_owned())
             }
-            if let Some(env) = &config.bearer_token_env {
-                let token = std::env::var(env).map_err(|error| {
-                    McpError::Configuration(format!("读取 MCP 认证环境变量 `{env}` 失败：{error}"))
-                })?;
-                transport = transport.bearer_token(token);
-            }
-            McpClient::connect(trace_transport(transport))
-                .await
-                .map_err(|error| McpError::Connect {
-                    server: server.to_owned(),
-                    message: error.to_string(),
-                })?
         }
+        Some(_) => Err("arguments 必须是 JSON 对象".to_owned()),
+    }
+}
+
+async fn run_discover(
+    registry: &McpRegistry,
+    params: DiscoverToolParams,
+) -> Result<AgentToolResult, String> {
+    if params.refresh.unwrap_or(true) {
+        registry
+            .refresh()
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    match params.server.as_deref() {
+        Some(name) => {
+            let server = registry
+                .get(name)
+                .ok_or_else(|| format!("MCP 服务器 `{name}` 未在配置中发现"))?;
+            if !server.status().enabled {
+                return Err(format!("MCP 服务器 `{name}` 已被禁用"));
+            }
+            let discovery = server.discover().await.map_err(|error| error.to_string())?;
+            let tool_names = discovery
+                .tools
+                .iter()
+                .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let text = format!(
+                "Discovered MCP server `{}` via {} lifecycle (protocol {}, {} tools).\nTools: {}",
+                discovery.server,
+                discovery.lifecycle,
+                discovery.protocol_version,
+                discovery.tools.len(),
+                if tool_names.is_empty() {
+                    "(none)"
+                } else {
+                    &tool_names
+                }
+            );
+            let value = serde_json::to_value(&discovery).unwrap_or(Value::Null);
+            Ok(result_with_json(text, value))
+        }
+        None => {
+            let statuses = registry
+                .snapshot()
+                .into_iter()
+                .map(|server| server.status())
+                .collect::<Vec<_>>();
+            let text = format_statuses(&statuses);
+            Ok(result_with_json(text, json!({ "servers": statuses })))
+        }
+    }
+}
+
+async fn run_call(
+    registry: &McpRegistry,
+    params: CallToolParams,
+    signal: Option<tokio_util::sync::CancellationToken>,
+) -> Result<AgentToolResult, String> {
+    let arguments = normalize_arguments(params.arguments)?;
+    let server = registry
+        .get_or_refresh(&params.server)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !server.status().enabled {
+        return Err(format!("MCP 服务器 `{}` 已被禁用", params.server));
+    }
+    let server_name = server.name().to_owned();
+    let remote_tool = params.tool.clone();
+    let call = server.call_tool(&remote_tool, arguments);
+    let result = match signal {
+        Some(signal) => tokio::select! {
+            _ = signal.cancelled() => {
+                return Err(format!("MCP 工具 `{server_name}/{remote_tool}` 调用已取消"));
+            }
+            result = call => result,
+        },
+        None => call.await,
     };
-    McpServerAdapter::connect(server, client, call_timeout).await
+    match result {
+        Ok(result) => Ok(map_result(result, &server_name, &remote_tool)),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn run_status(registry: &McpRegistry, params: StatusToolParams) -> Result<AgentToolResult, String> {
+    let statuses = match params.server.as_deref() {
+        Some(name) => {
+            let server = registry
+                .get(name)
+                .ok_or_else(|| format!("MCP 服务器 `{name}` 未在配置中发现"))?;
+            vec![server.status()]
+        }
+        None => registry
+            .snapshot()
+            .into_iter()
+            .map(|server| server.status())
+            .collect(),
+    };
+    let text = format_statuses(&statuses);
+    Ok(result_with_json(text, json!({ "servers": statuses })))
+}
+
+async fn run_disconnect(
+    registry: &McpRegistry,
+    params: DisconnectToolParams,
+) -> Result<AgentToolResult, String> {
+    let servers: Vec<Arc<McpServer>> = match params.server.as_deref() {
+        Some(name) => {
+            let server = registry
+                .get(name)
+                .ok_or_else(|| format!("MCP 服务器 `{name}` 未在配置中发现"))?;
+            vec![server]
+        }
+        None => registry.snapshot(),
+    };
+    let mut disconnected = Vec::new();
+    for server in servers {
+        let was_connected = server.status().state == McpConnectionState::Connected;
+        server.disconnect().await;
+        if was_connected {
+            disconnected.push(server.name().to_owned());
+        }
+    }
+    let text = if disconnected.is_empty() {
+        "No connected MCP servers needed disconnecting.".to_owned()
+    } else {
+        format!("Disconnected MCP servers: {}", disconnected.join(", "))
+    };
+    Ok(result_with_json(
+        text,
+        json!({
+            "disconnected": disconnected,
+        }),
+    ))
+}
+
+fn tool_discover(registry: Arc<McpRegistry>) -> AgentTool {
+    ToolRegistration::new::<DiscoverToolParams, _, _>(
+        MCP_DISCOVER_TOOL,
+        "Discover MCP servers without connecting. Omit `server` to list configured/discovered servers and their state; pass `server` to lazily connect via the latest 2026-07-28 `server/discover` lifecycle (falling back to `initialize` when needed) and return its capabilities and tools. Use `mcp_call` to invoke a discovered tool.",
+        move |params, _request| {
+            let registry = Arc::clone(&registry);
+            async move {
+                Ok(match run_discover(&registry, params).await {
+                    Ok(result) => result,
+                    Err(message) => tool_error(message),
+                })
+            }
+        },
+    )
+}
+
+fn tool_call(registry: Arc<McpRegistry>) -> AgentTool {
+    ToolRegistration::new::<CallToolParams, _, _>(
+        MCP_CALL_TOOL,
+        "Call a tool on an MCP server. The server is connected lazily on first use and released after the idle timeout; heartbeat keeps active connections alive. Pass `arguments` as a JSON object matching the tool's input schema.",
+        move |params, request| {
+            let registry = Arc::clone(&registry);
+            async move {
+                Ok(match run_call(&registry, params, request.signal).await {
+                    Ok(result) => result,
+                    Err(message) => tool_error(message),
+                })
+            }
+        },
+    )
+}
+
+fn tool_status(registry: Arc<McpRegistry>) -> AgentTool {
+    ToolRegistration::new::<StatusToolParams, _, _>(
+        MCP_STATUS_TOOL,
+        "Show MCP server discovery and connection status (state, lifecycle, protocol version, tool count, heartbeats, last error) without connecting.",
+        move |params, _request| {
+            let registry = Arc::clone(&registry);
+            async move {
+                Ok(match run_status(&registry, params) {
+                    Ok(result) => result,
+                    Err(message) => tool_error(message),
+                })
+            }
+        },
+    )
+}
+
+fn tool_disconnect(registry: Arc<McpRegistry>) -> AgentTool {
+    ToolRegistration::new::<DisconnectToolParams, _, _>(
+        MCP_DISCONNECT_TOOL,
+        "Disconnect one or all MCP servers and release their subprocess/HTTP resources immediately. Connections reconnect lazily the next time they are used.",
+        move |params, _request| {
+            let registry = Arc::clone(&registry);
+            async move {
+                Ok(match run_disconnect(&registry, params).await {
+                    Ok(result) => result,
+                    Err(message) => tool_error(message),
+                })
+            }
+        },
+    )
 }
 
 fn exposed_tool_name(server: &str, tool: &str) -> String {
@@ -626,7 +1059,7 @@ fn unique_tool_name(candidate: String, used: &mut BTreeSet<String>) -> String {
 
 #[derive(Clone)]
 struct McpToolService {
-    connection: Arc<McpConnection>,
+    server: Arc<McpServer>,
     remote_name: String,
 }
 
@@ -643,41 +1076,44 @@ impl Service<ToolCallRequest> for McpToolService {
     }
 
     fn call(&mut self, request: ToolCallRequest) -> Self::Future {
-        let connection = Arc::clone(&self.connection);
+        let server = Arc::clone(&self.server);
+        let server_name = server.name().to_owned();
         let remote_name = self.remote_name.clone();
         let arguments = Value::Object(request.tool_call.arguments.as_object().clone());
         let signal = request.signal;
         let span = tracing::info_span!(
             "mcp.tool.call",
-            "mcp.server" = %connection.server(),
+            "mcp.server" = %server_name,
             "mcp.tool" = %remote_name,
             "gen_ai.tool.name" = %remote_name,
             "gen_ai.tool.call.id" = %request.tool_call.id,
             "otel.status_code" = tracing::field::Empty,
         );
-        Box::pin(async move {
-            let call = connection.call_tool(&remote_name, arguments);
-            let result = match signal {
-                Some(signal) => tokio::select! {
-                    _ = signal.cancelled() => Err(McpError::CallTool {
-                        server: connection.server().to_owned(),
-                        tool: remote_name.clone(),
-                        message: "调用已取消".to_owned(),
-                    }),
-                    result = call => result,
-                },
-                None => call.await,
-            };
-            let result = match result {
-                Ok(result) => map_result(result, connection.server(), &remote_name),
-                Err(error) => {
-                    tracing::Span::current().record("otel.status_code", "ERROR");
-                    AgentToolResult::error(error.to_string())
-                }
-            };
-            Ok(ToolResultStream::once(result))
-        }
-        .instrument(span))
+        Box::pin(
+            async move {
+                let call = server.call_tool(&remote_name, arguments);
+                let result = match signal {
+                    Some(signal) => tokio::select! {
+                        _ = signal.cancelled() => Err(McpError::CallTool {
+                            server: server_name.clone(),
+                            tool: remote_name.clone(),
+                            message: "调用已取消".to_owned(),
+                        }),
+                        result = call => result,
+                    },
+                    None => call.await,
+                };
+                let result = match result {
+                    Ok(result) => map_result(result, &server_name, &remote_name),
+                    Err(error) => {
+                        tracing::Span::current().record("otel.status_code", "ERROR");
+                        AgentToolResult::error(error.to_string())
+                    }
+                };
+                Ok(ToolResultStream::once(result))
+            }
+            .instrument(span),
+        )
     }
 }
 
@@ -779,7 +1215,7 @@ mod tests {
     use schemars::JsonSchema;
     use serde::Deserialize;
     use tower_mcp::{
-        CallToolResult, McpRouter, ToolBuilder,
+        CallToolResult, McpRouter, ToolBuilder, ToolDefinition,
         client::{ChannelTransport, McpClient},
     };
 
@@ -790,7 +1226,7 @@ mod tests {
         text: String,
     }
 
-    async fn test_server(server: &str) -> Arc<McpServerAdapter> {
+    async fn test_server(server: &str) -> Arc<McpServer> {
         let tool = ToolBuilder::new("echo")
             .description("回显文本")
             .handler(|input: EchoInput| async move { Ok(CallToolResult::text(input.text)) })
@@ -799,11 +1235,13 @@ mod tests {
         let client = McpClient::connect(ChannelTransport::new(router))
             .await
             .expect("connect");
-        Arc::new(
-            McpServerAdapter::connect(server, client, Duration::from_secs(5))
-                .await
-                .expect("server adapter"),
-        )
+        let server = Arc::new(McpServer::new_prebuilt(
+            server,
+            client,
+            Duration::from_secs(5),
+        ));
+        server.discover().await.expect("server adapter");
+        server
     }
 
     async fn test_plugin() -> Arc<McpPlugin> {
@@ -889,15 +1327,11 @@ mod tests {
             execution: None,
             meta: None,
         };
-        let connection = Arc::new(McpConnection {
-            server: "demo".to_owned(),
-            client: RwLock::new(None),
-            call_timeout: Duration::from_secs(1),
-        });
-        let server =
-            McpServerAdapter::from_definitions("demo".to_owned(), connection, vec![definition])
-                .expect("server adapter");
-        let plugin = McpPlugin::from_servers(vec![Arc::new(server)], Vec::new());
+        let server = Arc::new(McpServer::new_test_with_definitions(
+            "demo",
+            vec![definition],
+        ));
+        let plugin = McpPlugin::from_servers(vec![server], Vec::new());
         assert_eq!(plugin.tool_names(), ["mcp__demo__read"]);
         assert_eq!(plugin.manifest().provides.len(), 1);
     }

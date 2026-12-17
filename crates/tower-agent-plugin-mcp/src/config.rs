@@ -12,6 +12,49 @@ pub const CONFIG_KEY: &str = "mcp.servers";
 
 /// 默认单次 MCP 工具调用超时。
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// 默认连接、发现与工具清单请求超时。
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 默认已连接 MCP 服务器的心跳间隔。
+pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// 默认空闲释放连接超时（超过该时间没有工具调用则断开，释放子进程 / HTTP 连接）。
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// MCP 协议生命周期选择。
+///
+/// `auto` 会先用 2026-07-28 的 `server/discover` 探测；失败时新建连接并回退到
+/// 兼容的 `initialize` 握手。`latest` 只使用 2026-07-28，`stable` 只使用
+/// `initialize`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpProtocolMode {
+    /// 优先 `server/discover`，失败后回退 `initialize`。
+    #[default]
+    Auto,
+    /// 只使用 2026-07-28 的无状态 `server/discover` 生命周期。
+    #[serde(alias = "2026-07-28", alias = "stateless")]
+    Latest,
+    /// 只使用 `initialize` 兼容生命周期。
+    #[serde(alias = "2025-11-25", alias = "legacy", alias = "initialize")]
+    Stable,
+}
+
+impl McpProtocolMode {
+    /// 稳定字符串表示。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Latest => "latest",
+            Self::Stable => "stable",
+        }
+    }
+}
+
+impl std::fmt::Display for McpProtocolMode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
 
 /// MCP storage 配置中的服务器集合。
 ///
@@ -121,6 +164,56 @@ impl McpServerConfig {
         milliseconds.map_or(DEFAULT_CALL_TIMEOUT, Duration::from_millis)
     }
 
+    /// 连接、发现与工具清单超时。
+    #[must_use]
+    pub fn connect_timeout(&self) -> Duration {
+        let milliseconds = match self {
+            Self::Stdio(config) => config.connect_timeout_ms,
+            Self::Http(config) => config.connect_timeout_ms,
+        };
+        milliseconds.map_or(DEFAULT_CONNECT_TIMEOUT, |ms| {
+            Duration::from_millis(ms.max(1))
+        })
+    }
+
+    /// 心跳间隔；`0` 表示关闭心跳。
+    #[must_use]
+    pub fn heartbeat_interval(&self) -> Duration {
+        let milliseconds = match self {
+            Self::Stdio(config) => config.heartbeat_interval_ms,
+            Self::Http(config) => config.heartbeat_interval_ms,
+        };
+        milliseconds.map_or(DEFAULT_HEARTBEAT_INTERVAL, Duration::from_millis)
+    }
+
+    /// 空闲释放超时；`0` 表示不自动释放连接。
+    #[must_use]
+    pub fn idle_timeout(&self) -> Duration {
+        let milliseconds = match self {
+            Self::Stdio(config) => config.idle_timeout_ms,
+            Self::Http(config) => config.idle_timeout_ms,
+        };
+        milliseconds.map_or(DEFAULT_IDLE_TIMEOUT, Duration::from_millis)
+    }
+
+    /// 协议生命周期选择。
+    #[must_use]
+    pub fn protocol_mode(&self) -> McpProtocolMode {
+        match self {
+            Self::Stdio(config) => config.protocol,
+            Self::Http(config) => config.protocol,
+        }
+    }
+
+    /// 传输名称（`stdio` / `http`）。
+    #[must_use]
+    pub const fn transport_name(&self) -> &'static str {
+        match self {
+            Self::Stdio(_) => "stdio",
+            Self::Http(_) => "http",
+        }
+    }
+
     fn validate(&self, server: &str) -> Result<(), McpError> {
         match self {
             Self::Stdio(config) if config.command.trim().is_empty() => Err(
@@ -155,6 +248,18 @@ pub struct McpStdioConfig {
     /// 单次工具调用超时，单位毫秒。
     #[serde(default)]
     pub call_timeout_ms: Option<u64>,
+    /// 连接 / 发现超时，单位毫秒。
+    #[serde(default)]
+    pub connect_timeout_ms: Option<u64>,
+    /// 心跳间隔，单位毫秒；0 关闭心跳。
+    #[serde(default)]
+    pub heartbeat_interval_ms: Option<u64>,
+    /// 空闲释放超时，单位毫秒；0 不自动释放连接。
+    #[serde(default)]
+    pub idle_timeout_ms: Option<u64>,
+    /// 协议生命周期选择，默认 `auto`。
+    #[serde(default)]
+    pub protocol: McpProtocolMode,
 }
 
 /// Streamable HTTP MCP 服务器配置。
@@ -175,6 +280,18 @@ pub struct McpHttpConfig {
     /// 单次工具调用超时，单位毫秒。
     #[serde(default)]
     pub call_timeout_ms: Option<u64>,
+    /// 连接 / 发现超时，单位毫秒。
+    #[serde(default)]
+    pub connect_timeout_ms: Option<u64>,
+    /// 心跳间隔，单位毫秒；0 关闭心跳。
+    #[serde(default)]
+    pub heartbeat_interval_ms: Option<u64>,
+    /// 空闲释放超时，单位毫秒；0 不自动释放连接。
+    #[serde(default)]
+    pub idle_timeout_ms: Option<u64>,
+    /// 协议生命周期选择，默认 `auto`。
+    #[serde(default)]
+    pub protocol: McpProtocolMode,
 }
 
 const fn default_enabled() -> bool {
@@ -239,8 +356,34 @@ mod tests {
                 cwd: None,
                 enabled: true,
                 call_timeout_ms: None,
+                connect_timeout_ms: None,
+                heartbeat_interval_ms: None,
+                idle_timeout_ms: None,
+                protocol: McpProtocolMode::Auto,
             }));
         config.validate().expect("valid config");
+    }
+
+    #[test]
+    fn parses_lifecycle_and_resource_control_fields() {
+        let config = McpConfig::from_value(serde_json::json!({
+            "mcpServers": {
+                "demo": {
+                    "url": "https://example.test/mcp",
+                    "protocol": "latest",
+                    "connectTimeoutMs": 5000,
+                    "heartbeatIntervalMs": 0,
+                    "idleTimeoutMs": 60000
+                }
+            }
+        }))
+        .expect("config");
+        let server = config.mcp_servers.get("demo").expect("server");
+        assert_eq!(server.protocol_mode(), McpProtocolMode::Latest);
+        assert_eq!(server.connect_timeout(), Duration::from_millis(5000));
+        assert_eq!(server.heartbeat_interval(), Duration::ZERO);
+        assert_eq!(server.idle_timeout(), Duration::from_millis(60000));
+        assert_eq!(server.transport_name(), "http");
     }
 
     #[test]

@@ -43,7 +43,7 @@
 | `tower-agent-plugin-sdk` | 插件作者 SDK：声明宏、宿主句柄、工具注册、hook；feature 化能力面 `provider`/`storage`/`codemode`/`jit`/`wasmtime`/`vfs`/`command`/`dynamic` | `command` 隐含 `vfs`；定义扩展点，不实现宿主策略 |
 | `tower-agent-plugin-tools` | **agent 工具面**：七个 `AgentTool`（`read`/`edit`/`write`/`grep`/`find`/`ls`/`command`）与静态插件声明；编辑队列、diff、路径工具 | 依赖 SDK 的 `vfs`/`command`、runtime、provider |
 | `tower-agent-plugin-providers` | Anthropic / OpenAI / OpenAI Responses / Google / DeepSeek、OpenAI 兼容、sidecar 与动态 Provider | 凭据由宿主注入；可选 observability |
-| `tower-agent-plugin-mcp` | MCP client 插件：远端工具 → 本地 `AgentTool`；可选 `McpTraceTransport` | 受权限与能力面约束 |
+| `tower-agent-plugin-mcp` | MCP client 插件：服务发现、懒连接、心跳/空闲释放，远端工具按需调用；可选 `McpTraceTransport` | 受权限与能力面约束 |
 | `tower-agent-plugin-skill` | Skill / `AGENT.md` 插件：全局/工作区、local/storage、动态加载卸载 | 作为静态插件注入工具与 agent 层 |
 | `tower-agent-plugin-ui` | 前端无关 UI 归约与斜杠命令（`AgentUi`/`UiModel`/`CommandHost`） | 不依赖渲染库 |
 | `tower-agent-plugin-turso` | 内嵌 Turso 存储后端：配置/凭据/会话/历史/记忆 | 是 `storage` 能力面的实现 |
