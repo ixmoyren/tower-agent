@@ -1,8 +1,9 @@
-//! codemode 的 JS 沙箱组件。
+//! rquickjs 的 JS 沙箱组件（codemode 与 JIT 共用）。
 //!
-//! 对外只有一个 `run(code, opts)`：在 rquickjs 里跑一段 JS。脚本能用的能力就两类——
-//! **命令**（`exec()` → 宿主 import，宿主再去起 `wasm/coreutils-wasm`）和**会话目录里的文件**
-//! （guest 内 `std::fs`，经宿主 `wasi:filesystem` 落到 workspace VFS）。
+//! 对外只有一个 `run(code, opts)`：在 rquickjs 里跑一段 JS。脚本能力经 host import 暴露——
+//! **命令**（`exec()` 回到宿主，由 `tower-agent-command` 经 `Workspace` 执行）、**宿主工具 /
+//! 扩展点**（tool_call / tool_register / hook / state / ui）和**会话文件**（guest 内 `std::fs`，
+//! 经宿主 `wasi:filesystem` 落到 workspace VFS）。
 //!
 //! 上限照 `docs/codemode.md` §7.1：JS 栈 **64 KiB**（不是上游建议的 256 KiB——实测那样深递归会
 //! 硬 trap，64 KiB 才是可捕获的 `RangeError`，见 §3.1）、堆 64 MiB、脚本总超时 30 s（可覆盖）。
@@ -16,8 +17,8 @@ use std::{
 };
 
 use bindings::{
-    exports::tower_agent::codemode::sandbox::{CommandLog, Guest, RunOpts, RunResult},
-    tower_agent::codemode::host::{
+    exports::tower_agent::rquickjs::sandbox::{CommandLog, Guest, RunOpts, RunResult},
+    tower_agent::rquickjs::host::{
         ExecOpts, HookRegistration, ToolRegistration, exec, log as host_log, register_hook,
         state_get as host_state_get, state_set as host_state_set, tool_call, tool_list,
         tool_register, tool_unregister, ui_clear as host_ui_clear, ui_panel as host_ui_panel,

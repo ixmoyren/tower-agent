@@ -2,9 +2,8 @@
 //!
 //! 分工（只有**一份实现**）：
 //!
-//! - [`tower_agent_command`] 是唯一的工具实现来源：它同时在 VFS 之上提供
-//!   「agent 工具面」（`read`/`edit`/`write`/`grep`/`find`/`ls`）和「命令面」
-//!   （`cat`/`ls`/`grep`/`cp`/…）；
+//! - [`tower_agent_command`] 是唯一的命令实现来源：它在 VFS 之上提供「命令面」
+//!   （`cat`/`ls`/`grep`/`cp`/…）；agent 工具面在 `tower-agent-plugin-tools`；
 //! - 本模块只做**注册与分发**，不实现任何命令语义：把 guest 的
 //!   `exec(name, args, opts)` 翻成一次 [`Toolbox::exec`]；
 //! - 命令跑在宿主进程内、只经 `Workspace` 访问文件，所以挂载、只读、配额、

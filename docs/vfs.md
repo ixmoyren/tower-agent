@@ -1,6 +1,6 @@
 # 工作区虚拟文件系统（VFS）
 
-状态：**alpha（Phase 1 语义基本成型，仍在整改）**。设计审计与整改进度见 [`vfs-audit.md`](./vfs-audit.md)，整改后的复审（含各 crate 采用度）见 [`vfs-review.md`](./vfs-review.md)，并发模型见 [`vfs-concurrency.md`](./vfs-concurrency.md)，与 bashkit / eryx 的沙箱对照见 [`sandbox-comparison.md`](./sandbox-comparison.md)，wasmtime/WASI 文件系统方案见 [`wasi-vfs-design.md`](./wasi-vfs-design.md)。工具、wasmtime、CLI/axum 的接入按下面的阶段继续。
+状态：当前实现。命名空间语义见 [`vfs-namespaces.md`](./vfs-namespaces.md)，并发模型见 [`vfs-concurrency.md`](./vfs-concurrency.md)，WASI / wasmtime 沙箱的实现细节见 [`sandbox-design.md`](./sandbox-design.md)。未完成事项见 [`roadmap.md`](./roadmap.md)。
 
 ## 目标
 
@@ -11,9 +11,9 @@
 - axum 可以按租户提供 `Memory` / `S3` / 其他 OpenDAL service（`opendal` feature）；
 - wasmtime 解释器通过 `tower-agent-sandbox::wasi` 直接以 `wasi:filesystem` 访问 VFS；只认宿主目录的执行器使用 `Direct` 或物化到临时目录。**不提供 FUSE/WinFsp 视图**。
 
-## VFS 命名空间：workspace / temp / config / cache
+## VFS 命名空间：workspace / config / data / cache / temp
 
-`VfsLayout` 现在包含五个目录：
+`VfsLayout` 包含五个目录：
 
 | 命名空间 | 默认路径 | 语义 | 清理 |
 |---|---|---|---|
@@ -57,7 +57,7 @@ feature，把任意 `Operator` 包成 `OpenDalBackend`。wasmtime 解释器走 W
 `create_dir`/`delete`/`rename`/`set_times`/`set_mode`/`symlink`/`read_link`；
 不支持的操作返回 `Unsupported`，由上层决定降级或报错。
 
-## 已实现（Phase 1 + 工具/CLI 接线）
+## 已实现
 
 - `VfsPath`：`\` 规范化、`.` 折叠、拒绝越根 `..`、`/` 根。
 - `MountMode` / `Mount` / `MountTable`：最长前缀匹配、每挂载 prefix、只读模式、重复挂载拒绝。
@@ -88,7 +88,6 @@ feature，把任意 `Operator` 包成 `OpenDalBackend`。wasmtime 解释器走 W
 - **挂载表生命周期**：`Workspace::mounts()` 列出挂载点，`Workspace::unmount(path)` 卸载；根挂载和仍有子挂载的挂载点会被拒绝，避免孤儿挂载。
 - **能力**：`WorkspaceCapabilities` 的 `rename`/`copy` 表示逻辑能力（fallback 已实现，可写时恒为 `true`），`native_rename`/`native_copy`/`write_if_not_exists` 反映后端原生支持；`tests/capabilities.rs` 逐项验证声明与实际行为一致。
 - **读-改-写**：`Workspace::modify(path, attempts, f)` 在进程内按路径互斥；后端支持 `write_with_if_match` 时再带 ETag 重试（`ConditionNotMatch`），冲突不会被静默覆盖。`edit` 工具已经改用它。
-- **物化执行根**：`Workspace::materialize` 把任意工作区导出成宿主临时目录（`MaterializedWorkspace`，Drop 自动清理），`flush_back` 写回新增/修改的文件；`ExecutionRoot::Materialized` 与 `Workspace::materialize_execution_root` 让只认宿主路径的执行器可用，本地安全单根工作区仍然直接 `Direct`。
 - **可观测性**：`tracing` 事件覆盖写/删/改名/复制/挂载/配额超限；`audit_sink` 提供结构化审计回调。
 - **审计**：`WorkspaceBuilder::audit_sink` 注入回调，`write`/`create_dir`/`remove`/`rename`/`copy`/`mount`/`unmount` 每次尝试（含被拒绝的越权尝试）都会产生 `VfsAuditEvent { operation, path, target }`。
 - **并发**：`Workspace` 内部有两层锁——进程级路径锁（「后端作用域 + key」，`Weak` 回收，30s 超时返回 `LockTimeout`）与本地跨进程 `flock`（锁文件在临时目录，advisory）。`write`/`edit`/`remove`/`create_dir`/`rename` 都经过它；同一宿主目录上的多个 `Workspace`（多会话 / subagent）和多个 `tower-agent` 进程不会丢更新。本地后端另有弱 ETag（len+mtime+inode）让 `modify` 发现非协作写者的冲突。`copy` 与读取不加锁。详见 [`vfs-concurrency.md`](./vfs-concurrency.md)。
@@ -96,9 +95,9 @@ feature，把任意 `Operator` 包成 `OpenDalBackend`。wasmtime 解释器走 W
 
 ## 未实现（后续阶段）
 
-1. **axum 示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额、快照。
-2. **P2 剩余项**：axum per-tenant registry、配额持久化、上传下载、快照/回滚。
-4. **P1 剩余项**：Windows 的跨进程锁（`LockFileEx`）尚未实现；OpenDAL 后端在支持 `write_with_if_match` 时已有条件写。非 UTF-8 的完整支持仍受限于 UTF-8 虚拟路径。
+1. **axum / 服务端示例**：`Workspace::memory()` / S3 per-tenant、上传下载、配额持久化、快照/回滚。
+2. **Windows 跨进程锁**：`LockFileEx` 尚未实现；OpenDAL 后端在支持 `write_with_if_match` 时已有条件写。
+3. **非 UTF-8 路径**：虚拟路径是 UTF-8 字符串，非 UTF-8 文件名无法表示。
 
 ## 约束
 
@@ -106,7 +105,7 @@ feature，把任意 `Operator` 包成 `OpenDalBackend`。wasmtime 解释器走 W
 - 包含性检查只认 `Mount::with_host_root`（`WorkspaceBuilder::host_root` 仅用于 `host_root()` 查询与物化 fast path）；手工构造本地工作区必须用 `add_mount` + `with_host_root`。
 - 符号链接包含性检查是「最佳努力」：canonicalize 与随后 I/O 之间仍有 TOCTOU 窗口，且不阻止挂载内部的硬链接。
 - 配额是进程内计数，不随重启持久化，也不统计既有文件；跨进程共享同一工作区时不会互相约束。
-- `write` 是整对象覆盖，不支持随机写；`edit` 用 read-modify-write，没有 CAS（只有进程内按文件串行）。
+- `write` 是整对象覆盖；`edit` 使用 `Workspace::modify` 做进程内路径互斥的读-改-写，后端支持条件写时带 ETag 重试。
 - 虚拟路径是 UTF-8 字符串，非 UTF-8 文件名无法表示：原生后端列目录时直接跳过这类名字（不做有损折叠）。
 - Windows 保留名（`CON`/`NUL` 等）在 Windows 构建上由 `VfsPath::parse` 拒绝；非 Windows 构建允许（宿主文件系统本身允许）。
 - 绝对路径仍按虚拟路径解析（宿主路径只能通过 `host_path()` 获取）。

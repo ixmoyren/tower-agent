@@ -1,6 +1,6 @@
 # tower-agent-sandbox 设计与实现
 
-状态：2026-11。**VFS 已拆到 `tower-agent-vfs`，`tower-agent-sandbox` 只保留执行侧（WASI + wasmtime）。**
+状态：2026-12。**VFS 已拆到 `tower-agent-vfs`，`tower-agent-sandbox` 只保留执行侧（WASI + wasmtime + 命令宿主 `tools::ToolHost`）。**
 本文档的 VFS 章节描述 `tower-agent-vfs`；沙箱章节描述 `tower-agent-sandbox`。两者都不依赖 agent/runtime/plugin，也不依赖 bashkit 或 FUSE。
 
 ## 1. 定位与边界
@@ -10,6 +10,7 @@
 | `tower-agent-vfs` | 工作区 VFS、执行根、materializer | `path`/`mount`/`backend`/`backends`/`workspace`/`execution`/`materialize`，默认 `opendal` |
 | `tower-agent-sandbox` | WASI 文件系统 | `wasi` feature | 把 `Workspace` 实现成 `wasi:filesystem` |
 | `tower-agent-sandbox` | wasmtime 通用沙箱 | `wasmtime` feature | 引擎、实例池、资源限制、WASI 宿主状态 |
+| `tower-agent-sandbox` | 命令宿主 | 始终可用 | `tools::ToolHost`：把 `tower-agent-command` 注册表适配成沙箱 `exec` 能力（只做注册/分发） |
 
 明确的非目标：
 
@@ -23,11 +24,10 @@
 tower-agent-command / monty / rquickjs / shell / cli
                 │
                 ▼
-        tower-agent-vfs                         tower-agent-sandbox
-                │                                      │
-       std::fs / OpenDAL                    wasmtime / wasmtime-wasi
-                ▲                                      │
-                └──────────────────────────────────────┘
+        tower-agent-vfs ──────── tower-agent-sandbox
+                │                      ├─ tools::ToolHost（复用 command 注册表）
+       std::fs / OpenDAL               ├─ wasi: VfsCommandSandbox / WorkspaceStorage
+                                       └─ wasmtime: SandboxEngine / SandboxPool
 ```
 
 ## 2. VFS 分层
@@ -267,13 +267,15 @@ workspace.mount_host(
 | `tests/paths.rs` / `namespace.rs` | 路径规范化、挂载最长前缀、合成目录 |
 | `tests/backend.rs` | 本地/后端、弱 ETag 条件写、扩展操作、symlink |
 | `tests/security.rs` | 越界、symlink 逃逸、根保护、只读 |
-| `tests/capabilities.rs` | 能力声明与实际行为 |
+| `tests/capabilities.rs` / `tests/capability.rs` | 能力声明与实际行为 |
 | `tests/cas.rs` | ETag 条件写（`opendal`） |
 | `tests/concurrency.rs` | 并发 modify、write vs modify、跨挂载 rename |
 | `tests/materialize.rs` | 物化/写回/只读/保留目录 |
 | `tests/audit.rs` | 审计事件 |
+| `tests/trace.rs` | `vfs.op` tracing span |
 | `tests/wasi_storage.rs` | WASI 适配器读写/offset/truncate/配额/只读/utimes |
 | `tests/wasi_coreutils.rs` | wasip2 coreutils 端到端 + 宿主逃逸拒绝 |
+| `crates/tower-agent-command/tests/commands.rs` | 命令面 58 个内建命令的行为测试 |
 
 ## 7.1 插件 vfs 能力
 

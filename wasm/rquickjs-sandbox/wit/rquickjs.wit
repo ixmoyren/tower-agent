@@ -1,6 +1,6 @@
-/// codemode 沙箱：宿主调用 `run` 跑一段 JS；脚本要用命令时，组件把请求
-/// `exec` 回宿主（宿主起 `wasm/coreutils-wasm` 那份 multicall 组件，内存 stdio）。
-package tower-agent:codemode@0.1.0;
+/// rquickjs 沙箱：宿主调用 `run` 跑一段 JS（codemode 与 JIT 共用）；脚本要用命令时，
+/// 组件把请求 `exec` 回宿主（宿主经 `tower-agent-sandbox::tools::ToolHost` 分发到 `tower-agent-command`）。
+package tower-agent:rquickjs@0.1.0;
 
 /// 命令层：宿主实现。参数/输出都是字节，避免把宿主类型塞进沙箱。
 interface host {
@@ -94,7 +94,7 @@ interface sandbox {
   run: func(code: string, opts: run-opts) -> result<run-result, string>;
 }
 
-world codemode {
+world rquickjs {
   import host;
   export sandbox;
 }

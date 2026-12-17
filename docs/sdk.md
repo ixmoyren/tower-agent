@@ -3,7 +3,7 @@
 | 项目     | 值                                                                                          |
 |----------|---------------------------------------------------------------------------------------------|
 | 状态     | 当前实现；tool / hook / Provider 与脚本运行能力已落地，其余扩展点按路线图推进              |
-| 关联     | [`design.md`](./design.md)、[`plugins.md`](./plugins.md)、[`codemode.md`](./codemode.md) §0 |
+| 关联     | [`design.md`](./design.md)、[`plugins.md`](./plugins.md)、[`codemode.md`](./codemode.md) |
 | 参考基线 | pi `packages/coding-agent/src/core/extensions/`（`ExtensionAPI`、41 个事件）                |
 
 边界对照见 [`extension-limits.md`](./extension-limits.md)。
@@ -43,7 +43,7 @@ pi 的扩展点是 `ExtensionAPI`（`pi.registerTool()` / `pi.on(...)` / `ctx.ui
 | `tower-agent-plugin`                                       | 通用插件宿主：三形态、能力注册表、依赖/版本、生命周期、权限、`HostApi`                  | 面向"插件系统"，不是"扩展点"                           |
 | `tower-agent-plugin-sdk`                                   | 插件作者：Host/ABI、tool、Provider、动态入口，以及可选 storage、codemode、jit、wasmtime | 扩展能力、打包/ABI、脚本运行契约与可选沙箱基础设施     |
 | `tower-agent-runtime`                                      | `BeforeToolCallLayer` / `AfterToolResultLayer` / `Compactor` / `AgentOptions`           | 有钩子，但很薄、且不统一                               |
-| `tower-agent-plugin-monty` / `tower-agent-plugin-rquickjs` | 脚本宿主能力（工具、Hook、状态、日志与 UI）                                             | 两个引擎已共享核心脚本语义；命令、资源和高级 UI 扩展仍待补齐 |
+| `tower-agent-plugin-monty` / `tower-agent-plugin-rquickjs` | 脚本宿主能力（命令、工具、Hook、状态、日志与 UI）                                       | 两个引擎共享核心脚本语义；斜杠命令 / 高级 UI / 扩展事件面仍待补齐 |
 
 结论（`codemode.md` Q7 已定）： **扩展点作者 API 直接加在 `tower-agent-plugin-sdk` 上**，按模块分层；`tower-agent-plugin` 仍是背后的注册表与生命周期机制。
 
@@ -51,7 +51,7 @@ pi 的扩展点是 `ExtensionAPI`（`pi.registerTool()` / `pi.on(...)` / `ctx.ui
 （tools / providers / ui / shell / turso / rquickjs / monty）只能依赖 SDK；
 SDK 统一再导出宿主 API 和动态 ABI，避免插件直接耦合通用宿主 crate。
 
-`tower-agent-plugin-sdk` 的目标形态（模块划分，不是新 crate）：
+`tower-agent-plugin-sdk` 的模块划分（其中 `hook` / `tool` / `truncate` 始终可用，其余为 feature）：
 
 - `tool`：工具注册（含 pi 的 `exposure` / `namespace` / `annotations` / `outputSchema`）
 - `slash-command`：斜杠命令、快捷键、CLI flag
@@ -176,11 +176,11 @@ context.register_tool(tool);
 
 ## 5. 脚本侧表面（host functions）
 
-按 `codemode.md` §0.3 的 `CapabilitySurface` 定义，脚本可见的扩展点如下（名字暂定）：
+按 `codemode.md` / `tower_agent_plugin_sdk::codemode` 的 `CapabilitySurface` 定义，脚本可见的扩展点如下（名字暂定）：
 
 | host function                                               | 语义                                      | 权限开关         |
 |-------------------------------------------------------------|-------------------------------------------|------------------|
-| `exec(name, args, opts)`                                    | 跑 coreutils-wasm 命令                    | `exec`           |
+| `exec(name, args, opts)`                                    | 跑 `tower-agent-command` 命令集（经 `Workspace`） | `exec`           |
 | `fs.read/write/readdir/...`                                 | 会话文件系统（挂载表）                    | `fs`             |
 | `tool_call(name, args)`                                     | 调用宿主工具                              | `tools`          |
 | `tool_list()`                                               | 列出可用工具                              | `tools`          |
@@ -210,18 +210,19 @@ context.register_tool(tool);
 
 ```rust
 pub struct ScriptPermissions {
-    pub exec: bool,           // coreutils-wasm
-    pub fs: bool,             // 实际可写范围仍由挂载决定
+    pub exec: bool,           // tower-agent-command 命令集
+    pub fs: bool,             // 会话挂载上的文件操作
+    pub vfs: bool,            // scoped Workspace / 命名空间 / 流式读写
     pub tools: bool,          // tool_call / tool_list
-    pub register_tools: bool, // tool_register
+    pub register_tools: bool, // tool_register / tool_unregister
     pub hooks: bool,          // on(...)
     pub slash_commands: bool, // register_command
     pub ui: bool,
-    pub state: bool,
+    pub state: bool,          // state_get / state_set / log
 }
 ```
 
-`ScriptPermissions` 与 `Capability::ALL` 一一对应；`authorize` 返回
+`ScriptPermissions` 的 9 个字段与 `Capability::ALL` 一一对应；`authorize` 返回
 `CapabilityError::Unauthorized`。所有能力错误都带稳定的 `kind` tag，可直接序列化为
 JSON 回传脚本（未授权 / 未知能力 / 引擎错误 / 超时 / 取消 / 非法请求）。实际写范围仍由
 挂载表决定，权限开关只负责能力级准入。
@@ -239,19 +240,18 @@ JSON 回传脚本（未授权 / 未知能力 / 引擎错误 / 超时 / 取消 / 
 
 | 阶段  | 内容                                                                                                                                                     |
 |-------|----------------------------------------------------------------------------------------------------------------------------------------------------------|
-| S0    | 本文档 + `codemode.md` §0（评审） ✅ 决策已定：Q1/Q2/Q4/Q7                                                                                               |
+| S0    | 本文档 + `codemode.md`（评审与契约设计） ✅ 决策已定：Q1/Q2/Q4/Q7                                                                                               |
 | S1 ✅ | **`tower-agent-plugin-sdk` 扩展点 v0**：`tool` + async `hook`；工具前后钩子已接 `BeforeToolCallLayer` / `AfterToolResultLayer`，Rust 侧可用              |
 | S2 ✅ | 脚本侧 host function（v0 范围）：`tool_call` / `tool_register` / `on(tool_call)` / `on(tool_result)`；权限矩阵；prompt 同步；两引擎已改变真实 agent 行为 |
-| S3    | `slash-command` / `ui` 扩展点；Rust 与脚本都能注册斜杠命令                                                                                                     |
-| S4    | runtime 事件面补齐（§3.1 的第 3–5 条），脚本可真的“改行为”                                                                                               |
-| S5    | Provider 注册能力 ✅；MCP client 插件 ✅；MCP server 与 `resources` 后续补齐                                                                                |
+| S3 ◐  | `slash-command` / `ui` 扩展点：能力、权限与提示词已定义；交互式斜杠命令注册表与高级 UI 仍待接线                                                        |
+| S4 ❌ | runtime 事件面补齐（§3.1 的第 3–5 条），脚本可真的“改行为”                                                                                               |
+| S5 ◐  | Provider 注册能力 ✅；MCP client 插件 ✅；MCP server 与 `resources` 后续补齐                                                                                |
 
-## 8. 尚未落地的问题
+## 8. 当前边界与后续
 
-| #    | 问题                                                       | 备选                                                                                                |
-|------|------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
-| S-Q1 | ✔️ 已定：扩展点落在 `tower-agent-plugin-sdk`，不新增 crate | 见 `codemode.md` Q7                                                                                 |
-| S-Q2 | 扩展点的注册粒度                                           | (a) 每种扩展点一个注册函数；(b) 一个 `Extension` trait 全都在里面（类似 pi 的 `ExtensionAPI` 对象） |
-| S-Q3 | 钩子能否"拦截"而非"观察"                                   | v0 已定要 `tool_call` 可拦截/改写（Q4）；`continue` 型留到 S4                                       |
-| S-Q4 | 脚本钩子的生命周期                                         | 跟随脚本生效？跟随会话？如何卸载 / 热更                                                             |
-| S-Q5 | pi 的 41 个事件里，哪些是 v1 必须的                        | v0 已定：只要工具前后两条；S4 再加 3 条                                                             |
+已确认的扩展点决策：扩展点落在 `tower-agent-plugin-sdk`、不新增 crate；`tool_call` / `tool_result`
+可拦截与改写，`continue` 型事件留到后续；脚本 Hook 跟随脚本生命周期（卸载 / JS host drop 时注销）。
+
+当前未完成项（以 [`roadmap.md`](./roadmap.md) 为唯一入口）集中在：斜杠命令 / 高级 UI 接线、
+runtime 事件面扩展、脚本内会话控制与资源发现、MCP server。详细能力/执行点边界见
+[`extension-limits.md`](./extension-limits.md)。

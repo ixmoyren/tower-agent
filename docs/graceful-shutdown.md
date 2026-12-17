@@ -103,8 +103,9 @@ tokio::spawn(async move {
 `grace_period + cancellation_timeout + hook_timeout + 缓冲`：默认值合计 40s，
 因此 `terminationGracePeriodSeconds` 至少应设为 45–50s。
 
-Hook 之间并发执行，`hook_timeout` 按单个 Hook 计算；一个挂死的 Hook 只会记录自己的
-超时，不会吃掉其他 Hook 的预算。
+Hook 在排空后**顺序执行**：`register_hook_ordered(name, order, hook)` 按 `order` 升序运行（数值越小
+越先），同序按注册顺序；`register_hook` 等价于 `order = 0`。每个 Hook 仍有独立的 `hook_timeout`，
+一个挂死的 Hook 只会记录自己的超时，不会吃掉其他 Hook 的超时预算（但会串行累加实际耗时）。
 
 ## 就绪探针
 
@@ -143,13 +144,43 @@ impl tower_agent::ShutdownHook for PluginShutdown {
 }
 
 shutdown
-    .register_hook("plugins", Arc::new(PluginShutdown(/* ... */)))
+    .register_hook_ordered("plugins", 10, Arc::new(PluginShutdown(/* ... */)))
+    .expect("停机流程尚未开始");
+shutdown
+    .register_hook_ordered("storage", 20, Arc::new(StorageShutdown(/* ... */)))
     .expect("停机流程尚未开始");
 ```
 
-请求排空和必要的强制取消完成后，所有 Hook 会并发执行，每个 Hook 受
-`hook_timeout` 约束。单个 Hook 失败或超时会记录到 `ShutdownReport::hook_errors`，
-不会中止其余停机步骤。
+`Host` 可以封装为异步资源 Hook 关闭 VFS 句柄/temp 与插件注册表：
+
+```rust
+struct HostHook(Arc<Host>);
+
+impl tower_agent::ShutdownHook for HostHook {
+    fn shutdown(&self) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
+        let host = Arc::clone(&self.0);
+        Box::pin(async move {
+            let failures = host.shutdown_async().await;
+            if failures.is_empty() {
+                Ok(())
+            } else {
+                Err(failures
+                    .into_iter()
+                    .map(|failure| format!("{}: {}", failure.plugin, failure.message))
+                    .collect::<Vec<_>>()
+                    .join("; "))
+            }
+        })
+    }
+}
+```
+
+`Host::shutdown_async` 会 await VFS 句柄关闭、temp 清理与插件扩展注册的异步关闭 Hook；插件
+registry 自身的同步关闭由 `Host` 一并完成。
+
+请求排空和必要的强制取消完成后，Hook 按 `order` 顺序执行（即使因超时进入 forced，也仍会执行资源
+清理 Hook，因此 Hook 必须能容忍在途操作仍存在，或只做幂等清理）。每个 Hook 受 `hook_timeout`
+约束；单个 Hook 失败或超时会记录到 `ShutdownReport::hook_errors`，不会中止其余停机步骤。
 
 `PluginRegistry::shutdown()` 按**初始化顺序的逆序**关闭插件：依赖方先停、被依赖方
 后停，被遮蔽的插件也会被关闭。每个载荷在关闭后立即释放，因此动态插件的 `dlclose`

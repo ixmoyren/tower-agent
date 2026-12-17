@@ -32,7 +32,7 @@ L3 远端条件写（后端已具备）
 
 ### L1：进程内跨 Workspace 路径锁（已实现）
 
-- 注册表在 [locks.rs](../crates/tower-agent-sandbox/src/locks.rs)：`key = 后端作用域 + "\0" + 后端 key`，`Weak` 引用，表超过 4096 项时清理无持有者的条目。
+- 注册表在 [locks.rs](../crates/tower-agent-vfs/src/locks.rs)：`key = 后端作用域 + "\0" + 后端 key`，`Weak` 引用，表超过 4096 项时清理无持有者的条目。
 - 后端作用域来自 `Backend::lock_scope()`：`StdFsBackend` 返回规范化的宿主根，因此**同一目录上的多个 `Workspace` 实例（两个会话、两个 subagent）共享同一把锁**；远端后端返回 `None`，退化为按 `WorkspaceId` 隔离（跨进程一致性交给 L3）。
 - 加锁的操作：`write_with`、`modify`、`remove`、`create_dir`、`rename`（from/to 两把，按 key 排序获取）。读取（`read`/`list`/`stat`）不加锁。
 - 嵌套调用使用 `*_inner` 变体（`write_inner`、`remove_inner`、`create_dir_inner`），避免同一把锁重入死锁；`rename` 的 copy+delete fallback 全部走 inner 版本。
@@ -76,7 +76,7 @@ L3 远端条件写（后端已具备）
 2. **独立 `Workspace` 也可以**：只要都指向同一宿主目录，`StdFsBackend::lock_scope()` 相同，L1 锁仍然共享；但配额与审计是各自独立的（`used_bytes`、`audit_sink` 在 `Inner` 里）。
 3. **不要用工具层的队列当并发原语**：`FileMutationQueue` 只是每个 Host 一份的串行队列；真正的互斥在 `Workspace`。保留它只是为了兼容既有行为，后续可以删除。
 4. **任务划分**：不同 subagent 负责不同文件/目录是最省锁的做法；同一文件的“多处编辑”应该由一个 agent 顺序执行，或用 `modify` 的闭包一次性完成。
-5. **审计**：`VfsAuditEvent` 目前只有 `operation/path/target`；多 agent 场景建议在宿主侧给每个 agent 绑定独立的 `audit_sink`，或在事件里加 actor id。
+5. **审计**：`VfsAuditEvent` 含 `operation` / `path` / `target` / `actor`；插件经 Host 调用时会带上插件名，宿主/内置工具为 `None`。多 agent 场景可在宿主侧给每个 agent 绑定独立的 `audit_sink`。
 6. **配额**：多 subagent 共享一个 `Workspace` 时配额是全局的；需要 per-agent 配额时，用独立 `Workspace` 并接受 L1 只共享锁、不共享计数。
 
 ## 4. 死锁与超时规则
@@ -96,10 +96,10 @@ L3 远端条件写（后端已具备）
 ## 6. 验证
 
 ```sh
-cargo test -p tower-agent-sandbox --test concurrency          # 40 路并发 modify / write vs modify / 跨挂载 rename
-cargo test -p tower-agent-sandbox --test backend              # flock 冲突 + 弱 ETag 条件写
-cargo test -p tower-agent-sandbox --lib locks                 # 锁表共享与回收
-cargo test -p tower-agent-sandbox                             # 全量
+cargo test -p tower-agent-vfs --test concurrency              # 40 路并发 modify / write vs modify / 跨挂载 rename
+cargo test -p tower-agent-vfs --test backend                  # flock 冲突 + 弱 ETag 条件写
+cargo test -p tower-agent-vfs --lib locks                     # 锁表共享与回收
+cargo test -p tower-agent-vfs                                 # 全量
 cargo test --workspace --no-fail-fast
 ```
 
@@ -107,6 +107,6 @@ cargo test --workspace --no-fail-fast
 
 1. ~~L1 进程级路径锁~~（已完成）。
 2. ~~L2：`flock` + 弱 ETag~~（unix 已完成；Windows 需要 `LockFileEx`，当前为 no-op）。
-3. 子代理审计：`VfsAuditEvent.actor` 与 per-agent sink。
+3. 子代理审计：per-agent `audit_sink`（`VfsAuditEvent.actor` 已在插件路径使用）。
 4. 可选：`copy` 的快照式实现（先复制到临时目录再原子替换）。
 5. 可选：把工具层 `FileMutationQueue` 收敛进 `Workspace`，去掉两套队列。

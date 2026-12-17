@@ -2,11 +2,12 @@
 //!
 //! 用 Rust 写这些任务，就不必再往仓库里塞 shell / python 脚本：编译期就能拿到类型检查，
 //! 而且同步、无额外运行时依赖——直接 `std::process` 起子进程即可。
+//! 目前提供主 workspace 构建、wasm 组件构建和内部 crate 依赖方向检查。
 //!
 //! 约定：**面向终端的所有文案（help / 报错 / 进度）用英语**，代码注释用中文。
 
 use clap::{Parser, Subcommand};
-use task::{WasmTarget, build, build_wasm};
+use task::{WasmTarget, build, build_wasm, check_deps};
 
 mod task;
 
@@ -28,6 +29,8 @@ enum Action {
         #[arg(short, long, help = "Build with the release profile")]
         release: bool,
     },
+    #[command(about = "Check internal crate dependency direction")]
+    CheckDeps,
     #[command(
         about = "Build the wasm components embedded in host crates (output goes to crates/*/assets/)",
         long_about = "Build the components of the standalone workspaces under wasm/ and copy the \
@@ -59,5 +62,6 @@ fn main() -> anyhow::Result<()> {
     match cli.action {
         Build { release } => build(release),
         BuildWasm { target, extra } => build_wasm(target, &extra),
+        CheckDeps => check_deps(),
     }
 }

@@ -94,7 +94,7 @@ pub struct ParseScriptLanguageError(String);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
-    /// 运行 coreutils-wasm 命令。
+    /// 运行 `tower-agent-command` 命令集。
     Exec,
     /// 访问已挂载的脚本文件系统。
     Fs,
@@ -183,7 +183,7 @@ impl FromStr for Capability {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ScriptPermissions {
-    /// 允许运行 coreutils-wasm 命令。
+    /// 允许运行 `tower-agent-command` 命令集。
     pub exec: bool,
     /// 允许通过挂载能力面执行文件系统操作。
     pub fs: bool,
@@ -355,7 +355,7 @@ pub struct ExecOptions {
     pub cwd: Option<String>,
 }
 
-/// coreutils-wasm 命令的执行结果。
+/// `tower-agent-command` 命令的执行结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecResult {
     /// 进程退出码。
@@ -457,7 +457,7 @@ pub trait CapabilitySurface: Send + Sync + 'static {
         self.permissions().authorize(capability)
     }
 
-    /// 运行 coreutils-wasm 命令。
+    /// 运行 `tower-agent-command` 命令集。
     fn exec(
         &self,
         name: &str,

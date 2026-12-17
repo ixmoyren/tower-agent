@@ -25,7 +25,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 
 把 tower-agent 从「编译期内置能力集合」升级为「可组合、可扩展、可热插拔的能力平台」，满足：
 
-1. **内置能力插件化**：核心插件与内置 tool 走统一注册/解析体系；工具 crate 提供六个独立静态插件，`shell` 由独立动态插件提供，宿主装配层负责登记到注册表。
+1. **内置能力插件化**：核心插件与内置 tool 走统一注册/解析体系；工具 crate 提供七个独立静态插件，`shell` 由独立动态插件提供，宿主装配层负责登记到注册表。
 2. **三种插件形态**：静态（tower Layer）、动态（stabby `cdylib`）、热重载（monty，Python 子集沙箱），覆盖从「零开销内置」到「热加载的 codemode 脚本」的整条光谱。
 3. **跨形态能力调用**：动态与 JIT 插件可以互相调用对方提供的能力。
 4. **确定性解析**：无循环依赖；菱形依赖用版本机制收敛；同名插件按形态优先级覆盖。
@@ -98,7 +98,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 
 ### 4.3 热重载插件（monty）
 
-> JIT 与 codemode 是两种模式：codemode 执行一次复杂程序；JIT 把生成源码加载成持久插件，以注册工具、Hook 或 UI 改变 agent。两者共享 SDK 的语言、权限与能力面，但生命周期不同。见 [`codemode.md`](./codemode.md) §0 与 [`sdk.md`](./sdk.md)。
+> JIT 与 codemode 是两种模式：codemode 执行一次复杂程序；JIT 把生成源码加载成持久插件，以注册工具、Hook 或 UI 改变 agent。两者共享 SDK 的语言、权限与能力面，但生命周期不同。见 [`codemode.md`](./codemode.md) 与 [`sdk.md`](./sdk.md)。
 
 - 用 monty（Python 子集）编写脚本；宿主把 monty 解释器编译成 **wasm 组件**（`wasm/monty-sandbox`）内嵌进二进制，用 wasmtime 在沙箱里执行（崩溃/越界/内存超限转成 trap，不波及宿主）；脚本调用的未定义外部函数即宿主能力调用（组件返回 `function-call` → `MontyHost` 回调 → `resume`）。
 - 原子换绑实现 **热加载**：试跑新版本 → 成功才替换源码槽位 → 旧版本等待 in-flight 完成后释放；失败保留旧版本并回报错误。
@@ -113,7 +113,7 @@ tower-agent-plugin-* 实现 → tower-agent-plugin-sdk → tower-agent-plugin
 > 2. **提供工具**：安装期 `tool_register(name, function, description, parameters)` 把 Python 函数包成 `ModTool`，运行时动态注册进 `HostApi` 与 agent 工具集（`tool_unregister` 注销）；
 > 3. **贡献 UI**：`ui_status` / `ui_panel` / `ui_clear` / `ui_tool_render` 写进前端无关的 `tower_agent_core::UiState`（状态栏片段 + 面板文本 + 工具结果渲染模板），TUI 由 `tower_agent_tui::ContributionPlugin` 渲染，web/GUI 前端消费同一份数据；agent 事件归约与命令协议统一由 `tower-agent-plugin-ui` 提供。
 >
-> 沙箱侧还提供： **实例池**（`SandboxPool`，一次运行借出、跑完归还）+ **预热**（`ModManager::warmup` / `spawn_warmup` 后台编译组件、预建实例）与 **每-mod 权限**（`ModPermissions` 现为 `ScriptPermissions` 别名：`exec` / `tools` / `register_tools` / `hooks` / `commands` / `ui` / `state`，在派发时强制）。**monty 的文件访问不再经过 `monty-fs` 或 `ScriptPermissions.fs`**：`handle_os_call` 直接把 `OsFunctionCall` 映射到 `Workspace` 的执行根（`/work` → execution root），路径越界/`..` 由宿主拒绝；读写权限由 Workspace 挂载模式负责，wasmtime 只负责 CPU/内存/trap 隔离。
+> 沙箱侧还提供： **实例池**（`SandboxPool`，一次运行借出、跑完归还）+ **预热**（`ModManager::warmup` / `spawn_warmup` 后台编译组件、预建实例）与 **每-mod 权限**（`ModPermissions` 现为 `ScriptPermissions` 别名：`exec` / `fs` / `vfs` / `tools` / `register_tools` / `hooks` / `slash_commands` / `ui` / `state`，在派发时强制）。**monty 的文件访问不再经过 `monty-fs` 或 `ScriptPermissions.fs`**：`handle_os_call` 直接把 `OsFunctionCall` 的 `/work` 映射到 `Workspace` 根（`fs.rs`），路径越界/`..` 由宿主拒绝；读写权限由 Workspace 挂载模式负责，wasmtime 只负责 CPU/内存/trap 隔离。
 >
 > **三形态同表（解析规则一致）**：monty JIT 插件以 `PluginKind::Jit` 载荷注册进 **同一个 `PluginRegistry`**（内置工具是同一注册表里的静态插件），因此覆盖优先级（静态 < 动态 < JIT）、能力级覆盖、依赖图/拓扑排序、版本收敛与被遮蔽记录（`ModManager::shadows`）对三形态统一生效——同名 JIT 插件会遮蔽同名静态插件。工具目录的唯一来源是「解析 + 安装」的结果（`ModManager::tools`），`HostApi` 同步获得同一份工具集；`--tools` / `--exclude-tools` / `--no-tools` 以 `ToolFilter` 作用在该目录之上。
 >
@@ -299,7 +299,7 @@ stabby::export! {
 2. **静态 tool 都是 tower 中的 layer**：`tower-agent-plugin-tools` 里的七个静态工具插件除实现叶服务 `Service<ToolCallRequest>` 外，还实现 `tower::Layer<S>`——层叠到内层按名分派服务上后，命中本工具名就执行工具、否则委托内层。`tower_agent_plugin_tools::create_*_tool` 把工具层叠到「工具未找到」基础服务上。动态 `shell` 通过 `AbiToolCall` / `AbiToolResult` 边界接入同一工具服务契约。
 3. **工具钩子也是 layer**：`tower_agent_runtime::layer` 提供 `BeforeToolCallLayer` / `AfterToolResultLayer`，分别对应 pi 的 `tool_call`（可放行/改写/拦截）与 `tool_result`（逐条改写结果）钩子。
 4. **typed 工具注册**：`tower_agent_runtime::ToolRegistration::new::<P, _, _>(...)` 用 schemars 生成参数 schema、用 serde 反序列化入参，校验失败编码为 `is_error` 工具结果。
-5. `tower-agent-plugin-tools` 导出六个独立静态插件和 `builtin_plugins(cwd)` 插件集合，但 **不创建注册表、不解析、不安装**；`shell` 由 `tower-agent-plugin-shell` 以动态 `cdylib` 提供。`tower-agent::assembly::HostPlugins` 负责登记静态插件，运行时动态插件由宿主加载器登记到同一 `PluginRegistry` 并解析安装。`tower-agent-cli` 的 `select_tools`（`--tools` / `--exclude-tools` / `--no-tools`）在装配后的解析结果上过滤。
+5. `tower-agent-plugin-tools` 导出七个独立静态插件、`builtin_plugins(cwd)` 与 `builtin_plugins_with_workspace(workspace)` 插件集合，但 **不创建注册表、不解析、不安装**；`shell` 由 `tower-agent-plugin-shell` 以动态 `cdylib` 提供。`tower-agent::assembly::HostPlugins` 负责登记静态插件，运行时动态插件由宿主加载器登记到同一 `PluginRegistry` 并解析安装。`tower-agent-cli` 的 `select_tools`（`--tools` / `--exclude-tools` / `--no-tools`）在装配后的解析结果上过滤。
 6. 共享实用件（`truncate` / `path_utils` / `queue` / `edit_diff`）留在 `tools`，作为工具的实现细节，不对外暴露成能力。
 7. 内置工具覆盖以 **插件名**为单位：替换 `read` 就注册另一个名为 `read` 的高优先级插件，只影响 `read`；`tool.read` 仅作为能力/依赖标识，不作为工具插件覆盖入口。
 8. **provider 中间件不插件化**：`retry` / `timeout` / `observe` 由 `tower-agent-cli::provider` 直接编排（传输层叠 `RetryTransport`，服务层叠 `TimeoutService`），不进入注册表。
@@ -412,7 +412,7 @@ pub enum PluginError {
 | M1 ✅  | `tower-agent-plugin` 核心：模型 + 注册表 + 解析（覆盖/环/菱形/版本）+ 静态插件；内置工具以独立静态插件接入；生命周期 / 宿主 API / 权限 / 错误已落地                                                                          |
 | M2 ✅  | `tower-agent-plugin-sdk` + 动态加载器（stabby + libloading）：`LoadedPlugin` 加载/调用/`stop`/卸载 + `examples/plugin-dyn` 示例 cdylib + 端到端测试                                                                          |
 | M3 ✅  | `tower-agent-plugin-monty`：内嵌 monty wasm 组件、宿主能力回调、原子换绑热加载与失败回滚                                                                                                                                     |
-| M4 ✅   | 沙箱（SDK `wasmtime` feature）、持久化、codemode/JIT、Python/JS 共享 capability 与提示词、CLI 开关、优雅停机均已落地。动态形态的沙箱与记忆仍按 [`roadmap.md`](./roadmap.md) 推进。 |
+| M4 ✅   | 沙箱（SDK `wasmtime` feature）、持久化、codemode/JIT、Python/JS 共享 capability 与提示词、CLI 开关、优雅停机、可观测性均已落地；剩余项见 [`roadmap.md`](./roadmap.md)。 |
 
 ## 16. 已确认决策
 

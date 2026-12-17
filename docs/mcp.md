@@ -88,8 +88,10 @@ agent tool = "mcp__github__search_code"
 CLI 在创建 agent 会话前连接 MCP server 并发现工具。某个 server 连接失败不会阻止其他
 server 或内置工具启动；失败信息会显示在 TUI notice 或 print 模式 stderr 中。
 
-MCP 插件注册独立的停机 Hook。请求排空后，它会调用 `McpClient::shutdown` 关闭客户端后台
-循环以及 stdio 子进程或 HTTP 连接。
+MCP 插件在 `StaticPlugin::install` 时通过 `PluginContext::register_extension` 注册异步关闭 Hook，
+`Host::shutdown_async` 会 await 各 server 关闭（取消后台循环并关闭 stdio 子进程 / HTTP 连接）。
+`McpPlugin::shutdown` 也实现了同步回退（有 Tokio 时 spawn 关闭任务），但宿主应优先通过
+`Host::shutdown_async` 或把插件注册为 `ShutdownCoordinator` 的资源 Hook 以获得完成点。
 
 ## 库宿主
 
@@ -106,7 +108,8 @@ let tools = tower_agent::assembly::HostPlugins::new(cwd)
     .tools()?;
 ```
 
-宿主应在停机时注册 `plugin` 为 `ShutdownHook`，或者直接 `await` 其 `shutdown()`。
+宿主停机时应调用 `Host::shutdown_async`（会执行插件注册的关闭扩展），或直接 await
+`plugin.shutdown()` / 把插件注册为 `ShutdownCoordinator` 的资源 Hook。
 
 ## 当前限制
 

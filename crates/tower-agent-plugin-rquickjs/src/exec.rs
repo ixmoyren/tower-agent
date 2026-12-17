@@ -18,7 +18,7 @@ use tower_agent_sandbox::tools::{ToolHost, Toolbox};
 
 use crate::{
     CodemodeError, Mount,
-    component::tower_agent::codemode::host::{ExecOpts, ExecResult},
+    component::tower_agent::rquickjs::host::{ExecOpts, ExecResult},
 };
 
 /// 「命令即将开始」的回调类型（给 [`crate::CodemodeTool`] 推进度用）。

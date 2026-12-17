@@ -13,7 +13,7 @@ use tower_agent_plugin_sdk::codemode::{
 
 use crate::{
     CodemodeError, DEFAULT_COMMAND_TIMEOUT, ExecService, Mount, SessionRoot,
-    component::tower_agent::codemode::host::{ExecOpts, ExecResult},
+    component::tower_agent::rquickjs::host::{ExecOpts, ExecResult},
 };
 
 /// codemode 宿主实现的共享能力面。
@@ -95,7 +95,7 @@ impl CapabilitySurface for ExecCapabilitySurface {
             if options.cwd.is_some() {
                 return Err(CapabilityError::InvalidRequest {
                     capability: Capability::Exec,
-                    message: "cwd is not supported by the coreutils-wasm adapter".to_owned(),
+                    message: "cwd is not supported by the command capability surface".to_owned(),
                 });
             }
             let timeout_ms = options

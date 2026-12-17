@@ -185,7 +185,7 @@ impl SandboxEngine {
     }
 
     /// 可变 linker：调用方在共享引擎之前，往它上面加自己的 host import
-    /// （例如 codemode 的 `tower-agent:codemode/host.exec`）。
+    /// （例如 codemode 的 `tower-agent:rquickjs/host.exec`）。
     ///
     /// 只在构造期用；一旦包进 `Arc` 给多个实例共享，就不应该再改。
     pub fn linker_mut(&mut self) -> &mut Linker<HostState> {

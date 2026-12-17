@@ -1,4 +1,4 @@
-//! uutils/coreutils 的 multicall wasm 组件 —— codemode 的「命令层」。
+//! uutils/coreutils 的 multicall wasm 组件 —— 仅用于 WASI VFS 端到端测试夹具（生产命令层在 tower-agent-command）。
 //!
 //! 一份组件注册到多个命令名，靠 `argv[0]` 分发。宿主侧的契约（两条都必须守，否则
 //! 会出现「不报错但做错事」的静默故障）：

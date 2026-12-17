@@ -4,7 +4,9 @@
 
 use anyhow::{Context, bail};
 use clap::ValueEnum;
+use serde::Deserialize;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::{OsStr, OsString},
     fs,
@@ -91,6 +93,154 @@ fn repo_root() -> PathBuf {
         .parent()
         .expect("the xtask crate must live directly under the repository root")
         .to_path_buf()
+}
+
+
+/// `cargo metadata --no-deps` 中与依赖检查相关的字段。
+#[derive(Debug, Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Package {
+    name: String,
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Dependency {
+    name: String,
+    kind: Option<String>,
+    optional: bool,
+}
+
+/// 检查内部 crate 的依赖方向。
+///
+/// 规则：
+/// 1. 内部依赖图无环；
+/// 2. 插件 crate（除 `tower-agent-plugin-sdk`）不得依赖 facade / CLI，也不得直接依赖 VFS 或 command；
+/// 3. `tower-agent-vfs` 不依赖任何内部 crate；
+/// 4. CLI 只直接依赖 facade / tui / 测试用 providers。
+pub fn check_deps() -> anyhow::Result<()> {
+    let output = Command::new("cargo")
+        .current_dir(repo_root())
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .output()
+        .context("failed to run `cargo metadata`")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!("`cargo metadata` failed: {}", stderr.trim());
+    }
+    let metadata: Metadata =
+        serde_json::from_slice(&output.stdout).context("failed to parse cargo metadata JSON")?;
+
+    let names: BTreeSet<&str> = metadata
+        .packages
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect();
+    let mut graph: BTreeMap<String, BTreeSet<String>> = names
+        .iter()
+        .map(|name| ((*name).to_owned(), BTreeSet::new()))
+        .collect();
+    let mut errors: Vec<String> = Vec::new();
+
+    for package in &metadata.packages {
+        for dependency in &package.dependencies {
+            // 只看 normal / optional 依赖（与旧脚本一致：dev / build 依赖不参与）。
+            if dependency.kind.is_some() || !names.contains(dependency.name.as_str()) {
+                continue;
+            }
+            graph
+                .entry(package.name.clone())
+                .or_default()
+                .insert(dependency.name.clone());
+            if dependency.optional {
+                continue;
+            }
+            let name = package.name.as_str();
+            if name.starts_with("tower-agent-plugin") && name != "tower-agent-plugin-sdk" {
+                if matches!(dependency.name.as_str(), "tower-agent" | "tower-agent-cli") {
+                    errors.push(format!(
+                        "{name} must not depend on {}",
+                        dependency.name
+                    ));
+                }
+                if dependency.name == "tower-agent-vfs" {
+                    errors.push(format!(
+                        "{name} must use plugin-sdk vfs, not {}",
+                        dependency.name
+                    ));
+                }
+                if dependency.name == "tower-agent-command" {
+                    errors.push(format!(
+                        "{name} must use plugin-sdk command, not {}",
+                        dependency.name
+                    ));
+                }
+            }
+            if name == "tower-agent-vfs" && dependency.name.starts_with("tower-agent") {
+                errors.push(format!(
+                    "vfs must stay a leaf, but depends on {}",
+                    dependency.name
+                ));
+            }
+            if name == "tower-agent-cli"
+                && !matches!(
+                    dependency.name.as_str(),
+                    "tower-agent" | "tower-agent-tui" | "tower-agent-plugin-providers"
+                )
+            {
+                errors.push(format!(
+                    "cli has redundant internal dependency {}",
+                    dependency.name
+                ));
+            }
+        }
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut stack = Vec::new();
+    for name in names {
+        visit_graph(name, &graph, &mut seen, &mut stack, &mut errors);
+    }
+
+    if !errors.is_empty() {
+        for error in &errors {
+            eprintln!("  - {error}");
+        }
+        bail!("dependency check failed");
+    }
+    println!("dependency check passed ({} crates)", metadata.packages.len());
+    Ok(())
+}
+
+/// DFS 环检测；发现环时把完整路径记入 `errors`。
+fn visit_graph(
+    node: &str,
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    seen: &mut BTreeSet<String>,
+    stack: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) {
+    if let Some(position) = stack.iter().position(|entry| entry == node) {
+        let mut cycle: Vec<String> = stack[position..].to_vec();
+        cycle.push(node.to_owned());
+        errors.push(format!("cycle: {}", cycle.join(" -> ")));
+        return;
+    }
+    if seen.contains(node) {
+        return;
+    }
+    stack.push(node.to_owned());
+    if let Some(children) = graph.get(node) {
+        for child in children {
+            visit_graph(child, graph, seen, stack, errors);
+        }
+    }
+    stack.pop();
+    seen.insert(node.to_owned());
 }
 
 /// 构建主 workspace。

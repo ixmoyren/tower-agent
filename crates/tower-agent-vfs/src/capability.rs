@@ -3,12 +3,13 @@
 //! - [`ScopedWorkspace`]：把 `Workspace` 限制在一个作用域根与读写模式下；
 //! - [`WorkspaceReader`] / [`WorkspaceWriter`]：分块流式读写，底层仍走
 //!   `Workspace`（包含性检查、只读、配额、审计、锁全部生效）；
-//! - [`VfsLayout`]：workspace / temp / config / cache 四个命名空间；
+//! - [`VfsLayout`]：workspace / temp / config / cache / data 五个命名空间；
 //! - [`TempRoot`]：temp 的独占子目录；清理通过普通 `list` + `remove` 完成，
 //!   不依赖具体后端。
 //!
-//! config 是持久、按 scope 隔离的配置目录；cache 是可重建、允许按 TTL 清理的
-//! 缓存目录。两者都与 workspace 配额分开，且在只读 workspace scope 下仍可写。
+//! config / data 是持久、按 scope 隔离的配置与数据目录；cache 是可重建、允许按 TTL 清理的
+//! 缓存目录；temp 是 owner 独占的临时目录。它们都有独立配额，且在只读 workspace scope 下仍可写
+//!（temp 按需创建）。
 
 use std::sync::{
     Arc,

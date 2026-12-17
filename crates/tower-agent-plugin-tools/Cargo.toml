@@ -3,7 +3,7 @@ name = "tower-agent-plugin-tools"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Agent-facing tool plugins (read/edit/write/grep/find/ls) over the tower-agent VFS workspace."
+description = "Agent-facing tool plugins (read/edit/write/grep/find/ls/command) over the tower-agent VFS workspace."
 
 [lints]
 workspace = true

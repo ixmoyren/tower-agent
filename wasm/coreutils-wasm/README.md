@@ -1,12 +1,13 @@
 # coreutils-wasm (wasm component)
 
 把 [uutils/coreutils](https://github.com/uutils/coreutils) 打成一个 **multicall** wasm 组件，
-给 codemode 当「命令层」用：一份组件注册到多个命令名，宿主通过 `argv[0]` 分发。设计与边界见
-[`docs/codemode.md`](../../docs/codemode.md) §3.5 / §4.1。
+一份组件注册到多个命令名，宿主通过 `argv[0]` 分发。**本组件只作为 `tower-agent-sandbox` 的
+WASI VFS 端到端测试夹具**：生产环境的 codemode `exec` 命令层是宿主侧的
+`tower-agent-command`（58 个命令，经 `Workspace` 执行），不再内嵌本组件。设计与边界见
+[`docs/codemode.md`](../../docs/codemode.md) 与 [`docs/sandbox-design.md`](../../docs/sandbox-design.md)。
 
-名字里没有 sandbox： **它不是一个沙箱，而是一个被宿主调用的 wasm 工具**（沙箱是跑脚本的那个
-`wasm/rquickjs-sandbox`）。产物是
-`crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，只作为 WASI VFS 的端到端测试夹具（生产命令层是 `tower-agent-command`，不再内嵌本组件）。
+名字里没有 sandbox：它不是一个沙箱，而是被测试宿主调用的 wasm 组件（沙箱是跑脚本的那个
+`wasm/rquickjs-sandbox`）。产物是 `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`。
 
 ## 接口与宿主契约
 
@@ -23,9 +24,9 @@
 `uucore::set_utility_is_second_arg()`），所以不用 `--argv0` 也能试：
 
 ```sh
-wasmtime run ../../crates/tower-agent-sandbox/assets/coreutils.wasm sort /data/f.txt
+wasmtime run ../../crates/tower-agent-sandbox/tests/assets/coreutils.wasm sort /data/f.txt
 wasmtime run --argv0 cat --dir=$PWD:: \
-  ../../crates/tower-agent-sandbox/assets/coreutils.wasm /data/f.txt   # 宿主那种形式
+  ../../crates/tower-agent-sandbox/tests/assets/coreutils.wasm /data/f.txt   # 宿主那种形式
 ```
 
 ## 重新生成
@@ -41,10 +42,9 @@ cargo xtask build-wasm coreutils
 代价是 **`wasm-opt` 处理不了组件**，体积只能靠 `[profile.release]`（`opt-level="z"` + `lto` +
 `strip`）压：裸构建 11 MB → **7.4 MB**。
 
-产物写到 `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`，只被端到端测试内嵌；
-`target/` 不入库。
+产物写到 `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`（已入库，修改后重建并提交），只被端到端测试内嵌；`target/` 不入库。
 
-## 命令清单（60）
+## 命令清单（60，仅测试夹具）
 
 | 组          | 命令                                                                                                    |
 |-------------|---------------------------------------------------------------------------------------------------------|
@@ -55,7 +55,7 @@ cargo xtask build-wasm coreutils
 
 ## 加一个命令
 
-1. `Cargo.toml` 加依赖（`uu_xxx = "0.12"`）；
+1. `Cargo.toml` 加依赖（`uu_xxx = "0.13"`）；
 2. `src/main.rs` 的 `utils! { … }` 里加一行 `"xxx" => uu_xxx,`；
 3. `cargo xtask build-wasm coreutils` 编一遍—— **先编再信**。
 

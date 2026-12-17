@@ -1,7 +1,7 @@
 //! `tower-agent-plugin-rquickjs` — SDK `codemode` 与 `jit` 的 JavaScript 解释器实现。
 //!
 //! 驱动 `wasm/rquickjs-sandbox` 那份 JS 沙箱组件，并实现它的命令层
-//! （`tower-agent:codemode/host.exec` → `tower-agent-command` 在宿主侧、`Workspace` 之上执行）。
+//! （`tower-agent:rquickjs/host.exec` → `tower-agent-command` 在宿主侧、`Workspace` 之上执行）。
 //!
 //! 分工：
 //! - **JS 在 guest**（rquickjs 编到 `wasm32-wasip2`），脚本的内存/栈/时间上限在组件内强制；
@@ -50,10 +50,10 @@ use wasmtime::Store;
 use wasmtime_wasi::WasiCtxBuilder;
 
 /// guest 的导出类型（`run` 的入参与结果）。
-pub use self::component::exports::tower_agent::codemode::sandbox::{
+pub use self::component::exports::tower_agent::rquickjs::sandbox::{
     CommandLog, RunOpts, RunResult,
 };
-use self::component::tower_agent::codemode::host::{
+use self::component::tower_agent::rquickjs::host::{
     ExecOpts, ExecResult, HookRegistration, ToolDescriptor as WireToolDescriptor,
     ToolRegistration as WireToolRegistration,
 };
@@ -76,7 +76,7 @@ pub const EMBEDDED_SANDBOX: &[u8] =
 mod component {
     wasmtime::component::bindgen!({
         path: "../../wasm/rquickjs-sandbox/wit",
-        world: "codemode",
+        world: "rquickjs",
         // 导出侧要异步绑定：这样 `call_run` 是可取消的 future（超时才能掐断）。
         exports: { default: async },
     });
@@ -225,7 +225,7 @@ impl CodemodeHost {
         let backend_for_exec = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "exec",
@@ -246,7 +246,7 @@ impl CodemodeHost {
         let backend_for_tools = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "tool-call",
@@ -262,7 +262,7 @@ impl CodemodeHost {
         let backend_for_list = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "tool-list",
@@ -278,7 +278,7 @@ impl CodemodeHost {
         let backend_for_register = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "tool-register",
@@ -294,7 +294,7 @@ impl CodemodeHost {
         let backend_for_unregister = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "tool-unregister",
@@ -310,7 +310,7 @@ impl CodemodeHost {
         let backend_for_hook = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "register-hook",
@@ -326,7 +326,7 @@ impl CodemodeHost {
         let backend_for_state_get = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "state-get",
@@ -342,7 +342,7 @@ impl CodemodeHost {
         let backend_for_state_set = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "state-set",
@@ -358,7 +358,7 @@ impl CodemodeHost {
         let backend_for_log = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "log",
@@ -374,7 +374,7 @@ impl CodemodeHost {
         let backend_for_ui_status = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "ui-status",
@@ -390,7 +390,7 @@ impl CodemodeHost {
         let backend_for_ui_panel = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "ui-panel",
@@ -406,7 +406,7 @@ impl CodemodeHost {
         let backend_for_ui_clear = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "ui-clear",
@@ -422,7 +422,7 @@ impl CodemodeHost {
         let backend_for_ui_tool_render = Arc::clone(&backend);
         engine
             .linker_mut()
-            .instance("tower-agent:codemode/host@0.1.0")
+            .instance("tower-agent:rquickjs/host@0.1.0")
             .map_err(|e| CodemodeError::Link(e.to_string()))?
             .func_wrap_async(
                 "ui-tool-render",
@@ -508,7 +508,7 @@ impl CodemodeHost {
             .replace(source_context.to_owned());
         let result = async {
             let mut store = self.store()?;
-            let bindings = component::Codemode::instantiate_async(
+            let bindings = component::Rquickjs::instantiate_async(
                 &mut store,
                 self.engine.component(),
                 self.engine.linker(),
@@ -530,7 +530,7 @@ impl CodemodeHost {
             let outcome = tokio::time::timeout(
                 budget,
                 bindings
-                    .tower_agent_codemode_sandbox()
+                    .tower_agent_rquickjs_sandbox()
                     .call_run(&mut store, code, &opts),
             )
             .await
@@ -561,7 +561,7 @@ impl CodemodeHost {
     /// 新建 guest 的 `Store`：文件系统由引擎上的工作区 VFS 提供。
     fn store(&self) -> Result<Store<HostState>, CodemodeError> {
         let mut builder = WasiCtxBuilder::new();
-        builder.args(&["codemode"]);
+        builder.args(&["rquickjs"]);
         Ok(self.engine.new_store_with_ctx(builder.build()))
     }
 }

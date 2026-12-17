@@ -4,8 +4,8 @@
 //! 应用依赖的大模型 provider 由 `--provider` / `--model` 选择，内置了 anthropic/openai/google/deepseek 等 provider。
 //! 可以通过加载实现了 provider 能力的动态插件，接入其他的大模型。接入 provider 时需要提供凭证，没显式指定时，从环境变量中获取。
 //!
-//! 本 crate 负责解析命令行参数，提供会话入口，上下文压缩，加载插件，Wasmtime 沙箱，内置了六个核心工具（`read` / `edit` / `write` / `grep` / `find` / `ls`）。
-//! 通过动态插件提供 Shell 工具，并且 Shell 工具内置 Bash shell 和 CoreUtils 工具，不依赖系统提供的 Shell。
+//! 本 crate 负责解析命令行参数，提供会话入口，上下文压缩，加载插件，Wasmtime 沙箱，内置了七个核心工具（`read` / `edit` / `write` / `grep` / `find` / `ls` / `command`）。
+//! 通过动态插件提供 Shell 工具，Shell 工具使用 bashkit 解释器和工作区 VFS，不依赖系统提供的 Shell。
 //! 借助 Wasmtime 沙箱和 `tower-agent` 提供的拓展点，实现 codemode 和 jit 插件。
 //! 针对复杂任务，简单的工具调用，会频繁和大模型交互，导致上下文膨胀。可以使用大模型为这个复杂任务构建 `Python` 或者 `Javascript` 脚本，在 codemode 上运行，提升效能。
 //! 同样可以使用 codemode 让大模型编排 MCP 调用，解决单一工具或者脚本无法实现的能力。

@@ -3,7 +3,7 @@ name = "coreutils-wasm"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88.0"
-description = "uutils/coreutils 的 multicall wasm 工具组件（argv[0] 分发），当 codemode 的命令层用。"
+description = "uutils/coreutils multicall wasm fixture (argv[0] dispatch) for WASI VFS end-to-end tests."
 license = "MIT OR Apache-2.0"
 publish = false
 

@@ -7,7 +7,8 @@
 
 `wit/sandbox.wit` 定义了一个宿主驱动的 REPL 状态机（`tower-agent:monty/sandbox`）：
 
-- `start(source)`：新建会话并喂入源码，返回首个 `progress`；
+- `start(source, trace-context)`：新建会话并喂入源码，返回首个 `progress`；可选 JSON
+  trace context 会注入 Python 全局变量 `OTEL_TRACEPARENT` / `OTEL_TRACESTATE` / `OTEL_BAGGAGE`；
 - `resume-function(call-id, result-json)` / `reject-function(call-id, message)`：
   恢复一次挂起的外部函数调用；
 - `resume-name(name)`：未定义名字（回 `NameError`）；

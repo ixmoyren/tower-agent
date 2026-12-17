@@ -2,5 +2,5 @@
 trim-paths = true
 
 [alias]
-# cargo xtask <command> —— 仓库任务（wasm 组件的构建等）
+# cargo xtask <command> —— 仓库任务（wasm 组件构建、依赖方向检查等）
 xtask = "run -q --manifest-path ./xtask/Cargo.toml --"

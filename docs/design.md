@@ -2,14 +2,14 @@
 
 | 项目     | 值                                                                                       |
 |----------|------------------------------------------------------------------------------------------|
-| 状态     | 设计基线 v1.6（核心 runtime、Provider、插件、codemode、Wasmtime 沙箱与 UI 分层均已落地） |
+| 状态     | 设计基线 v1.7（当前实现含 core/runtime/provider/plugin-sdk/tools/VFS/sandbox/storage/codemode/UI/可观测性分层） |
 | 能力参考 | pi-agent `a276dabe57911253350bffb93cb7d7aff6a73261`（`main`，2026-10-03）                |
 | 架构依赖 | tower `0.5.3`（tower-service 0.3.3 / tower-layer 0.3.3）                                 |
 | 目标仓库 | `tower-agent`（Rust，edition 2024，nightly）                                             |
 
 本文档回答一个问题： **在构建 tower-native agent 时，`Service` / `Layer`、流、会话与插件分别承担哪些职责。**
 
-pi-agent 是 agent 能力设计的重要参考，但不是 `tower-agent` 的兼容性目标。文中的“pi 概念映射”用于对照能力边界与交互语义，具体 API、模块结构和实现以 Rust / tower 架构为准。文档后部保留的实现进度记录可能使用早期“移植”措辞，不代表当前项目定位。
+pi-agent 是 agent 能力设计的重要参考，但不是 `tower-agent` 的兼容性目标。文中的“pi 概念映射”用于对照能力边界与交互语义，具体 API、模块结构和实现以 Rust / tower 架构为准。文中的实现细节以当前 workspace crate 与源码为准；未完成事项见 `roadmap.md`。
 
 > 子设计文档：[`plugins.md`](./plugins.md)（插件 / 扩展体系：静态 tower Layer、stabby 动态插件、JIT 脚本插件）、[`codemode.md`](./codemode.md)（codemode 一次性程序与 JIT 插件的模式差异、解释器路由）、[`sdk.md`](./sdk.md)（扩展点设计，落在 `tower-agent-plugin-sdk`）、[`roadmap.md`](./roadmap.md)（未完成事项的单一入口）。
 
@@ -192,10 +192,14 @@ ModelsRouterService
 tower-agent-core/                 契约、消息/事件、工具边界与 Layer 扩展点
 tower-agent-runtime/              Agent 编排、队列、事件总线与 Service 适配
 tower-agent-provider/             Provider 协议、Models、HTTP/SSE
-tower-agent-plugin/               通用插件注册表、解析、生命周期与权限
-tower-agent-plugin-sdk/           插件作者 API 与可选能力 feature
 tower-agent-command/              沙箱命令面（coreutils 风格，argv→字节流）
-tower-agent-plugin-tools/         六个 agent 工具插件（JSON→ToolResultStream）
+tower-agent-vfs/                  工作区 VFS（路径/挂载/后端/配额/审计/锁）
+tower-agent-sandbox/              WASI VFS、wasmtime 沙箱、命令宿主 ToolHost
+tower-agent-storage/              命名空间 KV 与业务存储适配器
+tower-agent-plugin/               通用插件注册表、解析、生命周期与权限
+tower-agent-plugin-host/          宿主能力中心（注册表/工具/UI/exec/Hook/VFS）
+tower-agent-plugin-sdk/           插件作者 API 与可选能力 feature
+tower-agent-plugin-tools/         七个 agent 工具插件（JSON→ToolResultStream）
 tower-agent-plugin-shell/         动态 shell 插件
 tower-agent-plugin-mcp/           MCP client 静态插件
 tower-agent-plugin-providers/     具体 Provider 插件
@@ -203,6 +207,7 @@ tower-agent-plugin-ui/            前端无关 UI 后端
 tower-agent-plugin-rquickjs/      JavaScript codemode/JIT 实现
 tower-agent-plugin-monty/         Python 子集 codemode/JIT 实现
 tower-agent-plugin-turso/         默认 Turso 存储插件
+tower-agent-observability/        可选日志 / OTLP trace、metrics、logs
 tower-agent-tui/                  ratatui 终端渲染
 tower-agent-protocol/             帧、CBOR 与 RPC 信封
 tower-agent-cli/                  CLI 宿主
@@ -281,9 +286,8 @@ Provider 协议层（`tower-agent-provider`）与具体实现层（`tower-agent-
 
 `tower-agent-cli` 已落地的会话入口（`crates/tower-agent-cli`）：
 
-- `args`：命令行解析，用 **`clap` derive** 定义参数表， **名称与短选项对齐 pi**：`-p/--print`、`-v/--version`、`-h/--help`、`--provider`、`--model`、`--api-key`、`--thinking <level>`、`-t/--tools`、`--exclude-tools`、`--no-tools`、`--no-builtin-tools`（pi 的多字母短选项 `-nt` / `-nbt` / `-xt` 在解析前展开成对应的长选项），以及本移植版特有的 `-C/--cwd`、`--list-tools`。帮助/版本/参数错误由 clap 生成（帮助模板改成中文），`--provider` / `--model` 的取值语义仍由 `provider` 模块校验以保留中文错误；`--api-key` 走
-  `build_with_api_key` 覆盖环境变量。
-- `provider`：把 `--provider` / `--model` 映射到 `ai` 的真实 provider 栈——`ProviderKind`（`anthropic` / `openai` / `openai-responses` / `google`）给出 `(provider, api)`、凭据环境变量与默认模型 id；`build` 读环境变量并用 `Models` 注册路由 + 模型目录，真实 provider 用 `RetryTransport → ReqwestTransport` 加 `TimeoutService`（建立请求超时）。缺凭据返回 `MissingApiKey`，未知 provider 返回 `Unknown`（都带可读文案）。没给 `--provider` 时 `default_kind_from_env` 按 `anthropic → openai → google` 挑第一个有凭据的，都没有就报错。
+- `args`：命令行解析，用 **`clap` derive** 定义参数表，名称与短选项对齐 pi：`-p/--print`、`-v/--version`、`-h/--help`、`--provider`、`--model`、`--api-key`、`--thinking <level>`、`-t/--tools`、`--exclude-tools`、`--no-tools`、`--no-builtin-tools`（pi 的多字母短选项 `-nt` / `-nbt` / `-xt` 在解析前展开成对应的长选项），以及 `-C/--cwd`、`--list-tools`、`--storage`、codemode / config / 会话 / observability 等参数组。帮助/版本/参数错误由 clap 生成；`--provider` / `--model` 的取值语义由 `provider` 模块结合 `ProviderRegistry` 校验。完整参数见根 README 或 `tower-agent --help`。
+- `provider`：从 `HostPlugins::assemble()` 的 `ProviderRegistry` 读取内置 Provider 插件描述符（`anthropic` / `openai` / `openai-responses` / `google` / `deepseek`）与配置文件里的自定义 Provider，按描述符给出的 API、默认模型、凭据环境变量与优先级构造服务栈。没给 `--provider` 时依次采用存储里的 `defaultProvider`（必须已有凭据）、描述符默认优先级、第一个有存储凭据的 Provider 或环境变量里的凭据；真实 provider 使用 `TraceTransport`（可选）→ `RetryTransport` → `ReqwestTransport` 加 `TimeoutService`。配置失败或未知 provider 给出可读错误；TUI 缺少凭据时可先进界面用 `/login` 配置，print 模式直接报错。
 
 - `store`：CLI 配置的持久化层， **配置一律经 `tower-agent-plugin-sdk` 的 `storage` feature**（默认后端为 `tower-agent-plugin-turso`，`~/.local/share/tower-agent/storage.db`，`TOWER_AGENT_STORAGE` 可覆盖路径）。`storage` 的核心是通用命名空间键值存储；provider 凭据存进 `ProviderStore` 适配器（对应 pi `~/.pi/agent/auth.json`），`defaultProvider` / `defaultModel` / `defaultThinkingLevel` 存进 `ConfigStore` 适配器（对应 pi `~/.pi/agent/settings.json`）。`ConfigStore` 按 **作用域**分区（`ConfigScope::User` / `ConfigScope::Project(<项目 id>)`，项目级覆盖用户级，`resolve_config` /
   `effective_config` 是唯一实现）；作用是 storage 接口的职责，不是某个终端或某个后端的私事，axum / webui 走同一套接口。取值优先级对齐 pi：命令行（`--provider` / `--api-key` / `--model` / `--thinking`）> 环境变量 > 存储；启动时读出快照，运行期由 `/login` `/model` `/thinking` 写回 **用户级**（fire-and-forget，退出前 `flush` 落盘）。查看 / 修改配置由 `--config-get` / `--config-set` / `--config-unset` / `--config-list` + `--config-scope <user|project>` 提供（写指令默认 user 作用域）。存储打不开时只警告，CLI 退回纯环境变量模式。
@@ -291,7 +295,7 @@ Provider 协议层（`tower-agent-provider`）与具体实现层（`tower-agent-
 - **transcript 持久化**：会话按 **项目（工作目录） **归属，元数据写进 `SessionStore` 的 `session.metadata.cwd`、消息逐条写进 `HistoryStore`（都在同一份 storage 里）。`store::Transcript` 在每轮结束时把「还没落盘的尾巴」追加进去（`sync` 幂等，成功 / 取消 / 失败都落盘），标题取第一条用户消息。CLI 参数对齐 pi：默认**自动保存**新会话，`--continue` 续接当前目录最近一次会话，`--session <id>` 续接指定会话，`--no-session` 关闭保存；`/new` 换一个新会话 id。续接时把落盘的消息作为 `AgentInitialState.messages` 重新喂回运行时的 agent 循环。
 - `session::run_print` / `run_tui`：同一条事件流的两种渲染方式（纯文本 / TUI）。TUI 模式下界面在事件循环里跑，用户在输入区提交的文本经 mpsc 交给驱动任务：`Session::submit` 空闲时开新一轮、 **流式期间则走 `steer`**（不会撞上 "already processing"）；用户退出时取消进行中的一轮。以 `/` 开头的输入不进 agent，而是交给 `tui` 的斜杠命令层。
 - `faux`：确定性的离线 provider， **测试替身**——实现放在 `tower_agent_plugin_providers::provider::faux`（plugin-providers 的 `test-util` feature，`tower-agent-cli` 以 dev-dependency 引入），发布的二进制不含它；不联网也能端到端跑通会话。
-- 二进制 `tower-agent-cli`： **不带参数且 stdin/stdout 都是终端时直接进 TUI**（提示词可选，TUI 里用 `/` 命令驱动）；`--print` 或任一路被重定向时走一次性纯文本模式（提示词来自位置参数或 stdin），`--list-tools` 打印八个工具后退屏；`--provider` / `--model` / `--thinking` / `-t` 系列选择 provider、模型与工具。这与 pi「终端交互默认进 TUI、重定向默认 print」一致。
+- 二进制 `tower-agent-cli`： **不带参数且 stdin/stdout 都是终端时直接进 TUI**（提示词可选，TUI 里用 `/` 命令驱动）；`--print` 或任一路被重定向时走一次性纯文本模式（提示词来自位置参数或 stdin），`--list-tools` 打印七个内置工具（`--codemode` 时追加 codemode 名称）后退屏；`--provider` / `--model` / `--thinking` / `-t` 系列选择 provider、模型与工具。这与 pi「终端交互默认进 TUI、重定向默认 print」一致。
 - 斜杠命令：`tower-agent-plugin-ui` 的表逐条对齐 pi `BUILTIN_SLASH_COMMANDS`（24 条，名称与说明一致），TUI 编辑器里 `/` 打开菜单（前缀优先过滤、`Tab` 补全、`↑/↓` 选择、`Enter` 执行、`Esc` 关闭）。已实现 `/model`、`/thinking`、`/session`（含会话 id）、`/hotkeys`、`/new`（开新会话记录）、`/quit`、`/login`（凭据与默认项写回 `store`）、`/compact`（请求压缩，排到下一个模型请求前）；其余命令（`/export`、`/resume`…）依赖尚未移植的导出 / 会话选择器能力，执行时给出明确的“尚未移植”提示。
 - **上下文压缩**：核心实现（见上，`tower_agent_runtime::Compactor`）由 agent 循环自动执行；CLI 只是从 storage 读 `compaction.enabled` / `compaction.reserveTokens` / `compaction.keepRecentTokens`（user ⊕ project 有效值）构造压缩器。压缩状态随会话落进 `session.metadata.compaction`，`--continue` / `--session` 续接时用 `Compactor::restore` 装回去，不会重新摘要。原始 transcript 不改写，导出 / 续接仍能看到完整历史。
 - MCP client 已由独立静态插件实现；尚未实现 tower-agent MCP server 与 pi 的全量 extension
@@ -358,12 +362,12 @@ Provider 协议层（`tower-agent-provider`）与具体实现层（`tower-agent-
 3. ~~建 conformance 测试骨架：用 faux provider 固定一组事件序列作为金标准。~~ 已完成，落在 `crates/tower-agent-provider/tests/conformance.rs` + `crates/tower-agent-provider/tests/support`：覆盖文本流精确金标准、thinking+text 与 tool call 的结构金标准、setup failure、pre-abort，以及共享的事件协议不变量与 `StopReason` wire 字符串。
 4. 再按 `agent` → `tools` → `tui` → `tower-agent-cli` 的顺序推进，每步单独跑通 `cargo fmt` / `clippy` / `test`。
     1. ~~`agent`：编排循环、事件流、工具执行（顺序/并行 + 钩子）、steer / follow-up 队列。~~ 已完成，落在 `crates/tower-agent-runtime`（`agent_loop` / `agent` / `event_bus` / `tool` / `router` / `event`），共 30 个测试，覆盖第 7 节清单的第 4、5、6 条：并行 `tool_execution_end` 完成顺序 vs 工具结果消息源顺序、`terminate` 批次提前结束、steer 队列 `one-at-a-time` 与 `all` 的 drain 差异、只有被 await 的 listener 结算完 agent 才 idle。`cargo fmt` / `clippy --all --workspace --all-targets` / `test --all --workspace` 全绿。
-    2. ~~`tools`：内置工具（bash/read/write/edit…，对应 pi `coding-agent`）。~~ 已完成：七个静态工具落在 `crates/tower-agent-plugin-tools`（沙箱命令面在 `crates/tower-agent-command`，两者互不依赖），`shell` 迁到 `crates/tower-agent-plugin-shell` 动态 `cdylib`，继续使用 bashkit（Rust bash 解释器）解释 bash 兼容语法，文件访问走 `tower-agent-sandbox` 的 `Workspace`。
+    2. ~~`tools`：内置工具（bash/read/write/edit…，对应 pi `coding-agent`）。~~ 已完成：七个静态工具落在 `crates/tower-agent-plugin-tools`（沙箱命令面在 `crates/tower-agent-command`，两者互不依赖），`shell` 迁到 `crates/tower-agent-plugin-shell` 动态 `cdylib`，继续使用 bashkit（Rust bash 解释器）解释 bash 兼容语法，文件访问走 `tower-agent-vfs` 的 `Workspace`。
     3. ~~`ui` / `tui`：前端无关 UI 后端 + 差分终端渲染。~~ 已完成：`tower-agent-plugin-ui` 负责 `AgentEvent` 归约、斜杠命令、可序列化 `UiModel` 与静态插件；`tower-agent-tui` 负责 `ratatui` 0.30 + **termina** 页面、`ratatui-textarea`（git 引入）+ vim 键位编辑器、`Tui<B: Backend>` 宿主与 `run_tui` / `run_agent_tui` 事件循环。 **两份 crate 都是纯库、无二进制**；可运行的 TUI 入口在 `tower-agent-cli`。测试：UI 16 个单元测试；TUI 39 个 lib 单元 + 9 个
        `TestBackend`
        端到端渲染测试。后端说明：ratatui 0.30 把后端拆成独立 crate，termina 由 `ratatui-termina` 提供（manifest 的 `termina` feature），切换点集中在 `backend.rs`。
     4. `tower-agent-cli`：`tower-agent-cli` crate 的会话入口与扩展。
-        - 会话入口已完成： ~~`args` / `session` / `provider` / `faux` / 二进制入口~~ 落在 `crates/tower-agent-cli`（`args` / `session` / `provider` + `main.rs`）。会话把 agent、七个静态内置工具、可动态加载的 shell 插件与事件渲染拼在一起：`--print` 打纯文本事件，默认走 TUI（`tui` 的 vim 编辑器 + 事件渲染），无位置参数时从 stdin 读提示词。
+        - 会话入口已完成： ~~`args` / `session` / `provider` / `faux` / 二进制入口~~ 落在 `crates/tower-agent-cli`（`args` / `session` / `provider` + `main.rs`）。会话把 agent、七个静态内置工具、可动态加载的 shell 插件、codemode/JIT 与事件渲染拼在一起：`--print` 打纯文本事件，默认走 TUI（`tui` 的 vim 编辑器 + 事件渲染），无位置参数时从 stdin 读提示词。
         - 真实 provider 已接上： ~~`provider` 模块~~ 用 `--provider`（`anthropic` / `openai` / `openai-responses` / `google` / `deepseek`）+ `--model` 组装 `timeout → retry → provider` 栈，凭据来自 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `DEEPSEEK_API_KEY`，并注册进 `Models` 路由与模型目录；缺凭据或未知 provider 都给出可读错误。没给 `--provider` 时按 `anthropic → openai → google → deepseek` 挑第一个有凭据的；TUI 下一个都没有就先进界面，用 `/login` 配置（print 模式仍报错）。
         - 参数解析改用 `clap` derive：`args` 只声明参数表，帮助/版本/错误由 clap 生成（帮助模板中文化），`--provider` / `--model` 的语义仍由 `provider` 模块校验。`tower-agent-cli` 也是唯一的可执行入口（`tui` 已是纯库）。
         - CLI 参数与 TUI 斜杠命令对齐 pi：`-p/--print`、`-v/--version`、`--thinking`、`-t/--tools`、`--exclude-tools`、`-nt` / `-nbt`（展开成 `--no-tools` / `--no-builtin-tools`）；不带参数且终端交互时直接进 TUI，重定向时回落到 print 模式。TUI 里 `/` 打开与 pi 同名的 24 条内置命令菜单，已实现 `/model` `/thinking` `/session` `/hotkeys` `/login` `/new` `/quit`，其余明确标注“尚未移植”。

@@ -17,7 +17,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check dependency direction
-        run: python3 scripts/check-deps.py
+        run: cargo xtask check-deps
       - name: Test workspace
         run: cargo test --workspace --no-fail-fast
 

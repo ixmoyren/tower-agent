@@ -737,7 +737,7 @@ impl Session {
         }
     }
 
-    /// 从 `dirs` 的 config 目录（`tower-agent/plugins`）加载动态插件。
+    /// 从工作区 VFS 的 `data/plugins`（`.tower-agent/data/plugins`）加载动态插件。
     ///
     /// 动态库缺失不会导致致命失败；调用方决定如何展示
     /// [`DynamicPluginLoad::shell_notice`]。

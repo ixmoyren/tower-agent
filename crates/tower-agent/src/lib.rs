@@ -6,7 +6,7 @@
 //!   工具边界、钩子层、typed 工具注册）；
 //! - [`runtime`]：有状态运行时（`Agent`、编排循环、事件总线）；
 //! - [`provider`]：provider Services 与 Models 路由；
-//! - [`tools`]：六个内置工具插件；
+//! - [`tools`]：七个内置工具插件（read / edit / write / grep / find / ls / command）；
 //! - [`mcp`]：静态内置 MCP client 插件（feature `mcp`）；
 //! - [`plugins`]：插件宿主（静态 / 动态 / 热重载）；`plugin_sdk` 再导出作者 SDK；
 //!   `ui` feature 打开前端无关的 `tower-agent-plugin-ui` 会话插件。

@@ -56,8 +56,10 @@ used directly as a library.
 - **Frontend separation**: `tower-agent-plugin-ui` owns rendering-independent state reduction,
   commands, and host interfaces; `tower-agent-tui` handles only ratatui and terminal
   integration. GUIs and axum services can consume the UI backend directly.
-- **Optional observability**: the `observability` feature adds structured logs plus
-  OpenTelemetry traces/metrics; default builds pull no OTel dependencies.
+- **Optional observability**: the `observability` feature adds structured logs, OpenTelemetry
+trace/metrics, and W3C trace-context propagation across provider HTTP, MCP, and WASM guests;
+`observability-logs` / `observability-grpc` add OTLP logs and the gRPC transport. Default builds
+pull no OTel dependencies.
 - **Embeddable graceful shutdown**: `ShutdownCoordinator` rejects new work, drains active
   requests, forces cancellation after a deadline, and closes plugins and storage through a
   common hook interface. It integrates directly with Axum's graceful shutdown.
@@ -73,37 +75,43 @@ dependencies are declared once through workspace dependencies.
 
 | Crate                          | Responsibility                                                                                                                                    |
 |--------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
-| `tower-agent`                  | **Facade and assembly layer**: re-exports core / runtime / provider / tools / plugin and assembles host plugins (optional ui/protocol) |
+| `tower-agent`                  | **Facade and assembly layer**: re-exports core / runtime / provider / command / vfs / sandbox / storage / tools / plugin, and assembles host plugins (optional ui/protocol/mcp/observability) |
 | `tower-agent-core`             | **Contracts**: `AgentRequest`/`AgentResponse`/`AgentEventStream`, messages & events, tool boundary, layer extension points, errors                |
 | `tower-agent-runtime`          | **Runtime**: the `Agent` loop, queues, event bus; stateless / pooled `Service` adapters                                                           |
 | `tower-agent-provider`         | **Provider protocol**: messages/models/request schemas, stream services, `Models`, HTTP/SSE, plugin contracts                                     |
 | `tower-agent-plugin-providers` | **Concrete provider implementations**: Anthropic/OpenAI/Google, compatible configs, and sidecars, registered through the SDK                      |
 | `tower-agent-command`          | **Sandbox command surface**: 58 coreutils-style commands over the VFS (cat/grep/sed/ls/cp/base64/sha256sum/…), argv → bytes + exit code; depends on `tower-agent-vfs` only |
-| `tower-agent-plugin-tools`     | **Agent tool surface**: the six `AgentTool`s (read/edit/write/grep/find/ls) plus plugin declarations; JSON → `ToolResultStream` |
-| `tower-agent-plugin-shell`     | **Dynamic shell plugin**: a persistent bashkit session over the workspace VFS, exposed as `tool.shell` through the stabby `cdylib` ABI                                      |
-| `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools                                                                 |
-| `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK                     |
-| `tower-agent-host`             | **Host capability hub**: registry + tool catalog + UI + exec + permissions + hooks + dynamic-plugin bridge; shared by CLI, axum, and other hosts |
-| `tower-agent-plugin-sdk`       | **Plugin capability SDK**: depends on the plugin host and re-exports its APIs; every `plugin-*` implementation depends only on the SDK            |
-| `tower-agent-plugin-turso`     | **Default storage plugin**: embedded Turso backend implementing the SDK namespaced storage capability                                            |
-| `tower-agent-plugin-ui`        | **Frontend-neutral UI backend**: event reduction, session view, slash commands, static UI plugins                                                 |
-| `tower-agent-plugin-rquickjs`  | **rquickjs interpreter plugin**: JavaScript implementations of codemode and JIT                                                                   |
-| `tower-agent-plugin-monty`     | **monty interpreter plugin**: Python-subset implementations of codemode and JIT                                                                   |
-| `tower-agent-protocol`         | **Protocol**: framing, strict CBOR subset, RPC envelopes                                                                                          |
-| `tower-agent-tui`              | **Terminal frontend**: consumes the frontend-neutral UI backend and owns ratatui rendering and input                                              |
-| `tower-agent-cli`              | **CLI host**: binary named `tower-agent`, assembling the session via `Service` / `Layer`                                                          |
+| `tower-agent-plugin-tools`     | **Agent tool surface**: seven `AgentTool`s (read/edit/write/grep/find/ls/command) plus plugin declarations; JSON → `ToolResultStream` |
+| `tower-agent-vfs`              | **Workspace VFS**: paths, mounts, `std::fs`/OpenDAL backends, quota, audit, locks, execution root, materializer |
+| `tower-agent-sandbox`          | **Wasm execution sandbox**: WASI filesystem (`wasi`), wasmtime engine/pool (`wasmtime`), and `tools::ToolHost` that registers commands as host capabilities; depends on `tower-agent-vfs` / `tower-agent-command` |
+| `tower-agent-storage`          | **Storage core**: namespaced KV, config/history/memory/provider/session adapters, `StorageManager`; no plugin dependency |
+| `tower-agent-plugin-shell`     | **Dynamic shell plugin**: persistent bashkit session over `WorkspaceFs` and the workspace VFS, exposing `tool.shell` through the stabby `cdylib` ABI |
+| `tower-agent-plugin-mcp`       | **MCP client static plugin**: manages multiple MCP servers and exposes their tools |
+| `tower-agent-plugin`           | **General plugin host**: registry, resolution, lifecycle, HostApi, permissions, and extension slots; directly used by the SDK |
+| `tower-agent-plugin-host`      | **Host capability hub**: registry + tool catalog + UI + exec + permissions + hooks + dynamic-plugin bridge + VFS capability routing; shared by CLI, axum, and other hosts |
+| `tower-agent-plugin-sdk`       | **Plugin capability SDK**: depends on `plugin` and re-exports host APIs; optional `provider`/`storage`/`codemode`/`jit`/`wasmtime`/`vfs`/`command`/`dynamic` capabilities |
+| `tower-agent-plugin-turso`     | **Default storage plugin**: embedded Turso backend implementing the SDK namespaced storage capability |
+| `tower-agent-plugin-ui`        | **Frontend-neutral UI backend**: event reduction, session view, slash commands, static UI plugins |
+| `tower-agent-plugin-rquickjs`  | **rquickjs interpreter plugin**: JavaScript implementations of codemode and JIT |
+| `tower-agent-plugin-monty`     | **monty interpreter plugin**: Python-subset implementations of codemode and JIT |
+| `tower-agent-observability`    | **Optional observability**: structured logs, OTLP trace/metrics/logs, W3C propagation, `TraceTransport`, and `McpTraceTransport` (not compiled by default) |
+| `tower-agent-protocol`         | **Protocol**: framing, strict CBOR subset, RPC envelopes |
+| `tower-agent-tui`              | **Terminal frontend**: consumes `tower-agent-plugin-ui` and owns ratatui rendering, editor, and terminal input |
+| `tower-agent-cli`              | **CLI host**: binary named `tower-agent`, assembling the session via `Service` / `Layer` |
 
 **Layering rule**: `tower-agent-core` holds only contracts and types and does **not**
 depend on runtime / plugin / frontends; the loop, queues, and event bus live in `runtime`;
 tools provide implementations and plugin declarations, while `plugin` owns registry,
 resolution, lifecycle, and extension mechanisms. `tower-agent-plugin-ui` is rendering-independent,
-and `tower-agent-tui` handles only ratatui and terminal integration.
+and `tower-agent-tui` handles only ratatui and terminal integration. `tower-agent-vfs` is a leaf crate,
+`tower-agent-command` depends only on VFS, `tower-agent-storage` does not depend on the plugin
+system, and observability is isolated in the optional `tower-agent-observability` crate.
 
 ## The three plugin forms
 
 | Aspect      | Static                                   | Dynamic                                | Hot-reload                         |
 |-------------|------------------------------------------|----------------------------------------|------------------------------------|
-| Carrier     | Rust crate (compiled in)                 | `cdylib` (`.so` / `.dll`)              | monty script (Python subset)       |
+| Carrier     | Rust crate (compiled in)                 | `cdylib` (`.so` / `.dll`)              | monty / rquickjs script            |
 | Composition | `tower::Layer` stacked                   | stabby ABI export entry                | embedded wasm component (wasmtime) |
 | Loading     | compile time                             | `libloading` at runtime                | runtime compile + atomic rebind    |
 | Unloading   | none (lives with the process)            | supported                              | hot replacement                    |
@@ -113,21 +121,26 @@ and `tower-agent-tui` handles only ratatui and terminal integration.
 A static plugin implements `StaticPlugin` and can contribute **capabilities**, **tools**,
 and three middleware layers (`agent_layers()` / `tool_layers()` / `event_handlers()`).
 Dynamic plugins are written with `tower-agent-plugin-sdk`, loaded by the host through
-`libloading`, and validated against both the SDK ABI and plugin versions. Hot-reload
-plugins are written in monty; the host embeds the interpreter as a wasm component (`wasm/monty-sandbox`) and executes it in a sandbox, where crashes / out-of-bounds /
-oversized allocations become traps that never take down the host process.
+`libloading`, and validated against both the SDK ABI and plugin versions. Hot-reload plugins are written in monty (Python subset) or rquickjs (JavaScript); the host embeds the
+interpreter as a wasm component (`wasm/monty-sandbox` / `wasm/rquickjs-sandbox`) and executes it in a
+sandbox, where crashes / out-of-bounds / oversized allocations become traps that never take down the
+host process.
 
 ## Quick start
 
 **Prerequisites**: Rust **nightly** (see `rust-toolchain.toml`), edition 2024.
 
-**Library embedding**: the facade enables all plugins by default (codemode/jit/mcp/monty/rquickjs/turso). Disable defaults for a smaller graph:
+**Library embedding**: the facade enables `dynamic` / `codemode` / `jit` / `mcp` / `monty` /
+`rquickjs` / `storage-turso` by default; `ui` / `protocol` / `observability` are opt-in. Disable
+defaults for a smaller graph:
 
 ```toml
 tower-agent = { version = "0.1", default-features = false, features = ["codemode"] }
 ```
 
-Pick `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `ui` / `protocol` as needed.
+Pick `codemode` / `jit` / `mcp` / `monty` / `rquickjs` / `storage-turso` / `dynamic` / `ui` / `protocol`
+as needed. For observability use `observability`, plus `observability-logs` / `observability-grpc`
+for OTLP logs or gRPC.
 
 ```sh
 # Build (binary name: tower-agent)
@@ -170,12 +183,23 @@ provider with credentials in the environment is used.
 | `-t`, `--tools <list>`              | Only enable the listed built-in tools (comma-separated)                 |
 | `--exclude-tools <list>`            | Exclude the listed built-in tools (comma-separated)                     |
 | `--no-tools` / `--no-builtin-tools` | Disable all built-in tools                                              |
-| `--codemode`                        | Explicitly enable the JavaScript codemode sandbox                       |
-| `--no-codemode`                     | Disable all codemode hosts, tools, and sandboxes                        |
-| `--codemode-engine <monty\|js>`     | Set the default codemode engine (script metadata can override it)       |
+| `--codemode` / `--no-codemode`      | Explicitly enable the JavaScript codemode sandbox / disable all codemode |
+| `--codemode-engine <monty\|js>`     | Set the default codemode engine (script language can override it)       |
 | `--codemode-session <name>`         | Use a persistent codemode session                                       |
-| `--codemode-mount <spec>`           | Add a codemode mount (repeatable)                                       |
-| `--no-mcp`                           | Disable the MCP client for this run                                     |
+| `--codemode-sessions`               | List persistent codemode sessions, then exit                            |
+| `--codemode-session-clear <name>`   | Remove a persistent codemode session, then exit                         |
+| `--codemode-export [dir]` / `--codemode-import [dir]` | Export / import scripts (default `<cwd>/.tower-agent/codemode/`) |
+| `--codemode-script-scope <scope>`   | Export scope or override import target scope (user / project)           |
+| `--codemode-mount <spec>`           | Add a codemode mount (repeatable, `<dir>[:<guest>][:ro\|rw]`)           |
+| `--mount <spec>`                    | Mount an extra host directory into the workspace (repeatable)           |
+| `--no-mcp`                          | Disable the MCP client for this run                                     |
+| `--config-get <key>` / `--config-list` / `--config-set <key=value>` / `--config-unset <key>` | Read or modify config, then exit |
+| `--config-scope <user\|project>`    | Scope for config reads/writes (writes default to user)                  |
+| `--continue` / `--session <id>` / `--no-session` | Continue latest session / continue a specific session / do not persist |
+| `--storage <name>`                  | Select the default storage backend on first use                         |
+| `--observability`                   | Enable observability (requires a build with `observability`)            |
+| `--otel-endpoint <url>` / `--otel-protocol <http\|grpc>` / `--otel-sampling <ratio>` / `--otel-content` | OTLP export and content capture |
+| `--log-filter <filter>` / `--log-format <text\|json>` / `--log-file <path>` / `--log-otlp` | Local logging and OTLP logs |
 | `-h`, `--help` · `-v`, `--version`  | Help / version                                                          |
 
 Multiple storage backends can be inspected, switched, and disabled:
@@ -201,14 +225,20 @@ backend at `~/.config/tower-agent/storage.toml`. See
 | `TOWER_AGENT_PROVIDERS`       | Override the CLI provider configuration file path               |
 | `TOWER_AGENT_STORAGE`         | Override the default Turso database path                        |
 | `TOWER_AGENT_STORAGE_CONTROL` | Override the storage selection control file path                |
+| `TOWER_AGENT_OBSERVABILITY`   | Presence auto-enables CLI observability                         |
+| `OTEL_SERVICE_NAME` / `OTEL_RESOURCE_ATTRIBUTES` / `TOWER_AGENT_ENV` | Trace resource attributes |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_PROTOCOL` | OTLP endpoint and protocol (endpoint auto-enables) |
+| `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` | Sampling strategy and ratio                  |
+| `TOWER_AGENT_OTEL_CONTENT` / `RUST_LOG` | Content-capture flag / local log filter            |
 
 ## Repository layout
 
 ```text
 tower-agent/
 ├── crates/                  # workspace crates (see the architecture table above)
-├── docs/                    # design docs (design / architecture / plugins / codemode)
-├── examples/                # dynamic plugin and dynamic provider (cdylib) examples
+├── docs/                    # design docs (design / architecture / plugins / codemode / VFS / observability)
+├── examples/                # dynamic plugin, dynamic provider (cdylib), and observability examples
+├── xtask/                   # repository tasks (`cargo xtask build / build-wasm / check-deps`)
 └── wasm/                    # independent wasm component workspaces
     ├── monty-sandbox/       #   compiles the monty interpreter into a wasm component
     ├── coreutils-wasm/      #   uutils multicall fixture for WASI VFS end-to-end tests
@@ -220,37 +250,42 @@ tower-agent/
 See [`docs/overview.md`](docs/overview.md) for the complete index. Frequently used guides:
 
 - [`docs/design.md`](docs/design.md): overall design, tower mapping, and runtime contracts.
-- [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md): current crate layout and evolution.
+- [`docs/tower-agent-architecture.md`](docs/tower-agent-architecture.md): current crate layout, features, and dependency rules.
+- [`docs/architecture-division.md`](docs/architecture-division.md): library / local / server boundary and future work.
 - [`docs/plugins.md`](docs/plugins.md): static, dynamic, and JIT plugins.
+- [`docs/extension-limits.md`](docs/extension-limits.md): what dynamic / JIT plugins can and cannot change today.
 - [`docs/providers.md`](docs/providers.md): provider plugins, configuration, sidecars, and native libraries.
 - [`docs/mcp.md`](docs/mcp.md): MCP client static plugin, storage configuration, tool mapping, and shutdown.
 - [`docs/sdk.md`](docs/sdk.md): plugin SDK features, extension points, and script capabilities.
 - [`docs/storage.md`](docs/storage.md): storage plugins, the single active backend, and migration.
-- [`docs/observability.md`](docs/observability.md): OpenTelemetry instrumentation, sampling, performance budget, and rollout.
-- [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md): draining, forced cancellation, and resource shutdown.
-- [`docs/codemode.md`](docs/codemode.md): codemode/JIT positioning, interpreter routing, and Wasm implementation notes.
+- [`docs/graceful-shutdown.md`](docs/graceful-shutdown.md): draining, forced cancellation, resource hooks, and Axum integration.
+- [`docs/codemode.md`](docs/codemode.md): codemode/JIT positioning, interpreter routing, capability surface, and script storage.
+- [`docs/observability.md`](docs/observability.md): structured logs, OpenTelemetry trace/metrics, propagation, and configuration.
+- [`docs/vfs.md`](docs/vfs.md) / [`docs/vfs-namespaces.md`](docs/vfs-namespaces.md) / [`docs/vfs-concurrency.md`](docs/vfs-concurrency.md): workspace VFS, namespaces, and concurrency.
+- [`docs/sandbox-design.md`](docs/sandbox-design.md): WASI VFS and wasmtime sandbox design.
 - [`docs/roadmap.md`](docs/roadmap.md): outstanding work and suggested order.
-- [`docs/architecture-review.md`](docs/architecture-review.md): historical pre-refactor review.
 
 ## Development and testing
 
 ```sh
 cargo check --offline --workspace --all-targets   # type-check everything
+cargo fmt --all -- --check                        # format check
 cargo test --offline --workspace --all-targets    # run the full test suite
 cargo clippy --offline --workspace --all-targets -- -D warnings
-
-# Repository tasks all go through xtask (workspace build, wasm components)
+# Repository tasks all go through xtask (workspace build, wasm components, dependency check)
 cargo xtask --help
 cargo xtask build                      # = cargo build
 cargo xtask build-wasm                 # build all three wasm components
 cargo xtask build-wasm monty           # build one (monty / rquickjs / coreutils)
+cargo xtask check-deps                 # internal crate dependency-direction check (CI)
 ```
 
-## wasm artifacts (not committed — build them locally)
+## wasm components (committed; rebuild after changing wasm sources)
 
-The wasm components embedded into the binaries are **not tracked by git** (see the `# wasm` block in
-`.gitignore`), so **before the first `cargo build` / `cargo test` in a fresh clone you must generate
-them** — otherwise `include_bytes!` fails with `couldn't read …/assets/*.wasm`.
+The three wasm artifacts are committed to the repository (`crates/*/assets/*.wasm` and the test
+fixture `crates/tower-agent-sandbox/tests/assets/coreutils.wasm`), so a fresh clone can run
+`cargo build` / `cargo test` directly. After changing the standalone workspaces under `wasm/` or
+their WIT interfaces, rebuild and commit the matching artifacts:
 
 | Artifact                                                    | Embedded by                   | How to build                                     |
 |-------------------------------------------------------------|-------------------------------|--------------------------------------------------|
@@ -262,7 +297,7 @@ them** — otherwise `include_bytes!` fails with `couldn't read …/assets/*.was
 commands live in `xtask/`; anything after `--` is forwarded to cargo (e.g.
 `cargo xtask build-wasm coreutils -- --offline`).
 
-Toolchain (needed only when building wasm, not for everyday `cargo build`):
+Toolchain (needed only when rebuilding wasm, not for everyday `cargo build`):
 
 ```sh
 rustup target add wasm32-wasip2          # all three artifacts
